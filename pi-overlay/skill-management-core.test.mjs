@@ -1855,45 +1855,51 @@ test("repository scope uses Git metadata outside the configured worktree", async
   assert.deepEqual(paths, [file]);
 });
 
-test("checkout discovery accepts a path that contains Git's boolean record", { skip: sep === "\\" }, async (t) => {
-  const area = mkdtempSync(join(tmpdir(), "pi-skills-boolean-path-"));
-  t.after(() => rmSync(area, { recursive: true, force: true }));
-  const checkout = join(area, "app\ntrue\ncopy");
-  mkdirSync(join(checkout, "skills", "review"), { recursive: true });
-  const childEnv = {
-    ...withoutRepositoryGitEnvironment(process.env, false),
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
-  };
-  for (const args of [
-    ["init", "--template="],
-    ["remote", "add", "origin", "https://github.com/team/boolean.git"],
-  ]) {
-    execFileSync("git", ["-C", checkout, ...args], { env: childEnv, stdio: "ignore" });
-  }
-  const { env, store } = createEnvironment();
-  env.execFileSync = (file, args, { env: overrides, ...options }) =>
-    execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
-  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
-  env.resolvePath = (input, cwd, options) => resolve(cwd, options.trim ? input.trim() : input);
-  const root = resolveDirectoryKey(env, checkout);
-  const file = join(root, "skills", "review");
-  env.fs.existsSync = (path) => path === root || path === file || store.has(path);
-  env.fs.isDirectory = (path) => path === root;
-  env.fs.realpathSync = (path) => path;
-  const options = { cwd: join(root, "skills"), agentDir: "/agent" };
+for (const name of ["app\ntrue\ncopy", "app\ntrue", "app\nfalse"]) {
+  test(
+    `checkout discovery accepts a path containing Git's boolean record: ${JSON.stringify(name)}`,
+    { skip: sep === "\\" },
+    async (t) => {
+      const area = mkdtempSync(join(tmpdir(), "pi-skills-boolean-path-"));
+      t.after(() => rmSync(area, { recursive: true, force: true }));
+      const checkout = join(area, name);
+      mkdirSync(join(checkout, "skills", "review"), { recursive: true });
+      const childEnv = {
+        ...withoutRepositoryGitEnvironment(process.env, false),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
+      };
+      for (const args of [
+        ["init", "--template="],
+        ["remote", "add", "origin", "https://github.com/team/boolean.git"],
+      ]) {
+        execFileSync("git", ["-C", checkout, ...args], { env: childEnv, stdio: "ignore" });
+      }
+      const { env, store } = createEnvironment();
+      env.execFileSync = (file, args, { env: overrides, ...options }) =>
+        execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+      env.path = { dirname, isAbsolute, join, relative, resolve, sep };
+      env.resolvePath = (input, cwd, options) => resolve(cwd, options.trim ? input.trim() : input);
+      const root = resolveDirectoryKey(env, checkout);
+      const file = join(root, "skills", "review");
+      env.fs.existsSync = (path) => path === root || path === file || store.has(path);
+      env.fs.isDirectory = (path) => path === root;
+      env.fs.realpathSync = (path) => path;
+      const options = { cwd: join(root, "skills"), agentDir: "/agent" };
 
-  for (const scope of ["--repo", "--directory"]) {
-    const added = await runSkillsCommand(env, ["add", file, scope], options);
-    assert.equal(added.exitCode, 0, added.lines.join("\n"));
-  }
-  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
-    "github.com:team/boolean": { enabled: ["skills/review"] },
-  });
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), { [root]: { enabled: ["skills/review"] } });
-  const resolved = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
-  assert.deepEqual(resolved, { paths: [file, file], diagnostics: [] });
-});
+      for (const scope of ["--repo", "--directory"]) {
+        const added = await runSkillsCommand(env, ["add", file, scope], options);
+        assert.equal(added.exitCode, 0, added.lines.join("\n"));
+      }
+      assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
+        "github.com:team/boolean": { enabled: ["skills/review"] },
+      });
+      assert.deepEqual(readStored(store, "/agent/directory-skills.json"), { [root]: { enabled: ["skills/review"] } });
+      const resolved = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+      assert.deepEqual(resolved, { paths: [file, file], diagnostics: [] });
+    },
+  );
+}
 
 test("checkout discovery rejects an ambiguous record whose root lookup disagrees", () => {
   const { env } = createEnvironment();

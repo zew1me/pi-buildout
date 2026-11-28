@@ -345,10 +345,12 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery = fals
   const separator = windows ? /\r?\n(?:true|false)\r?\n/ : /\n(?:true|false)\n/;
   const record = stripGitTerminator(env, output);
   const parts = record.split(separator);
-  let [root, gitDir] = parts.length === 2 ? parts : [];
-  if (parts.length > 2) {
-    // A path can itself contain a newline-delimited boolean. Read the root alone, then accept the record
-    // only if it starts with that root and the separator, so both fields describe the same checkout.
+  const absolute = (path: string | undefined): path is string => !!path && env.path.isAbsolute(path);
+  let [root, gitDir] = parts.length === 2 && absolute(parts[0]) && absolute(parts[1]) ? parts : [];
+  if (root === undefined) {
+    // A path can itself contain a newline-delimited boolean, even one sharing a newline with the real record.
+    // Read the root alone, then accept the record only if it starts with that root and the separator, so both
+    // fields describe the same checkout.
     const alone = findRepoRoot(env, cwd, strictDiscovery);
     const rest = alone !== undefined && record.startsWith(alone) ? record.slice(alone.length) : "";
     const match = (windows ? /^\r?\n(?:true|false)\r?\n/ : /^\n(?:true|false)\n/).exec(rest);
