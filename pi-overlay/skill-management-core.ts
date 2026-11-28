@@ -341,10 +341,20 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery = fals
   );
   if (output === undefined) return { value: undefined };
   // The boolean record separates the paths without trimming them or splitting embedded newlines.
-  const separator = env.path.sep === "\\" ? /\r?\n(?:true|false)\r?\n/ : /\n(?:true|false)\n/;
-  const parts = stripGitTerminator(env, output).split(separator);
-  const [root, gitDir] = parts;
-  if (parts.length !== 2 || !root || !gitDir || !env.path.isAbsolute(root) || !env.path.isAbsolute(gitDir)) {
+  const windows = env.path.sep === "\\";
+  const separator = windows ? /\r?\n(?:true|false)\r?\n/ : /\n(?:true|false)\n/;
+  const record = stripGitTerminator(env, output);
+  const parts = record.split(separator);
+  let [root, gitDir] = parts.length === 2 ? parts : [];
+  if (parts.length > 2) {
+    // A path can itself contain a newline-delimited boolean. Read the root alone, then accept the record
+    // only if it starts with that root and the separator, so both fields describe the same checkout.
+    const alone = findRepoRoot(env, cwd, strictDiscovery);
+    const rest = alone !== undefined && record.startsWith(alone) ? record.slice(alone.length) : "";
+    const match = (windows ? /^\r?\n(?:true|false)\r?\n/ : /^\n(?:true|false)\n/).exec(rest);
+    if (alone !== undefined && match) [root, gitDir] = [alone, rest.slice(match[0].length)];
+  }
+  if (!root || !gitDir || !env.path.isAbsolute(root) || !env.path.isAbsolute(gitDir)) {
     throw new Error("Git checkout discovery failed: Git returned ambiguous checkout metadata.");
   }
   return { value: root, gitDir };
