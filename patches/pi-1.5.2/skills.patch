@@ -68,10 +68,10 @@ index 120a7c7..36cb5f5 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..10d2325
+index 0000000..c56b001
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,1007 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -325,6 +325,24 @@ index 0000000..10d2325
 +    catch {
 +        return false;
 +    }
++}
++/**
++ * Stored relative entries match through the captured base, so a base redirected while a removal waited could match
++ * an entry the operand does not name. Only an existing key that now resolves elsewhere proves redirection; a missing
++ * or unresolvable base stays removable.
++ */
++function rejectRedirectedRemovalBase(env, action, scope, key) {
++    if (action !== "remove" || scope !== "directory" || key === undefined || !env.fs.existsSync(key))
++        return;
++    let resolved;
++    try {
++        resolved = env.fs.realpathSync(key);
++    }
++    catch {
++        return;
++    }
++    if (resolved !== key)
++        throw new Error(`Directory scope base was redirected: ${key} (retry the command).`);
 +}
 +export function sourceOf(entry) {
 +    if (typeof entry === "string")
@@ -580,6 +598,7 @@ index 0000000..10d2325
 +        throw new Error(`Scope ${scope} has no persisted configuration.`);
 +    const matches = (entry) => key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, "stored") === key;
 +    return withSkillConfigLock(env, path, () => {
++        rejectRedirectedRemovalBase(env, action, scope, location.key);
 +        const config = readJson(env, path);
 +        const existing = location.key === undefined ? config : config[location.key];
 +        const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};

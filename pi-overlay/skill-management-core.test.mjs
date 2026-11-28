@@ -610,6 +610,40 @@ test("directory add does not write if its captured key becomes a symlink while w
   assert.deepEqual(writes, []);
 });
 
+test("directory remove does not match through a base redirected while waiting for the lock", async () => {
+  const config = "/agent/directory-skills.json";
+  const before = JSON.stringify({ "/work/a": { enabled: ["./skill"] } });
+  const { env, store, writes } = createEnvironment({
+    files: { [config]: before, "/work/a": "", "/work/a/skill": "", "/work/b": "", "/work/b/skill": "" },
+  });
+  env.path.resolve = posix.resolve;
+  const lockSync = env.lockSync;
+  let contended = true;
+  let redirected = false;
+  env.lockSync = (directory, options) => {
+    if (contended) throw lockError("ELOCKED");
+    return lockSync(directory, options);
+  };
+  env.sleepSync = () => {
+    contended = false;
+    redirected = true;
+  };
+  // While redirected, `/work/a` is a symlink to `/work/b`, so its stored `./skill` resolves to `/work/b/skill`.
+  env.fs.realpathSync = (path) =>
+    redirected && path.startsWith("/work/a") ? path.replace("/work/a", "/work/b") : path;
+  const options = { cwd: "/work/a", agentDir: "/agent" };
+  const redirectedRemove = await runSkillsCommand(env, ["remove", "/work/b/skill", "--directory"], options);
+  assert.equal(redirectedRemove.exitCode, 1);
+  assert.match(redirectedRemove.lines[0] ?? "", /Directory scope base was redirected: \/work\/a/);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  redirected = false;
+  const remove = await runSkillsCommand(env, ["remove", "./skill", "--directory"], options);
+  assert.equal(remove.exitCode, 0, remove.lines.join("\n"));
+  assert.deepEqual(readStored(store, config), {});
+});
+
 test("updatePersistedSkill gives up on a lock that stays held, and never retries other lock errors", () => {
   const options = { cwd: "/work", agentDir: "/agent" };
 

@@ -415,6 +415,27 @@ function isCanonicalDirectoryKey(env: SkillEnvironment, key: string): boolean {
   }
 }
 
+/**
+ * Stored relative entries match through the captured base, so a base redirected while a removal waited could match
+ * an entry the operand does not name. Only an existing key that now resolves elsewhere proves redirection; a missing
+ * or unresolvable base stays removable.
+ */
+function rejectRedirectedRemovalBase(
+  env: SkillEnvironment,
+  action: "add" | "remove",
+  scope: SkillScope,
+  key: string | undefined,
+): void {
+  if (action !== "remove" || scope !== "directory" || key === undefined || !env.fs.existsSync(key)) return;
+  let resolved: string;
+  try {
+    resolved = env.fs.realpathSync(key);
+  } catch {
+    return;
+  }
+  if (resolved !== key) throw new Error(`Directory scope base was redirected: ${key} (retry the command).`);
+}
+
 export function sourceOf(entry: unknown): string | undefined {
   if (typeof entry === "string") return entry;
   if (!entry || typeof entry !== "object") return undefined;
@@ -725,6 +746,7 @@ function updatePersistedSkillByKey(
     key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, "stored") === key;
 
   return withSkillConfigLock(env, path, () => {
+    rejectRedirectedRemovalBase(env, action, scope, location.key);
     const config = readJson(env, path);
     const existing = location.key === undefined ? config : config[location.key];
     const target: JsonRecord = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
