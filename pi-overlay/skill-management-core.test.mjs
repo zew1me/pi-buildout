@@ -1792,6 +1792,30 @@ test("rootless repository mutations never match stored checkout-relative paths",
   assert.deepEqual(entries(), [relative, variable]);
 });
 
+test("a rootless repository removal explains a listed checkout-relative entry", async () => {
+  const shared = "github.com:team/app";
+  const config = "/agent/repo-skills.json";
+  const before = JSON.stringify({ [shared]: { enabled: ["./skills/review"] } });
+  const { env, store, writes } = createEnvironment({
+    git: { "remote get-url origin": "https://github.com/team/app.git" },
+    files: { [config]: before },
+  });
+  const options = { cwd: "/bare", agentDir: "/agent" };
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(active.lines, ["Active skills:", "  repo: ./skills/review"]);
+
+  const remove = await runSkillsCommand(env, ["remove", "./skills/review", "--repo"], options);
+  assert.equal(remove.exitCode, 1);
+  assert.deepEqual(remove.lines, [
+    "Skill ./skills/review is stored relative to a checkout of this repository; run remove from a checkout to remove it.",
+  ]);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  const other = await runSkillsCommand(env, ["remove", "./skills/other", "--repo"], options);
+  assert.deepEqual(other.lines, ["Skill is not enabled for repo scope: ./skills/other"]);
+});
+
 test("a repository add selects its bucket and its stored path from one checkout lookup", async () => {
   const { env, store } = createEnvironment({ files: { "/work/outer/sub/skills/review": "" } });
   env.path.resolve = posix.resolve;

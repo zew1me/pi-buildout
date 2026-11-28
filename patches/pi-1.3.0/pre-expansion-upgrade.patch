@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..c56b001 100644
+index 2fd4257..7cea82f 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -566,11 +566,11 @@ index 2fd4257..c56b001 100644
 +    let discovery;
 +    try {
 +        discovery = findCheckout(env, cwd, needsDirectoryKey);
-     }
--    return entries;
++    }
 +    catch (error) {
 +        discovery = { error };
-+    }
+     }
+-    return entries;
 +    const repoRoot = "value" in discovery ? discovery.value : undefined;
 +    const key = resolveRepoKey(env, cwd, "value" in discovery ? discovery : { value: undefined });
 +    if (key)
@@ -676,7 +676,7 @@ index 2fd4257..c56b001 100644
          activeEntries: entries,
      };
  }
-@@ -360,33 +770,36 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -360,37 +770,69 @@ async function runCatalogCommand(env, command, rest, surface, options) {
              : [query ? "No matching skills." : "No catalog skills found."],
      };
  }
@@ -729,9 +729,43 @@ index 2fd4257..c56b001 100644
 +        ? updatePersistedSkill(env, "add", persistedAddForm(env, source, resolution.normalized, resolvedTarget.context), scope, options, resolvedTarget)
 +        : removePersistedSkill(env, source, scope, resolvedTarget);
      if (!updated)
-         throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
+-        throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
++        throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
      return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
-@@ -412,60 +825,78 @@ export async function runSkillsCommand(env, args, options) {
+ }
++/**
++ * Without a checkout root, a repository removal never matches a stored checkout-relative entry, because other
++ * clones still resolve it. When `active` lists the operand's spelling, say why instead of calling it not enabled.
++ */
++function notEnabledMessage(env, source, scope, { location, context }) {
++    const message = `Skill is not enabled for ${scope} scope: ${source}`;
++    if (scope !== "repo" || context.root !== undefined || location.path === undefined || location.key === undefined) {
++        return message;
++    }
++    const relativeSpelling = (value) => {
++        if (value === undefined || !looksLikePath(value))
++            return undefined;
++        const expanded = expandEnvironmentVariables(env, value).value.trim();
++        return expanded === "" || isAnchoredPath(env, expanded) ? undefined : expanded;
++    };
++    const operand = relativeSpelling(source);
++    if (operand === undefined)
++        return message;
++    let stored;
++    try {
++        stored = enabledEntries(readJson(env, location.path)[location.key]);
++    }
++    catch {
++        return message;
++    }
++    return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
++        ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
++        : message;
++}
+ export async function runSkillsCommand(env, args, options) {
+     try {
+         const surface = commandName(options.allowSession);
+@@ -412,60 +854,78 @@ export async function runSkillsCommand(env, args, options) {
  /**
   * Resolves the skills that are explicitly active for this session into concrete paths.
   *
@@ -843,7 +877,7 @@ index 2fd4257..c56b001 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +912,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +941,36 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -896,7 +930,7 @@ index 2fd4257..c56b001 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +949,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +978,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -926,7 +960,7 @@ index 2fd4257..c56b001 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +985,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1014,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {

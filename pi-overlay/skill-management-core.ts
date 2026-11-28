@@ -1100,8 +1100,40 @@ async function runMutationCommand(
         resolvedTarget,
       )
     : removePersistedSkill(env, source, scope, resolvedTarget);
-  if (!updated) throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
+  if (!updated) throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
   return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
+}
+
+/**
+ * Without a checkout root, a repository removal never matches a stored checkout-relative entry, because other
+ * clones still resolve it. When `active` lists the operand's spelling, say why instead of calling it not enabled.
+ */
+function notEnabledMessage(
+  env: SkillEnvironment,
+  source: string,
+  scope: SkillScope,
+  { location, context }: MutationTarget,
+): string {
+  const message = `Skill is not enabled for ${scope} scope: ${source}`;
+  if (scope !== "repo" || context.root !== undefined || location.path === undefined || location.key === undefined) {
+    return message;
+  }
+  const relativeSpelling = (value: string | undefined): string | undefined => {
+    if (value === undefined || !looksLikePath(value)) return undefined;
+    const expanded = expandEnvironmentVariables(env, value).value.trim();
+    return expanded === "" || isAnchoredPath(env, expanded) ? undefined : expanded;
+  };
+  const operand = relativeSpelling(source);
+  if (operand === undefined) return message;
+  let stored: unknown[];
+  try {
+    stored = enabledEntries(readJson(env, location.path)[location.key]);
+  } catch {
+    return message;
+  }
+  return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
+    ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
+    : message;
 }
 
 export async function runSkillsCommand(

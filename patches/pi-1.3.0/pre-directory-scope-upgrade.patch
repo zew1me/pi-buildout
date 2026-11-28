@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..c56b001 100644
+index 0b4ae56..7cea82f 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -473,11 +473,11 @@ index 0b4ae56..c56b001 100644
 +    const remove = (key) => updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
 +    return (remove(operand) ||
 +        (!looksLikePath(source) && remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true })))));
- }
--export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++}
 +export function getActiveSkillEntries(env, options) {
 +    return readActiveSkillEntries(env, options).entries;
-+}
+ }
+-export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
@@ -623,7 +623,7 @@ index 0b4ae56..c56b001 100644
          activeEntries: entries,
      };
  }
-@@ -483,42 +771,35 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -483,46 +771,68 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -663,26 +663,59 @@ index 0b4ae56..c56b001 100644
 -    if (command === "add" && !resolution?.resolved) {
 +    if (resolution && !resolution.resolved)
          throw new Error(skillNotFoundMessage(env, source));
--    }
--    if (scope === "session")
--        return { exitCode: 0, lines: [], session: { action: command, source: target } };
--    const updated = command === "add"
--        ? updatePersistedSkill(env, command, persistedAddForm(env, source, target, scope, options.cwd), scope, options)
--        : removePersistedSkill(env, source, target, scope, options);
 +    if (scope === "session") {
 +        // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
 +        const path = resolution?.resolved;
 +        const session = path === undefined ? { action: "remove", source } : { action: "add", path };
 +        return { exitCode: 0, lines: [], session };
-+    }
+     }
+-    if (scope === "session")
+-        return { exitCode: 0, lines: [], session: { action: command, source: target } };
+-    const updated = command === "add"
+-        ? updatePersistedSkill(env, command, persistedAddForm(env, source, target, scope, options.cwd), scope, options)
+-        : removePersistedSkill(env, source, target, scope, options);
 +    const resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir);
 +    const updated = resolution
 +        ? updatePersistedSkill(env, "add", persistedAddForm(env, source, resolution.normalized, resolvedTarget.context), scope, options, resolvedTarget)
 +        : removePersistedSkill(env, source, scope, resolvedTarget);
      if (!updated)
-         throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
+-        throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
++        throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
      return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
-@@ -546,70 +827,76 @@ export async function runSkillsCommand(env, args, options) {
+ }
++/**
++ * Without a checkout root, a repository removal never matches a stored checkout-relative entry, because other
++ * clones still resolve it. When `active` lists the operand's spelling, say why instead of calling it not enabled.
++ */
++function notEnabledMessage(env, source, scope, { location, context }) {
++    const message = `Skill is not enabled for ${scope} scope: ${source}`;
++    if (scope !== "repo" || context.root !== undefined || location.path === undefined || location.key === undefined) {
++        return message;
++    }
++    const relativeSpelling = (value) => {
++        if (value === undefined || !looksLikePath(value))
++            return undefined;
++        const expanded = expandEnvironmentVariables(env, value).value.trim();
++        return expanded === "" || isAnchoredPath(env, expanded) ? undefined : expanded;
++    };
++    const operand = relativeSpelling(source);
++    if (operand === undefined)
++        return message;
++    let stored;
++    try {
++        stored = enabledEntries(readJson(env, location.path)[location.key]);
++    }
++    catch {
++        return message;
++    }
++    return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
++        ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
++        : message;
++}
+ export async function runSkillsCommand(env, args, options) {
+     try {
+         const surface = commandName(options.allowSession);
+@@ -546,70 +856,76 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -794,7 +827,7 @@ index 0b4ae56..c56b001 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -625,38 +912,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -625,38 +941,36 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -849,7 +882,7 @@ index 0b4ae56..c56b001 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -664,17 +949,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -664,17 +978,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -879,7 +912,7 @@ index 0b4ae56..c56b001 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -697,13 +985,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -697,13 +1014,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {
