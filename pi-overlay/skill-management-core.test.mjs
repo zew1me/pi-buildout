@@ -1456,6 +1456,22 @@ test("reload skips directory entries if a symlink replaces the captured base dur
   assert.deepEqual((await resolveActiveSkillPaths(env, options)).paths, ["/skills/global", "/work/skills/directory"]);
 });
 
+test("a resolved directory key stays on the canonical check if the base is swapped right after resolution", async () => {
+  const { env, options } = catalogWaitEnvironment();
+  let resolutions = 0;
+  env.fs.realpathSync = (path) => {
+    if (path !== "/work") return path;
+    // Key resolution sees the real base; every later check sees the symlink swapped in for it.
+    resolutions += 1;
+    return resolutions === 1 ? "/work" : "/elsewhere";
+  };
+  env.resolvePackageResources = async () => {
+    await Promise.resolve();
+    return { skills: [] };
+  };
+  assert.deepEqual(await resolveActiveSkillPaths(env, options), { paths: ["/skills/global"], diagnostics: [] });
+});
+
 test("a directory key captured without realpath keeps its entries across the catalog wait", async () => {
   const { env, options } = catalogWaitEnvironment();
   env.fs.realpathSync = (path) => {

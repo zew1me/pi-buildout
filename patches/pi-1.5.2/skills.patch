@@ -68,10 +68,10 @@ index 120a7c7..36cb5f5 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..caa7dfc
+index 0000000..10d2325
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,981 @@
+@@ -0,0 +1,988 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -293,17 +293,28 @@ index 0000000..caa7dfc
 + * base it points to.
 + */
 +export function resolveDirectoryKey(env, cwd, checkoutRoot = { value: findRepoRoot(env, cwd, true) }) {
++    return captureDirectoryKey(env, cwd, checkoutRoot).key;
++}
++function captureDirectoryKey(env, cwd, checkoutRoot) {
 +    const base = env.path.resolve(checkoutRoot.value ?? cwd);
 +    if (!env.fs.existsSync(base))
-+        return base;
++        return { key: base, resolved: false };
 +    // The base can disappear between the two calls; its unresolved path keeps global and repository skills
 +    // loading, and the next reload looks it up again.
 +    try {
-+        return env.fs.realpathSync(base);
++        return { key: env.fs.realpathSync(base), resolved: true };
 +    }
 +    catch {
-+        return base;
++        return { key: base, resolved: false };
 +    }
++}
++/**
++ * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
++ * real path, so a symlink swapped in for the base cannot supply it; a key realpath could not resolve only needs
++ * to be a directory, so an unchanged base does not lose its entries.
++ */
++function directoryBaseAvailable(env, { key, resolved }) {
++    return resolved ? isCanonicalDirectoryKey(env, key) : env.fs.isDirectory(key);
 +}
 +function isCanonicalDirectoryKey(env, key) {
 +    if (!env.fs.isDirectory(key))
@@ -661,17 +672,18 @@ index 0000000..caa7dfc
 +        append("repo", safeRead(env.path.join(agentDir, "repo-skills.json"))[key]);
 +    // Directory entries come last, so on a name collision between different files the broader scope's skill
 +    // loads first and wins, as global already does over repository.
-+    const directoryKey = needsDirectoryKey ? readDirectoryKey(env, cwd, discovery, strictDirectory, onWarn) : undefined;
++    const directory = needsDirectoryKey ? readDirectoryKey(env, cwd, discovery, strictDirectory, onWarn) : undefined;
++    const directoryKey = directory?.key;
 +    // A running loader can retain a cwd that no longer exists. Leave its saved entries alone, but do not
 +    // activate them even if the entries themselves point to paths that still exist outside the base.
-+    if (directoryKey !== undefined && env.fs.isDirectory(directoryKey))
-+        append("directory", directoryConfig[directoryKey]);
-+    return { entries, directoryKey, repoRoot };
++    if (directory !== undefined && directoryBaseAvailable(env, directory))
++        append("directory", directoryConfig[directory.key]);
++    return { entries, directory, directoryKey, repoRoot };
 +}
 +function readDirectoryKey(env, cwd, discovery, strict, onWarn) {
 +    // A lookup that found no checkout is still an answer: key by cwd rather than asking Git again.
 +    if ("value" in discovery)
-+        return resolveDirectoryKey(env, cwd, discovery);
++        return captureDirectoryKey(env, cwd, discovery);
 +    if (strict)
 +        throw discovery.error;
 +    const { error } = discovery;
@@ -883,7 +895,7 @@ index 0000000..caa7dfc
 +    const diagnostics = [];
 +    // The checkout root comes from the same lookup that selected the repository bucket, before the catalog wait
 +    // below, so a checkout that changes afterwards cannot supply the base for that bucket's entries.
-+    const { entries, directoryKey, repoRoot } = readActiveSkillEntries(env, {
++    const { entries, directory, directoryKey, repoRoot } = readActiveSkillEntries(env, {
 +        cwd,
 +        agentDir,
 +        onWarn: (message) => diagnostics.push({ type: "warning", message }),
@@ -891,15 +903,10 @@ index 0000000..caa7dfc
 +    let catalogPathsByName;
 +    let directoryUnavailable = false;
 +    if (entries.some((entry) => !looksLikePath(entry.source))) {
-+        // A key captured as its own real path must still be one after the wait, so a symlink swapped in for the
-+        // base cannot supply it. A key realpath could not resolve keeps the directory check it was captured under.
-+        const capturedCanonical = directoryKey !== undefined && isCanonicalDirectoryKey(env, directoryKey);
 +        const catalog = await getSkillCatalog(env, context);
 +        catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
 +        // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
-+        directoryUnavailable =
-+            directoryKey !== undefined &&
-+                !(capturedCanonical ? isCanonicalDirectoryKey(env, directoryKey) : env.fs.isDirectory(directoryKey));
++        directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
 +    }
 +    const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
 +    for (const entry of entries) {

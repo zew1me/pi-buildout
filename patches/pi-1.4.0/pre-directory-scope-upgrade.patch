@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..caa7dfc 100644
+index 0b4ae56..10d2325 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -68,7 +68,7 @@ index 0b4ae56..caa7dfc 100644
  export function normalizeGitRemoteUrl(rawUrl) {
      if (!rawUrl)
          return undefined;
-@@ -105,25 +143,104 @@ export function normalizeGitRemoteUrl(rawUrl) {
+@@ -105,25 +143,115 @@ export function normalizeGitRemoteUrl(rawUrl) {
          return undefined;
      }
  }
@@ -153,17 +153,28 @@ index 0b4ae56..caa7dfc 100644
 + * base it points to.
 + */
 +export function resolveDirectoryKey(env, cwd, checkoutRoot = { value: findRepoRoot(env, cwd, true) }) {
++    return captureDirectoryKey(env, cwd, checkoutRoot).key;
++}
++function captureDirectoryKey(env, cwd, checkoutRoot) {
 +    const base = env.path.resolve(checkoutRoot.value ?? cwd);
 +    if (!env.fs.existsSync(base))
-+        return base;
++        return { key: base, resolved: false };
 +    // The base can disappear between the two calls; its unresolved path keeps global and repository skills
 +    // loading, and the next reload looks it up again.
 +    try {
-+        return env.fs.realpathSync(base);
++        return { key: env.fs.realpathSync(base), resolved: true };
 +    }
 +    catch {
-+        return base;
++        return { key: base, resolved: false };
 +    }
++}
++/**
++ * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
++ * real path, so a symlink swapped in for the base cannot supply it; a key realpath could not resolve only needs
++ * to be a directory, so an unchanged base does not lose its entries.
++ */
++function directoryBaseAvailable(env, { key, resolved }) {
++    return resolved ? isCanonicalDirectoryKey(env, key) : env.fs.isDirectory(key);
 +}
 +function isCanonicalDirectoryKey(env, key) {
 +    if (!env.fs.isDirectory(key))
@@ -178,7 +189,7 @@ index 0b4ae56..caa7dfc 100644
  export function sourceOf(entry) {
      if (typeof entry === "string")
          return entry;
-@@ -139,24 +256,36 @@ export function enabledEntries(value) {
+@@ -139,24 +267,36 @@ export function enabledEntries(value) {
      const enabled = value.enabled;
      return Array.isArray(enabled) ? enabled : [];
  }
@@ -219,7 +230,7 @@ index 0b4ae56..caa7dfc 100644
      return {};
  }
  export function looksLikePath(value) {
-@@ -191,13 +320,20 @@ export function expandEnvironmentVariables(env, input) {
+@@ -191,13 +331,20 @@ export function expandEnvironmentVariables(env, input) {
  function resolveSkillPath(env, source, cwd) {
      return env.resolvePath(expandEnvironmentVariables(env, source).value, cwd, { trim: true });
  }
@@ -244,7 +255,7 @@ index 0b4ae56..caa7dfc 100644
  }
  /** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
  function pathInside(env, root, path) {
-@@ -211,22 +347,38 @@ function pathInside(env, root, path) {
+@@ -211,22 +358,38 @@ function pathInside(env, root, path) {
   * Chooses how an added path is written to configuration.
   *
   * Repository entries are shared by every checkout with the same remote, so a path inside the current checkout
@@ -290,7 +301,7 @@ index 0b4ae56..caa7dfc 100644
  }
  /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
  const directoryVariables = new Set(["PWD", "OLDPWD"]);
-@@ -235,7 +387,7 @@ function referencesDirectoryVariable(typed) {
+@@ -235,7 +398,7 @@ function referencesDirectoryVariable(typed) {
  }
  /** True for a `~` or `$NAME` path that resolves the same way from any directory in the current environment. */
  function isPortableSpelling(env, typed) {
@@ -299,7 +310,7 @@ index 0b4ae56..caa7dfc 100644
      if (!spelled || !looksLikePath(typed) || referencesDirectoryVariable(typed))
          return false;
      const { value, unset } = expandEnvironmentVariables(env, typed);
-@@ -261,9 +413,12 @@ function unresolvedEntryHint(env, source, scope) {
+@@ -261,9 +424,12 @@ function unresolvedEntryHint(env, source, scope) {
          return unset;
      if (isAnchoredPath(env, expandEnvironmentVariables(env, source).value.trim()))
          return undefined;
@@ -315,7 +326,7 @@ index 0b4ae56..caa7dfc 100644
  }
  function unresolvedSkillDiagnostic(env, entry) {
      const hint = unresolvedEntryHint(env, entry.source, entry.scope);
-@@ -291,62 +446,109 @@ function containsSkills(env, path, options) {
+@@ -291,62 +457,109 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -456,7 +467,7 @@ index 0b4ae56..caa7dfc 100644
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -359,30 +561,65 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -359,30 +572,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -499,17 +510,18 @@ index 0b4ae56..caa7dfc 100644
 +        append("repo", safeRead(env.path.join(agentDir, "repo-skills.json"))[key]);
 +    // Directory entries come last, so on a name collision between different files the broader scope's skill
 +    // loads first and wins, as global already does over repository.
-+    const directoryKey = needsDirectoryKey ? readDirectoryKey(env, cwd, discovery, strictDirectory, onWarn) : undefined;
++    const directory = needsDirectoryKey ? readDirectoryKey(env, cwd, discovery, strictDirectory, onWarn) : undefined;
++    const directoryKey = directory?.key;
 +    // A running loader can retain a cwd that no longer exists. Leave its saved entries alone, but do not
 +    // activate them even if the entries themselves point to paths that still exist outside the base.
-+    if (directoryKey !== undefined && env.fs.isDirectory(directoryKey))
-+        append("directory", directoryConfig[directoryKey]);
-+    return { entries, directoryKey, repoRoot };
++    if (directory !== undefined && directoryBaseAvailable(env, directory))
++        append("directory", directoryConfig[directory.key]);
++    return { entries, directory, directoryKey, repoRoot };
 +}
 +function readDirectoryKey(env, cwd, discovery, strict, onWarn) {
 +    // A lookup that found no checkout is still an answer: key by cwd rather than asking Git again.
 +    if ("value" in discovery)
-+        return resolveDirectoryKey(env, cwd, discovery);
++        return captureDirectoryKey(env, cwd, discovery);
 +    if (strict)
 +        throw discovery.error;
 +    const { error } = discovery;
@@ -538,7 +550,7 @@ index 0b4ae56..caa7dfc 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -430,7 +667,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -430,7 +679,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -548,7 +560,7 @@ index 0b4ae56..caa7dfc 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -445,7 +683,7 @@ function commandName(allowSession = false) {
+@@ -445,7 +695,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -557,7 +569,7 @@ index 0b4ae56..caa7dfc 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -459,12 +697,31 @@ export function usage(allowSession = false) {
+@@ -459,12 +709,31 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -592,7 +604,7 @@ index 0b4ae56..caa7dfc 100644
          activeEntries: entries,
      };
  }
-@@ -483,42 +740,35 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -483,42 +752,35 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -651,7 +663,7 @@ index 0b4ae56..caa7dfc 100644
      if (!updated)
          throw new Error(`Skill is not enabled for ${scope} scope: ${source}`);
      return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
-@@ -546,70 +796,81 @@ export async function runSkillsCommand(env, args, options) {
+@@ -546,70 +808,76 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -671,7 +683,7 @@ index 0b4ae56..caa7dfc 100644
 -    const entries = getActiveSkillEntries(env, {
 +    // The checkout root comes from the same lookup that selected the repository bucket, before the catalog wait
 +    // below, so a checkout that changes afterwards cannot supply the base for that bucket's entries.
-+    const { entries, directoryKey, repoRoot } = readActiveSkillEntries(env, {
++    const { entries, directory, directoryKey, repoRoot } = readActiveSkillEntries(env, {
          cwd,
          agentDir,
          onWarn: (message) => diagnostics.push({ type: "warning", message }),
@@ -698,15 +710,10 @@ index 0b4ae56..caa7dfc 100644
 -    };
 +    let directoryUnavailable = false;
 +    if (entries.some((entry) => !looksLikePath(entry.source))) {
-+        // A key captured as its own real path must still be one after the wait, so a symlink swapped in for the
-+        // base cannot supply it. A key realpath could not resolve keeps the directory check it was captured under.
-+        const capturedCanonical = directoryKey !== undefined && isCanonicalDirectoryKey(env, directoryKey);
 +        const catalog = await getSkillCatalog(env, context);
 +        catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
 +        // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
-+        directoryUnavailable =
-+            directoryKey !== undefined &&
-+                !(capturedCanonical ? isCanonicalDirectoryKey(env, directoryKey) : env.fs.isDirectory(directoryKey));
++        directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
 +    }
 +    const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
      for (const entry of entries) {
@@ -768,7 +775,7 @@ index 0b4ae56..caa7dfc 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -625,38 +886,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -625,38 +893,36 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -823,7 +830,7 @@ index 0b4ae56..caa7dfc 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -664,17 +923,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -664,17 +930,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -853,7 +860,7 @@ index 0b4ae56..caa7dfc 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -697,13 +959,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -697,13 +966,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {
