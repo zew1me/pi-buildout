@@ -1416,6 +1416,62 @@ test("reload skips directory entries if the captured base vanishes during catalo
   assert.equal(store.get("/agent/directory-skills.json"), config);
 });
 
+/** A directory bucket with a relative entry, plus a catalog name that makes resolution wait. */
+function catalogWaitEnvironment() {
+  const config = JSON.stringify({ "/work": { enabled: ["skills/directory"] } });
+  const created = createEnvironment({
+    files: {
+      "/work": "",
+      "/agent/skills.json": JSON.stringify({ enabled: ["global-skill"] }),
+      "/agent/directory-skills.json": config,
+      "/work/skills/directory": "",
+    },
+  });
+  const { env } = created;
+  env.path.resolve = posix.resolve;
+  env.loadSkills = () => ({
+    skills: [{ name: "global-skill", description: "From catalog", filePath: "/skills/global" }],
+  });
+  /** @type {import("./skill-management-core.ts").ActiveSkillPathsContext} */
+  const options = { cwd: "/work", agentDir: "/agent", resolveResourcePath: (path) => path };
+  return { ...created, config, options };
+}
+
+test("reload skips directory entries if a symlink replaces the captured base during catalog resolution", async () => {
+  const { env, store, writes, config, options } = catalogWaitEnvironment();
+  let swapped = false;
+  env.fs.realpathSync = (path) => (swapped && path === "/work" ? "/elsewhere" : path);
+  env.resolvePackageResources = async () => {
+    await Promise.resolve();
+    // `/work` is renamed and replaced by a symlink to another directory that also has the relative entry.
+    swapped = true;
+    return { skills: [] };
+  };
+  assert.deepEqual(await resolveActiveSkillPaths(env, options), { paths: ["/skills/global"], diagnostics: [] });
+  assert.deepEqual(writes, []);
+  assert.equal(store.get("/agent/directory-skills.json"), config);
+
+  swapped = false;
+  env.resolvePackageResources = async () => ({ skills: [] });
+  assert.deepEqual((await resolveActiveSkillPaths(env, options)).paths, ["/skills/global", "/work/skills/directory"]);
+});
+
+test("a directory key captured without realpath keeps its entries across the catalog wait", async () => {
+  const { env, options } = catalogWaitEnvironment();
+  env.fs.realpathSync = (path) => {
+    if (path === "/work") throw Object.assign(new Error("realpath unsupported"), { code: "EINVAL" });
+    return path;
+  };
+  env.resolvePackageResources = async () => {
+    await Promise.resolve();
+    return { skills: [] };
+  };
+  assert.deepEqual(await resolveActiveSkillPaths(env, options), {
+    paths: ["/skills/global", "/work/skills/directory"],
+    diagnostics: [],
+  });
+});
+
 test("trusted catalog discovery preserves other scopes if the checkout vanishes before realpath", async () => {
   const root = "/work/project";
   const cwd = "/work/project/sub";

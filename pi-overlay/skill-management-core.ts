@@ -1121,13 +1121,18 @@ export async function resolveActiveSkillPaths(
   });
 
   let catalogPathsByName: Map<string, string> | undefined;
+  let directoryUnavailable = false;
   if (entries.some((entry) => !looksLikePath(entry.source))) {
+    // A key captured as its own real path must still be one after the wait, so a symlink swapped in for the
+    // base cannot supply it. A key realpath could not resolve keeps the directory check it was captured under.
+    const capturedCanonical = directoryKey !== undefined && isCanonicalDirectoryKey(env, directoryKey);
     const catalog = await getSkillCatalog(env, context);
     catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
+    // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
+    directoryUnavailable =
+      directoryKey !== undefined &&
+      !(capturedCanonical ? isCanonicalDirectoryKey(env, directoryKey) : env.fs.isDirectory(directoryKey));
   }
-  // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
-  const directoryUnavailable =
-    catalogPathsByName !== undefined && directoryKey !== undefined && !env.fs.isDirectory(directoryKey);
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
   for (const entry of entries) {
