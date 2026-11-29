@@ -64,7 +64,7 @@ const env: SkillEnvironment = {
     mkdirSync,
     readFileSync,
     // The native call returns the filesystem's own spelling on macOS and Windows, so casing aliases on a
-    // case-insensitive volume share one directory key. Some Windows volumes reject it; use the JS fallback there.
+    // case-insensitive volume share one directory key. Some Windows volumes reject it; the JS fallback may preserve input casing.
     realpathSync: (path) => {
       try {
         return realpathSync.native(path);

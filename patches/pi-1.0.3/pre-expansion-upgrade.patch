@@ -1050,7 +1050,7 @@ index 2fd4257..954d460 100644
      if (args[0] === "add" || args[0] === "remove") {
          if (context.isBusy()) {
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
-index 3d18e7d..89f45a7 100644
+index 3d18e7d..8bac128 100644
 --- a/dist/core/skill-management.js
 +++ b/dist/core/skill-management.js
 @@ -10,9 +10,10 @@
@@ -1083,7 +1083,7 @@ index 3d18e7d..89f45a7 100644
 +        mkdirSync,
 +        readFileSync,
 +        // The native call returns the filesystem's own spelling on macOS and Windows, so casing aliases on a
-+        // case-insensitive volume share one directory key. Some Windows volumes reject it; use the JS fallback there.
++        // case-insensitive volume share one directory key. Some Windows volumes reject it; the JS fallback may preserve input casing.
 +        realpathSync: (path) => {
 +            try {
 +                return realpathSync.native(path);

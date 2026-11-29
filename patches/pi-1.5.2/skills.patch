@@ -1184,7 +1184,7 @@ index 0000000..954d460
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..89f45a7
+index 0000000..8bac128
 --- /dev/null
 +++ b/dist/core/skill-management.js
 @@ -0,0 +1,161 @@
@@ -1229,7 +1229,7 @@ index 0000000..89f45a7
 +        mkdirSync,
 +        readFileSync,
 +        // The native call returns the filesystem's own spelling on macOS and Windows, so casing aliases on a
-+        // case-insensitive volume share one directory key. Some Windows volumes reject it; use the JS fallback there.
++        // case-insensitive volume share one directory key. Some Windows volumes reject it; the JS fallback may preserve input casing.
 +        realpathSync: (path) => {
 +            try {
 +                return realpathSync.native(path);
