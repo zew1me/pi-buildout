@@ -336,30 +336,40 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery = fals
   const output = git(
     env,
     cwd,
-    ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-toplevel"],
+    [
+      "rev-parse",
+      "--show-toplevel",
+      "--max-count=0",
+      "--absolute-git-dir",
+      "--show-toplevel",
+      "--max-count=1",
+      "--absolute-git-dir",
+    ],
     strictDiscovery,
   );
   if (output === undefined) return { value: undefined };
   const checkout = parseCheckoutRecord(env, output);
   if (checkout === undefined)
-    throw new Error("Git checkout discovery failed: Git returned ambiguous checkout metadata.");
+    throw new Error("Git checkout discovery failed: Git returned malformed checkout metadata.");
   return checkout;
 }
 
 function parseCheckoutRecord(env: SkillEnvironment, output: string): Checkout | undefined {
-  // Git prints raw paths. The repeated root frames the Git directory in the same probe, even when a path
-  // contains newlines. Accept only one valid split; never ask Git again to interpret an earlier record.
+  // rev-parse echoes revision-filter flags in place. Both halves contain the same raw paths;
+  // only the tag line differs, even if the paths themselves contain newlines or either tag.
   const lines = stripGitTerminator(env, output).split(env.path.sep === "\\" ? /\r?\n/ : "\n");
-  let checkout: Checkout | undefined;
-  for (let width = 1; width * 2 < lines.length; width += 1) {
-    const root = lines.slice(0, width).join("\n");
-    if (root !== lines.slice(-width).join("\n") || !env.path.isAbsolute(root)) continue;
-    const gitDir = lines.slice(width, -width).join("\n");
-    if (!env.path.isAbsolute(gitDir)) continue;
-    if (checkout !== undefined) return undefined;
-    checkout = { value: root, gitDir };
+  const half = lines.length / 2;
+  if (!Number.isInteger(half)) return undefined;
+  let boundary = -1;
+  for (let i = 0; i < half; i += 1) {
+    if (lines[i] === lines[i + half]) continue;
+    if (boundary !== -1 || lines[i] !== "--max-count=0" || lines[i + half] !== "--max-count=1") return undefined;
+    boundary = i;
   }
-  return checkout;
+  if (boundary < 1 || boundary >= half - 1) return undefined;
+  const root = lines.slice(0, boundary).join("\n");
+  const gitDir = lines.slice(boundary + 1, half).join("\n");
+  return env.path.isAbsolute(root) && env.path.isAbsolute(gitDir) ? { value: root, gitDir } : undefined;
 }
 
 /**

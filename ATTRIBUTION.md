@@ -322,9 +322,11 @@ rather than modifying either loader.
   the overlay's checkout discovery subprocess. Git's `setup.c` identifies the two C-locale non-repository diagnostics
   used to distinguish them from other `rev-parse` failures with the same status. The overlay matches those diagnostic
   strings but does not copy Git's repository discovery implementation. For repository keys, it uses Git's documented
-  `rev-parse` options (`--show-toplevel` and `--absolute-git-dir`) to capture the worktree and metadata together.
-  Repeating the root in the same output frames the raw paths without interpreting a later discovery. The overlay rejects
-  ambiguous output and does not infer Git metadata locations.
+  `rev-parse` options (`--show-toplevel` and `--absolute-git-dir`) to capture the worktree and metadata together. Git's
+  [`builtin/rev-parse.c` at `v2.45.2`](https://github.com/git/git/blob/v2.45.2/builtin/rev-parse.c) shows that
+  revision-filter flags such as `--max-count` are echoed in argument order. The overlay uses two differently tagged
+  copies of the same paths to identify their boundary without interpreting a later discovery. It does not copy the
+  parser, infer Git metadata locations, or rely on the absence of any particular text from a path.
 - Git's documented `--git-dir` option lets remote lookup open the captured checkout's `.git` directly, including a
   linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling; no Git code was copied.
 

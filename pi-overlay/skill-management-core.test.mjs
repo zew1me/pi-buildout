@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { test } from "node:test";
@@ -29,7 +29,8 @@ import {
 /** @param {string[]} args */
 function gitCommand(args) {
   const command = args.slice(args[2]?.startsWith("--git-dir=") ? 3 : 2).join(" ");
-  return command === "rev-parse --show-toplevel --absolute-git-dir --show-toplevel"
+  return command ===
+    "rev-parse --show-toplevel --max-count=0 --absolute-git-dir --show-toplevel --max-count=1 --absolute-git-dir"
     ? "rev-parse --show-toplevel"
     : command;
 }
@@ -38,7 +39,12 @@ function gitCommand(args) {
 function checkoutOutput(args, root) {
   if (!args.includes("--absolute-git-dir")) return root;
   const worktree = root.replace(/\n$/, "");
-  return `${worktree}\n${worktree}/.git\n${worktree}\n`;
+  return checkoutRecord(worktree, `${worktree}/.git`);
+}
+
+/** @param {string} root @param {string} gitDir */
+function checkoutRecord(root, gitDir) {
+  return `${root}\n--max-count=0\n${gitDir}\n${root}\n--max-count=1\n${gitDir}\n`;
 }
 
 /**
@@ -2110,14 +2116,21 @@ test("repository scope uses Git metadata outside the configured worktree", async
   assert.deepEqual(paths, [file]);
 });
 
-for (const name of ["app\ntrue\ncopy", "app\ntrue", "app\nfalse"]) {
+for (const name of [
+  "app\ntrue\ncopy",
+  "app\ntrue",
+  "app\nfalse",
+  "app\n--max-count=0\n--max-count=1\ncopy",
+  undefined,
+]) {
   test(
-    `checkout discovery accepts a path containing Git's boolean record: ${JSON.stringify(name)}`,
+    `checkout discovery accepts a multiline path: ${JSON.stringify(name ?? "repeated absolute prefix")}`,
     { skip: sep === "\\" },
     async (t) => {
       const area = mkdtempSync(join(tmpdir(), "pi-skills-boolean-path-"));
       t.after(() => rmSync(area, { recursive: true, force: true }));
-      const checkout = join(area, name);
+      const prefix = join(realpathSync(area), "app");
+      const checkout = name === undefined ? `${prefix}\n${prefix}` : join(area, name);
       mkdirSync(join(checkout, "skills", "review"), { recursive: true });
       const childEnv = {
         ...withoutRepositoryGitEnvironment(process.env, false),
@@ -2156,16 +2169,20 @@ for (const name of ["app\ntrue\ncopy", "app\ntrue", "app\nfalse"]) {
   );
 }
 
-test("checkout discovery rejects malformed or genuinely ambiguous repeated-root records", () => {
+test("checkout discovery rejects malformed records without retrying", () => {
   const { env } = createEnvironment();
-  const ambiguousRoot = "/work/a\n/b\n/work/a";
-  for (const output of ["/work/a\n/work/a/.git\n/work/other\n", `${ambiguousRoot}\n/work/git\n${ambiguousRoot}\n`]) {
+  const good = checkoutRecord("/work/a", "/work/a/.git");
+  for (const output of [
+    good.replace("--max-count=1", "--max-count=0"),
+    good.replace("/work/a\n--max-count=1", "/work/b\n--max-count=1"),
+    good.slice(0, -4),
+  ]) {
     let probes = 0;
     env.execFileSync = () => {
       probes += 1;
       return output;
     };
-    assert.throws(() => configLocation(env, "repo", "/work/link", "/agent"), /ambiguous checkout metadata/);
+    assert.throws(() => configLocation(env, "repo", "/work/link", "/agent"), /malformed checkout metadata/);
     assert.equal(probes, 1);
   }
 });
@@ -2179,8 +2196,7 @@ test("checkout discovery never mixes metadata with a shorter root from another p
     if (args.includes("--show-toplevel")) {
       probes += 1;
       if (!args.includes("--absolute-git-dir")) return "/work/app\n";
-      if (args.includes("--is-inside-work-tree")) return `${root}\ntrue\n${gitDir}\n`;
-      return `${root}\n${gitDir}\n${root}\n`;
+      return checkoutRecord(root, gitDir);
     }
     if (args[2] === `--git-dir=${gitDir}` && args.at(-1) === "origin") return "https://github.com/team/app.git\n";
     throw nonRepositoryError();

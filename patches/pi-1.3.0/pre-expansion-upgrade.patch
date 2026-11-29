@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..fd40fac 100644
+index 2fd4257..f116c2f 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -68,7 +68,7 @@ index 2fd4257..fd40fac 100644
  export function normalizeGitRemoteUrl(rawUrl) {
      if (!rawUrl)
          return undefined;
-@@ -105,25 +143,131 @@ export function normalizeGitRemoteUrl(rawUrl) {
+@@ -105,25 +143,142 @@ export function normalizeGitRemoteUrl(rawUrl) {
          return undefined;
      }
  }
@@ -119,31 +119,42 @@ index 2fd4257..fd40fac 100644
 +}
 +/** Capture both paths in one Git discovery; `core.worktree` can put the worktree outside the Git directory. */
 +function findCheckout(env, cwd, strictDiscovery = false) {
-+    const output = git(env, cwd, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-toplevel"], strictDiscovery);
++    const output = git(env, cwd, [
++        "rev-parse",
++        "--show-toplevel",
++        "--max-count=0",
++        "--absolute-git-dir",
++        "--show-toplevel",
++        "--max-count=1",
++        "--absolute-git-dir",
++    ], strictDiscovery);
 +    if (output === undefined)
 +        return { value: undefined };
 +    const checkout = parseCheckoutRecord(env, output);
 +    if (checkout === undefined)
-+        throw new Error("Git checkout discovery failed: Git returned ambiguous checkout metadata.");
++        throw new Error("Git checkout discovery failed: Git returned malformed checkout metadata.");
 +    return checkout;
 +}
 +function parseCheckoutRecord(env, output) {
-+    // Git prints raw paths. The repeated root frames the Git directory in the same probe, even when a path
-+    // contains newlines. Accept only one valid split; never ask Git again to interpret an earlier record.
++    // rev-parse echoes revision-filter flags in place. Both halves contain the same raw paths;
++    // only the tag line differs, even if the paths themselves contain newlines or either tag.
 +    const lines = stripGitTerminator(env, output).split(env.path.sep === "\\" ? /\r?\n/ : "\n");
-+    let checkout;
-+    for (let width = 1; width * 2 < lines.length; width += 1) {
-+        const root = lines.slice(0, width).join("\n");
-+        if (root !== lines.slice(-width).join("\n") || !env.path.isAbsolute(root))
++    const half = lines.length / 2;
++    if (!Number.isInteger(half))
++        return undefined;
++    let boundary = -1;
++    for (let i = 0; i < half; i += 1) {
++        if (lines[i] === lines[i + half])
 +            continue;
-+        const gitDir = lines.slice(width, -width).join("\n");
-+        if (!env.path.isAbsolute(gitDir))
-+            continue;
-+        if (checkout !== undefined)
++        if (boundary !== -1 || lines[i] !== "--max-count=0" || lines[i + half] !== "--max-count=1")
 +            return undefined;
-+        checkout = { value: root, gitDir };
++        boundary = i;
 +    }
-+    return checkout;
++    if (boundary < 1 || boundary >= half - 1)
++        return undefined;
++    const root = lines.slice(0, boundary).join("\n");
++    const gitDir = lines.slice(boundary + 1, half).join("\n");
++    return env.path.isAbsolute(root) && env.path.isAbsolute(gitDir) ? { value: root, gitDir } : undefined;
 +}
 +/**
 + * The directory base that keys directory-scope entries: the root of the current checkout or worktree inside a git
@@ -205,7 +216,7 @@ index 2fd4257..fd40fac 100644
  export function sourceOf(entry) {
      if (typeof entry === "string")
          return entry;
-@@ -139,28 +283,215 @@ export function enabledEntries(value) {
+@@ -139,28 +294,215 @@ export function enabledEntries(value) {
      const enabled = value.enabled;
      return Array.isArray(enabled) ? enabled : [];
  }
@@ -426,7 +437,7 @@ index 2fd4257..fd40fac 100644
  }
  /** True when `path` exists and Pi's own loader finds at least one skill in it. */
  function containsSkills(env, path, options) {
-@@ -175,57 +506,121 @@ function containsSkills(env, path, options) {
+@@ -175,57 +517,121 @@ function containsSkills(env, path, options) {
      return skills.length > 0;
  }
  /**
@@ -576,7 +587,7 @@ index 2fd4257..fd40fac 100644
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -238,30 +633,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -238,30 +644,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -659,7 +670,7 @@ index 2fd4257..fd40fac 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -307,10 +738,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -307,10 +749,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
      return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
  }
  async function resolveSkillSource(env, source, options) {
@@ -674,7 +685,7 @@ index 2fd4257..fd40fac 100644
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
      // resolve the selected skill. A bare local folder is retained as a path only when no catalog entry wins.
      const catalog = await getSkillCatalog(env, options);
-@@ -323,7 +756,7 @@ function commandName(allowSession = false) {
+@@ -323,7 +767,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -683,7 +694,7 @@ index 2fd4257..fd40fac 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -337,12 +770,31 @@ export function usage(allowSession = false) {
+@@ -337,12 +781,31 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -718,7 +729,7 @@ index 2fd4257..fd40fac 100644
          activeEntries: entries,
      };
  }
-@@ -360,37 +812,82 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -360,37 +823,82 @@ async function runCatalogCommand(env, command, rest, surface, options) {
              : [query ? "No matching skills." : "No catalog skills found."],
      };
  }
@@ -820,7 +831,7 @@ index 2fd4257..fd40fac 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -412,60 +909,73 @@ export async function runSkillsCommand(env, args, options) {
+@@ -412,60 +920,73 @@ export async function runSkillsCommand(env, args, options) {
  /**
   * Resolves the skills that are explicitly active for this session into concrete paths.
   *
@@ -927,7 +938,7 @@ index 2fd4257..fd40fac 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +991,40 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +1002,40 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -984,7 +995,7 @@ index 2fd4257..fd40fac 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +1032,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +1043,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1014,7 +1025,7 @@ index 2fd4257..fd40fac 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +1068,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1079,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {
