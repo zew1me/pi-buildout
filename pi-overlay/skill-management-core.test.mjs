@@ -1254,6 +1254,29 @@ test("malformed stored file URLs do not block valid skills or their removal", as
   assert.deepEqual(readStored(store, config)["/work"].enabled, [invalid]);
 });
 
+test("persisted removal matches malformed file URLs by exact spelling only", async () => {
+  const first = "file:///tmp/%ZZ";
+  const second = "file:///tmp/%YY";
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      [config]: JSON.stringify({ "/work": { enabled: [{ source: first }, second] } }),
+      "/agent/skills.json": JSON.stringify({ enabled: [first] }),
+    },
+  });
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? fileURLToPath(path) : posix.resolve(cwd, path));
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const removed = await runSkillsCommand(env, ["remove", first, "--directory"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [second]);
+  assert.deepEqual(readStored(store, "/agent/skills.json").enabled, [first]);
+  assert.equal((await runSkillsCommand(env, ["remove", first, "--directory"], options)).exitCode, 1);
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [second]);
+  assert.equal((await runSkillsCommand(env, ["remove", second, "--directory"], options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config), {});
+});
+
 test("a file URL keeps a literal variable encoded even when the variable is set only on a later load", async () => {
   const literal = "/work/$LITERAL/review";
   const expanded = "/work/other/review";

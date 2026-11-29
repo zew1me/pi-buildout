@@ -62,10 +62,10 @@ index 0345dcb..3a90de3 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..f116c2f
+index 0000000..954d460
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1101 @@
+@@ -0,0 +1,1109 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -605,14 +605,16 @@ index 0000000..f116c2f
 +    if (fromConfig && context.scope === "repo" && context.root === undefined && !isAnchoredPath(env, value))
 +        return undefined;
 +    const resolve = (path) => env.resolvePath(path, context.cwd, { trim: true });
-+    const path = resolveAtSkillBase(env, value, context.root, (input) => fromConfig ? resolvePathWithUrlCheck(input, resolve) : resolve(input));
++    const path = resolveAtSkillBase(env, value, context.root, (input) => kind === "insertion" ? resolve(input) : resolvePathWithUrlCheck(input, resolve));
++    if (path === invalidFileUrl)
++        return kind === "candidate" ? invalidFileUrl : undefined;
 +    // Test the spelling before canonicalizing aliases. Remove still matches an unloadable path so it can be cleaned up.
 +    const reason = skillLoadPathIssue(path);
 +    if (reason && kind === "insertion")
 +        throw new Error(`Cannot persist ${source}: ${reason}.`);
 +    if (reason && kind === "dedupe")
 +        return undefined;
-+    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
++    return canonicalSkillPath(env, path);
 +}
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
@@ -643,7 +645,13 @@ index 0000000..f116c2f
 +    if (path === undefined)
 +        throw new Error(`Scope ${scope} has no persisted configuration.`);
 +    const comparison = action === "add" ? "dedupe" : "stored";
-+    const matches = (entry) => key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, comparison) === key;
++    const matches = (entry) => {
++        const stored = sourceOf(entry);
++        // Invalid URLs have no concrete path identity; only the original spelling is safe to remove.
++        if (key === invalidFileUrl)
++            return action === "remove" && stored === source;
++        return key !== undefined && normalizePersistedSource(env, stored, context, comparison) === key;
++    };
 +    return withSkillConfigLock(env, path, () => {
 +        rejectRedirectedRemovalBase(env, action, scope, location.key);
 +        const config = readJson(env, path);

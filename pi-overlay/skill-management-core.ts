@@ -730,7 +730,7 @@ function normalizePersistedSource(
   source: string | undefined,
   context: EntryContext,
   kind: "stored" | "dedupe" | "candidate" | "insertion",
-): string | undefined {
+): string | typeof invalidFileUrl | undefined {
   if (!source) return undefined;
   if (!looksLikePath(source)) return source;
   const value = expandEnvironmentVariables(env, source).value.trim();
@@ -741,13 +741,14 @@ function normalizePersistedSource(
     return undefined;
   const resolve = (path: string): string => env.resolvePath(path, context.cwd, { trim: true });
   const path = resolveAtSkillBase(env, value, context.root, (input) =>
-    fromConfig ? resolvePathWithUrlCheck(input, resolve) : resolve(input),
+    kind === "insertion" ? resolve(input) : resolvePathWithUrlCheck(input, resolve),
   );
+  if (path === invalidFileUrl) return kind === "candidate" ? invalidFileUrl : undefined;
   // Test the spelling before canonicalizing aliases. Remove still matches an unloadable path so it can be cleaned up.
   const reason = skillLoadPathIssue(path);
   if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
   if (reason && kind === "dedupe") return undefined;
-  return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
+  return canonicalSkillPath(env, path);
 }
 
 function canonicalSkillPath(env: SkillEnvironment, path: string): string {
@@ -798,14 +799,18 @@ function updatePersistedSkillByKey(
   source: string,
   scope: SkillScope,
   { location, context }: MutationTarget,
-  key: string | undefined,
+  key: string | typeof invalidFileUrl | undefined,
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
 
   const comparison = action === "add" ? "dedupe" : "stored";
-  const matches = (entry: unknown): boolean =>
-    key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, comparison) === key;
+  const matches = (entry: unknown): boolean => {
+    const stored = sourceOf(entry);
+    // Invalid URLs have no concrete path identity; only the original spelling is safe to remove.
+    if (key === invalidFileUrl) return action === "remove" && stored === source;
+    return key !== undefined && normalizePersistedSource(env, stored, context, comparison) === key;
+  };
 
   return withSkillConfigLock(env, path, () => {
     rejectRedirectedRemovalBase(env, action, scope, location.key);
@@ -859,7 +864,7 @@ function removePersistedSkill(
 ): boolean {
   const { context } = resolvedTarget;
   const operand = normalizePersistedSource(env, source, { ...context, root: undefined }, "candidate");
-  const remove = (key: string | undefined): boolean =>
+  const remove = (key: typeof operand): boolean =>
     updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
   return (
     remove(operand) ||
