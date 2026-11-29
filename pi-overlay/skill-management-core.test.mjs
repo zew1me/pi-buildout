@@ -110,7 +110,13 @@ function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} 
     execFileSync: (_file, args) => {
       const key = gitCommand(args);
       const response = git[key];
-      if (response === undefined) throw nonRepositoryError();
+      if (response === undefined) {
+        if (args[2]?.startsWith("--git-dir=")) {
+          if (key.startsWith("remote get-url ")) throw missingRemoteError(args.at(-1));
+          if (key === "remote") return "";
+        }
+        throw nonRepositoryError();
+      }
       return checkoutOutput(args, response);
     },
     processId: () => 4242,
@@ -194,6 +200,11 @@ function firstLine(result) {
   const [line] = result.lines;
   assert.ok(line !== undefined, "expected at least one output line");
   return line;
+}
+
+/** @param {string | undefined} name */
+function missingRemoteError(name) {
+  return Object.assign(new Error("no such remote"), { status: 2, stderr: `error: No such remote '${name}'\n` });
 }
 
 function nonRepositoryError() {
@@ -2214,6 +2225,21 @@ test("a successful rootless Git record pins repo removal without enabling direct
   const directory = await runSkillsCommand(env, ["remove", source, "--directory"], options);
   assert.equal(directory.exitCode, 1);
   assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
+});
+
+test("repo mutation does not fall back to a local bucket if captured metadata disappears", async () => {
+  const cwd = "/work/project";
+  const source = "/skills/review";
+  const { env, writes } = createEnvironment({ files: { [source]: "" } });
+  env.execFileSync = (_file, args) => {
+    if (args.includes("--show-toplevel")) return checkoutOutput(args, cwd);
+    assert.equal(args[2], `--git-dir=${cwd}/.git`);
+    throw nonRepositoryError();
+  };
+  const result = await runSkillsCommand(env, ["add", source, "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.lines.join("\n"), /Git remote lookup failed/);
+  assert.deepEqual(writes, []);
 });
 
 test("checkout discovery rejects malformed records without retrying", () => {

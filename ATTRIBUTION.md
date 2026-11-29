@@ -330,7 +330,10 @@ rather than modifying either loader.
   [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/rev-parse.c) shows that bare repositories omit the root
   line; the overlay accepts this record shape without inventing a checkout root.
 - Git's documented `--git-dir` option lets remote lookup open the captured checkout's `.git` directly, including a
-  linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling; no Git code was copied.
+  linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling. Git's
+  [`builtin/remote.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/builtin/remote.c) supplies the C-locale
+  `remote get-url` missing-remote diagnostic and exit status used to distinguish absence from a failed probe during
+  repository-scope writes. No Git implementation code was copied.
 
 ## Pi documentation and examples
 

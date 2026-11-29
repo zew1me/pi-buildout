@@ -229,25 +229,49 @@ export function withoutRepositoryGitEnvironment(
   );
 }
 
-function git(env: SkillEnvironment, cwd: string, args: string[], strictDiscovery = false): string | undefined {
+function git(
+  env: SkillEnvironment,
+  cwd: string,
+  args: string[],
+  strict: boolean | "remote" = false,
+): string | undefined {
   try {
     return env.execFileSync("git", ["-C", cwd, ...args], {
       encoding: "utf-8",
-      stdio: ["ignore", "pipe", strictDiscovery ? "pipe" : "ignore"],
+      stdio: ["ignore", "pipe", strict ? "pipe" : "ignore"],
       timeout: 2000,
-      // Match only Git's C-locale non-repository diagnostic, not arbitrary failures with exit status 128.
-      ...(strictDiscovery ? { env: { LC_ALL: "C" } } : {}),
+      // Strict calls match Git's C-locale diagnostics, not arbitrary failures with the same status.
+      ...(strict ? { env: { LC_ALL: "C" } } : {}),
     });
   } catch (error) {
-    if (strictDiscovery && !gitReportedNoRepository(error)) {
-      const timedOut = error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
-      const reason = timedOut ? "timed out" : "failed";
+    if (strict === "remote") {
+      if (args.at(-2) === "get-url" && gitReportedNoRemote(error, args.at(-1))) return undefined;
+      throw new Error("Git remote lookup failed; check Git and retry the repository-scoped command.", { cause: error });
+    }
+    if (strict && !gitReportedNoRepository(error)) {
+      const reason = gitTimedOut(error) ? "timed out" : "failed";
       throw new Error(`Git checkout discovery ${reason}; check Git and retry the directory-scoped command.`, {
         cause: error,
       });
     }
     return undefined;
   }
+}
+
+function gitTimedOut(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
+}
+
+function gitReportedNoRemote(error: unknown, name: string | undefined): boolean {
+  return (
+    name !== undefined &&
+    error instanceof Error &&
+    "status" in error &&
+    error.status === 2 &&
+    "stderr" in error &&
+    typeof error.stderr === "string" &&
+    error.stderr.split(/\r?\n/, 1)[0] === `error: No such remote '${name}'`
+  );
 }
 
 function gitReportedNoRepository(error: unknown): boolean {
@@ -291,19 +315,21 @@ export function resolveRepoKey(
   env: SkillEnvironment,
   cwd: string,
   checkout: Checkout = findCheckout(env, cwd),
+  strictRemote = false,
 ): string | undefined {
   // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
   // A lookup outside a worktree still supports bare repositories for repo scope.
   const gitDir = checkout.gitDir === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
   const remoteCwd = checkout.value ?? cwd;
+  const strict = strictRemote && checkout.gitDir !== undefined ? "remote" : false;
   const remoteUrl = (name: string): string | undefined =>
-    normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name]));
+    normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name], strict));
   for (const remote of ["upstream", "origin"]) {
     const key = remoteUrl(remote);
     if (key) return key;
   }
 
-  const firstRemote = git(env, remoteCwd, [...gitDir, "remote"])
+  const firstRemote = git(env, remoteCwd, [...gitDir, "remote"], strict)
     ?.split(/\r?\n/)
     .map((name) => name.trim())
     .find(Boolean);
@@ -489,7 +515,7 @@ export function configLocation(
 ): { path?: string; key?: string } {
   if (scope === "global") return { path: env.path.join(agentDir, "skills.json") };
   if (scope === "repo") {
-    const key = resolveRepoKey(env, cwd, checkout);
+    const key = resolveRepoKey(env, cwd, checkout, true);
     if (!key) throw new Error("Repository scope requires a git repository.");
     return { path: env.path.join(agentDir, "repo-skills.json"), key };
   }

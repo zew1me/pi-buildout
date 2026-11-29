@@ -68,10 +68,10 @@ index 120a7c7..36cb5f5 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..925bd92
+index 0000000..23ee478
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1114 @@
+@@ -0,0 +1,1131 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -163,26 +163,42 @@ index 0000000..925bd92
 +export function withoutRepositoryGitEnvironment(environment, caseInsensitive) {
 +    return Object.fromEntries(Object.entries(environment).filter(([name]) => !repositoryGitVariables.has(caseInsensitive ? name.toUpperCase() : name)));
 +}
-+function git(env, cwd, args, strictDiscovery = false) {
++function git(env, cwd, args, strict = false) {
 +    try {
 +        return env.execFileSync("git", ["-C", cwd, ...args], {
 +            encoding: "utf-8",
-+            stdio: ["ignore", "pipe", strictDiscovery ? "pipe" : "ignore"],
++            stdio: ["ignore", "pipe", strict ? "pipe" : "ignore"],
 +            timeout: 2000,
-+            // Match only Git's C-locale non-repository diagnostic, not arbitrary failures with exit status 128.
-+            ...(strictDiscovery ? { env: { LC_ALL: "C" } } : {}),
++            // Strict calls match Git's C-locale diagnostics, not arbitrary failures with the same status.
++            ...(strict ? { env: { LC_ALL: "C" } } : {}),
 +        });
 +    }
 +    catch (error) {
-+        if (strictDiscovery && !gitReportedNoRepository(error)) {
-+            const timedOut = error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
-+            const reason = timedOut ? "timed out" : "failed";
++        if (strict === "remote") {
++            if (args.at(-2) === "get-url" && gitReportedNoRemote(error, args.at(-1)))
++                return undefined;
++            throw new Error("Git remote lookup failed; check Git and retry the repository-scoped command.", { cause: error });
++        }
++        if (strict && !gitReportedNoRepository(error)) {
++            const reason = gitTimedOut(error) ? "timed out" : "failed";
 +            throw new Error(`Git checkout discovery ${reason}; check Git and retry the directory-scoped command.`, {
 +                cause: error,
 +            });
 +        }
 +        return undefined;
 +    }
++}
++function gitTimedOut(error) {
++    return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
++}
++function gitReportedNoRemote(error, name) {
++    return (name !== undefined &&
++        error instanceof Error &&
++        "status" in error &&
++        error.status === 2 &&
++        "stderr" in error &&
++        typeof error.stderr === "string" &&
++        error.stderr.split(/\r?\n/, 1)[0] === `error: No such remote '${name}'`);
 +}
 +function gitReportedNoRepository(error) {
 +    if (!(error instanceof Error) || !("status" in error) || error.status !== 128 || !("stderr" in error))
@@ -218,18 +234,19 @@ index 0000000..925bd92
 +    }
 +}
 +/** Use the same checkout for repository identity and relative entries, even when its metadata lives elsewhere. */
-+export function resolveRepoKey(env, cwd, checkout = findCheckout(env, cwd)) {
++export function resolveRepoKey(env, cwd, checkout = findCheckout(env, cwd), strictRemote = false) {
 +    // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
 +    // A lookup outside a worktree still supports bare repositories for repo scope.
 +    const gitDir = checkout.gitDir === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
 +    const remoteCwd = checkout.value ?? cwd;
-+    const remoteUrl = (name) => normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name]));
++    const strict = strictRemote && checkout.gitDir !== undefined ? "remote" : false;
++    const remoteUrl = (name) => normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name], strict));
 +    for (const remote of ["upstream", "origin"]) {
 +        const key = remoteUrl(remote);
 +        if (key)
 +            return key;
 +    }
-+    const firstRemote = git(env, remoteCwd, [...gitDir, "remote"])
++    const firstRemote = git(env, remoteCwd, [...gitDir, "remote"], strict)
 +        ?.split(/\r?\n/)
 +        .map((name) => name.trim())
 +        .find(Boolean);
@@ -395,7 +412,7 @@ index 0000000..925bd92
 +    if (scope === "global")
 +        return { path: env.path.join(agentDir, "skills.json") };
 +    if (scope === "repo") {
-+        const key = resolveRepoKey(env, cwd, checkout);
++        const key = resolveRepoKey(env, cwd, checkout, true);
 +        if (!key)
 +            throw new Error("Repository scope requires a git repository.");
 +        return { path: env.path.join(agentDir, "repo-skills.json"), key };
