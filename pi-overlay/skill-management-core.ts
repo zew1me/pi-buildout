@@ -336,30 +336,30 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery = fals
   const output = git(
     env,
     cwd,
-    ["rev-parse", "--show-toplevel", "--is-inside-work-tree", "--absolute-git-dir"],
+    ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-toplevel"],
     strictDiscovery,
   );
   if (output === undefined) return { value: undefined };
-  // The boolean record separates the paths without trimming them or splitting embedded newlines.
-  const windows = env.path.sep === "\\";
-  const separator = windows ? /\r?\n(?:true|false)\r?\n/ : /\n(?:true|false)\n/;
-  const record = stripGitTerminator(env, output);
-  const parts = record.split(separator);
-  const absolute = (path: string | undefined): path is string => !!path && env.path.isAbsolute(path);
-  let [root, gitDir] = parts.length === 2 && absolute(parts[0]) && absolute(parts[1]) ? parts : [];
-  if (root === undefined) {
-    // A path can itself contain a newline-delimited boolean, even one sharing a newline with the real record.
-    // Read the root alone, then accept the record only if it starts with that root and the separator, so both
-    // fields describe the same checkout.
-    const alone = findRepoRoot(env, cwd, strictDiscovery);
-    const rest = alone !== undefined && record.startsWith(alone) ? record.slice(alone.length) : "";
-    const match = (windows ? /^\r?\n(?:true|false)\r?\n/ : /^\n(?:true|false)\n/).exec(rest);
-    if (alone !== undefined && match) [root, gitDir] = [alone, rest.slice(match[0].length)];
-  }
-  if (!root || !gitDir || !env.path.isAbsolute(root) || !env.path.isAbsolute(gitDir)) {
+  const checkout = parseCheckoutRecord(env, output);
+  if (checkout === undefined)
     throw new Error("Git checkout discovery failed: Git returned ambiguous checkout metadata.");
+  return checkout;
+}
+
+function parseCheckoutRecord(env: SkillEnvironment, output: string): Checkout | undefined {
+  // Git prints raw paths. The repeated root frames the Git directory in the same probe, even when a path
+  // contains newlines. Accept only one valid split; never ask Git again to interpret an earlier record.
+  const lines = stripGitTerminator(env, output).split(env.path.sep === "\\" ? /\r?\n/ : "\n");
+  let checkout: Checkout | undefined;
+  for (let width = 1; width * 2 < lines.length; width += 1) {
+    const root = lines.slice(0, width).join("\n");
+    if (root !== lines.slice(-width).join("\n") || !env.path.isAbsolute(root)) continue;
+    const gitDir = lines.slice(width, -width).join("\n");
+    if (!env.path.isAbsolute(gitDir)) continue;
+    if (checkout !== undefined) return undefined;
+    checkout = { value: root, gitDir };
   }
-  return { value: root, gitDir };
+  return checkout;
 }
 
 /**

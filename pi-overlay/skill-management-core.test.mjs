@@ -29,7 +29,7 @@ import {
 /** @param {string[]} args */
 function gitCommand(args) {
   const command = args.slice(args[2]?.startsWith("--git-dir=") ? 3 : 2).join(" ");
-  return command === "rev-parse --show-toplevel --is-inside-work-tree --absolute-git-dir"
+  return command === "rev-parse --show-toplevel --absolute-git-dir --show-toplevel"
     ? "rev-parse --show-toplevel"
     : command;
 }
@@ -38,7 +38,7 @@ function gitCommand(args) {
 function checkoutOutput(args, root) {
   if (!args.includes("--absolute-git-dir")) return root;
   const worktree = root.replace(/\n$/, "");
-  return `${worktree}\ntrue\n${worktree}/.git\n`;
+  return `${worktree}\n${worktree}/.git\n${worktree}\n`;
 }
 
 /**
@@ -2106,14 +2106,37 @@ for (const name of ["app\ntrue\ncopy", "app\ntrue", "app\nfalse"]) {
   );
 }
 
-test("checkout discovery rejects an ambiguous record whose root lookup disagrees", () => {
+test("checkout discovery rejects malformed or genuinely ambiguous repeated-root records", () => {
   const { env } = createEnvironment();
-  env.execFileSync = (_file, args) =>
-    args.includes("--absolute-git-dir")
-      ? "/work/a\ntrue\n/b\ntrue\n/work/a\ntrue\n/b/.git\n"
-      : // A separate lookup that finds another checkout must not split the first record.
-        "/work/other\n";
-  assert.throws(() => configLocation(env, "repo", "/work/a\ntrue\n/b", "/agent"), /ambiguous checkout metadata/);
+  const ambiguousRoot = "/work/a\n/b\n/work/a";
+  for (const output of ["/work/a\n/work/a/.git\n/work/other\n", `${ambiguousRoot}\n/work/git\n${ambiguousRoot}\n`]) {
+    let probes = 0;
+    env.execFileSync = () => {
+      probes += 1;
+      return output;
+    };
+    assert.throws(() => configLocation(env, "repo", "/work/link", "/agent"), /ambiguous checkout metadata/);
+    assert.equal(probes, 1);
+  }
+});
+
+test("checkout discovery never mixes metadata with a shorter root from another probe", () => {
+  const root = "/work/app\ntrue\n/sub";
+  const gitDir = `${root}/.git`;
+  const { env } = createEnvironment();
+  let probes = 0;
+  env.execFileSync = (_file, args) => {
+    if (args.includes("--show-toplevel")) {
+      probes += 1;
+      if (!args.includes("--absolute-git-dir")) return "/work/app\n";
+      if (args.includes("--is-inside-work-tree")) return `${root}\ntrue\n${gitDir}\n`;
+      return `${root}\n${gitDir}\n${root}\n`;
+    }
+    if (args[2] === `--git-dir=${gitDir}` && args.at(-1) === "origin") return "https://github.com/team/app.git\n";
+    throw nonRepositoryError();
+  };
+  assert.equal(resolveRepoKey(env, "/work/link"), "github.com:team/app");
+  assert.equal(probes, 1);
 });
 
 test("active entries list directory scope after global and repository scopes", async () => {
