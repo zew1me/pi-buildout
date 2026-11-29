@@ -68,10 +68,10 @@ index 563d7d5..786a237 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..7efa45a
+index 0000000..a31a201
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1090 @@
+@@ -0,0 +1,1089 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -458,6 +458,9 @@ index 0000000..7efa45a
 +        throw error;
 +    }
 +}
++function resolveAtSkillBase(env, value, base, resolve) {
++    return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
++}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
 +}
@@ -597,11 +600,13 @@ index 0000000..7efa45a
 +    if (!anchored && kind === "stored" && context.scope === "repo" && context.root === undefined)
 +        return undefined;
 +    const resolve = (path) => env.resolvePath(path, context.cwd, { trim: true });
-+    const path = context.root !== undefined && !anchored
-+        ? env.path.resolve(context.root, value)
-+        : kind === "stored"
-+            ? resolvePathWithUrlCheck(value, resolve)
-+            : resolve(value);
++    const path = resolveAtSkillBase(env, value, context.root, (input) => kind === "stored" ? resolvePathWithUrlCheck(input, resolve) : resolve(input));
++    if (kind === "insertion") {
++        // Check the stored spelling before canonicalizing an alias for matching.
++        const reason = skillLoadPathIssue(path);
++        if (reason)
++            throw new Error(`Cannot persist ${source}: ${reason}.`);
++    }
 +    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 +}
 +function canonicalSkillPath(env, path) {
@@ -625,7 +630,7 @@ index 0000000..7efa45a
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
 +}
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
-+    const key = normalizePersistedSource(env, source, resolvedTarget.context, "candidate");
++    const key = normalizePersistedSource(env, source, resolvedTarget.context, action === "add" ? "insertion" : "candidate");
 +    return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
 +}
 +function updatePersistedSkillByKey(env, action, source, scope, { location, context }, key) {
@@ -1023,18 +1028,12 @@ index 0000000..7efa45a
 +        const value = expandEnvironmentVariables(env, source).value.trim();
 +        if (value === "")
 +            return undefined;
-+        let base;
-+        if (!isAnchoredPath(env, value)) {
-+            if (scope === "directory")
-+                base = directoryKey;
-+            // A relative repository entry names a path inside its checkout. Without an observed root (a bare
-+            // repository, or a checkout that appeared after the lookup) there is nothing to resolve it against.
-+            if (scope === "repo" && repoRoot === undefined)
-+                return undefined;
-+            if (scope === "repo")
-+                base = repoRoot;
-+        }
-+        const path = base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
++        // A relative repository entry names a path inside its checkout. Without an observed root (a bare
++        // repository, or a checkout that appeared after the lookup) there is nothing to resolve it against.
++        if (scope === "repo" && repoRoot === undefined && !isAnchoredPath(env, value))
++            return undefined;
++        const base = scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
++        const path = resolveAtSkillBase(env, value, base, (input) => resolvePathWithUrlCheck(input, resolveResourcePath));
 +        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
 +    };
 +}

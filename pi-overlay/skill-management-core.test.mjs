@@ -1305,6 +1305,21 @@ test("a directory-relative spelling that starts with whitespace keeps its ./ pre
   });
 });
 
+test("persisted add rejects a generated dot that Pi would trim to a different checkout", async () => {
+  const root = "/work/app ";
+  const alias = "/tmp/review-link";
+  const { env, writes } = createEnvironment({ files: { [root]: "", [alias]: "", "/work/app": "" } });
+  env.path.resolve = posix.resolve;
+  env.fs.realpathSync = (path) => (path === alias ? root : path);
+  withCheckouts(env, { [root]: root });
+  for (const scope of ["--repo", "--directory"]) {
+    const result = await runSkillsCommand(env, ["add", alias, scope], { cwd: root, agentDir: "/agent" });
+    assert.equal(result.exitCode, 1, result.lines.join("\n"));
+    assert.match(firstLine(result), /whitespace.*trim/i);
+  }
+  assert.deepEqual(writes, []);
+});
+
 test("a generated directory spelling cannot turn a trailing-space alias target into a different skill", async () => {
   const alias = "/home/dev/work/alias";
   const near = "/home/dev/work/skills/review";

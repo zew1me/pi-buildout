@@ -563,6 +563,15 @@ function resolvePathWithUrlCheck(value: string, resolve: (value: string) => stri
   }
 }
 
+function resolveAtSkillBase(
+  env: SkillEnvironment,
+  value: string,
+  base: string | undefined,
+  resolve: (value: string) => string | typeof invalidFileUrl,
+): string | typeof invalidFileUrl {
+  return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
+}
+
 function isHomeRelativePath(env: SkillEnvironment, value: string): boolean {
   return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
 }
@@ -710,7 +719,7 @@ function normalizePersistedSource(
   env: SkillEnvironment,
   source: string | undefined,
   context: EntryContext,
-  kind: "stored" | "candidate",
+  kind: "stored" | "candidate" | "insertion",
 ): string | undefined {
   if (!source) return undefined;
   if (!looksLikePath(source)) return source;
@@ -720,12 +729,14 @@ function normalizePersistedSource(
   // Stored relative repo paths name a checkout, not the cwd of a bare repo or other rootless caller.
   if (!anchored && kind === "stored" && context.scope === "repo" && context.root === undefined) return undefined;
   const resolve = (path: string): string => env.resolvePath(path, context.cwd, { trim: true });
-  const path =
-    context.root !== undefined && !anchored
-      ? env.path.resolve(context.root, value)
-      : kind === "stored"
-        ? resolvePathWithUrlCheck(value, resolve)
-        : resolve(value);
+  const path = resolveAtSkillBase(env, value, context.root, (input) =>
+    kind === "stored" ? resolvePathWithUrlCheck(input, resolve) : resolve(input),
+  );
+  if (kind === "insertion") {
+    // Check the stored spelling before canonicalizing an alias for matching.
+    const reason = skillLoadPathIssue(path);
+    if (reason) throw new Error(`Cannot persist ${source}: ${reason}.`);
+  }
   return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 }
 
@@ -762,7 +773,12 @@ export function updatePersistedSkill(
   options: { cwd: string; agentDir: string },
   resolvedTarget: MutationTarget = mutationTarget(env, scope, options.cwd, options.agentDir),
 ): boolean {
-  const key = normalizePersistedSource(env, source, resolvedTarget.context, "candidate");
+  const key = normalizePersistedSource(
+    env,
+    source,
+    resolvedTarget.context,
+    action === "add" ? "insertion" : "candidate",
+  );
   return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
 }
 
@@ -1278,16 +1294,11 @@ function activeEntryPathResolver(
   return ({ source, scope }) => {
     const value = expandEnvironmentVariables(env, source).value.trim();
     if (value === "") return undefined;
-    let base: string | undefined;
-    if (!isAnchoredPath(env, value)) {
-      if (scope === "directory") base = directoryKey;
-      // A relative repository entry names a path inside its checkout. Without an observed root (a bare
-      // repository, or a checkout that appeared after the lookup) there is nothing to resolve it against.
-      if (scope === "repo" && repoRoot === undefined) return undefined;
-      if (scope === "repo") base = repoRoot;
-    }
-    const path =
-      base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
+    // A relative repository entry names a path inside its checkout. Without an observed root (a bare
+    // repository, or a checkout that appeared after the lookup) there is nothing to resolve it against.
+    if (scope === "repo" && repoRoot === undefined && !isAnchoredPath(env, value)) return undefined;
+    const base = scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
+    const path = resolveAtSkillBase(env, value, base, (input) => resolvePathWithUrlCheck(input, resolveResourcePath));
     return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
   };
 }
