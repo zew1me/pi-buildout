@@ -611,14 +611,15 @@ function persistedForm(env: SkillEnvironment, source: string, resolvedPath: stri
   const hasPortableHomePath = home !== undefined && !/\s$/.test(home);
   const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
   const reason = unsafePersistedFallback(env, fallback);
-  if (reason === undefined) return fallback;
-  // A supplied URL can encode characters that would be interpreted as syntax in the decoded path.
+  // Preserve explicit encoding even if a variable in the generated spelling is not set yet.
   if (
+    (reason !== undefined || fallback.search(environmentVariableReference) !== -1) &&
     isFileUrl(typed) &&
     typed.search(environmentVariableReference) === -1 &&
     resolveSkillPath(env, typed, context.cwd) === resolvedPath
   )
     return typed;
+  if (reason === undefined) return fallback;
   throw new Error(`Cannot persist ${resolvedPath}: ${reason}.`);
 }
 
