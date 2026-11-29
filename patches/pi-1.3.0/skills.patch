@@ -68,10 +68,10 @@ index 563d7d5..786a237 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..30cfc5f
+index 0000000..fb6396d
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1046 @@
+@@ -0,0 +1,1077 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -436,6 +436,27 @@ index 0000000..30cfc5f
 +    // Match Pi's decoder; `file:review/skill` is a regular relative path.
 +    return value.startsWith("file://");
 +}
++const invalidFileUrl = Symbol("invalid file URL");
++/** A malformed stored URL must not prevent loading or matching its valid siblings. */
++function resolveStoredPath(value, resolve) {
++    if (!isFileUrl(value))
++        return resolve(value);
++    try {
++        return resolve(value);
++    }
++    catch (error) {
++        if (error instanceof URIError)
++            return invalidFileUrl;
++        if (error instanceof TypeError &&
++            "code" in error &&
++            (error.code === "ERR_INVALID_URL" ||
++                error.code === "ERR_INVALID_FILE_URL_HOST" ||
++                error.code === "ERR_INVALID_FILE_URL_PATH" ||
++                error.code === "ERR_INVALID_URL_SCHEME"))
++            return invalidFileUrl;
++        throw error;
++    }
++}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
 +}
@@ -573,10 +594,13 @@ index 0000000..30cfc5f
 +    // Stored relative repo paths name a checkout, not the cwd of a bare repo or other rootless caller.
 +    if (!anchored && kind === "stored" && context.scope === "repo" && context.root === undefined)
 +        return undefined;
++    const resolve = (path) => env.resolvePath(path, context.cwd, { trim: true });
 +    const path = context.root !== undefined && !anchored
 +        ? env.path.resolve(context.root, value)
-+        : env.resolvePath(value, context.cwd, { trim: true });
-+    return canonicalSkillPath(env, path);
++        : kind === "stored"
++            ? resolveStoredPath(value, resolve)
++            : resolve(value);
++    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 +}
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
@@ -971,7 +995,14 @@ index 0000000..30cfc5f
 +        if (entry.scope === "directory" && directoryUnavailable)
 +            continue;
 +        const path = looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
-+        if (path !== undefined)
++        if (path === invalidFileUrl) {
++            diagnostics.push({
++                type: "warning",
++                message: "Active skill could not be resolved: invalid file URL",
++                path: entry.source,
++            });
++        }
++        else if (path !== undefined)
 +            paths.push(path);
 +        else
 +            diagnostics.push(unresolvedSkillDiagnostic(env, entry));
@@ -994,8 +1025,8 @@ index 0000000..30cfc5f
 +            if (scope === "repo")
 +                base = repoRoot;
 +        }
-+        const path = base === undefined ? resolveResourcePath(value) : env.path.resolve(base, value);
-+        return env.fs.existsSync(path) ? path : undefined;
++        const path = base === undefined ? resolveStoredPath(value, resolveResourcePath) : env.path.resolve(base, value);
++        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
 +    };
 +}
 +/**

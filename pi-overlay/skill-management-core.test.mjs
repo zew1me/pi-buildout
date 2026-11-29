@@ -1220,6 +1220,34 @@ test("a scoped file: path without // is relative to the stored base, not cwd", a
   assert.deepEqual(readStored(store, config)["/work"].enabled, [fileUrl]);
 });
 
+test("malformed stored file URLs do not block valid skills or their removal", async () => {
+  const invalid = "file:///work/bad%";
+  const config = "/agent/directory-skills.json";
+  const valid = "/work/valid";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      "/skills/global": "",
+      [valid]: "",
+      "/agent/skills.json": JSON.stringify({ enabled: ["/skills/global"] }),
+      [config]: JSON.stringify({ "/work": { enabled: [invalid, valid] } }),
+    },
+  });
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded.paths, ["/skills/global", valid]);
+  assert.deepEqual(loaded.diagnostics, [
+    { type: "warning", message: "Active skill could not be resolved: invalid file URL", path: invalid },
+  ]);
+  const removed = await runSkillsCommand(env, ["remove", valid, "--directory"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [invalid]);
+});
+
 test("an explicit file URL remains usable for a persisted path with a literal variable reference", async () => {
   const literal = "/work/$LITERAL/review";
   const expanded = "/work/other/review";
