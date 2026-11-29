@@ -1193,6 +1193,33 @@ test("a fallback spelling whose literal variable is set now is rejected rather t
   assert.equal(store.has("/agent/skills.json"), false);
 });
 
+test("a scoped file: path without // is relative to the stored base, not cwd", async () => {
+  const source = "file:review/skill";
+  const fileUrl = "file:///elsewhere/skill";
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      "/work/file:review/skill": "",
+      "/work/sub/file:review/skill": "",
+      "/elsewhere/skill": "",
+      [config]: JSON.stringify({ "/work": { enabled: [source, fileUrl] } }),
+    },
+  });
+  withCheckouts(env, { "/work/sub": "/work" });
+  env.path.resolve = posix.resolve;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  const options = { cwd: "/work/sub", agentDir: "/agent" };
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded, { paths: ["/work/file:review/skill", "/elsewhere/skill"], diagnostics: [] });
+  assert.equal((await runSkillsCommand(env, ["remove", source, "--directory"], options)).exitCode, 1);
+  assert.equal((await runSkillsCommand(env, ["remove", "../file:review/skill", "--directory"], options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [fileUrl]);
+});
+
 test("an explicit file URL remains usable for a persisted path with a literal variable reference", async () => {
   const literal = "/work/$LITERAL/review";
   const expanded = "/work/other/review";

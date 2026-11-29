@@ -531,9 +531,14 @@ function expandsToEmptyPath(env: SkillEnvironment, source: string): boolean {
   return expandEnvironmentVariables(env, source).value.trim() === "";
 }
 
-/** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file:` URL. */
+/** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file://` URL. */
 function isAnchoredPath(env: SkillEnvironment, value: string): boolean {
-  return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || value.startsWith("file:");
+  return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
+}
+
+function isFileUrl(value: string): boolean {
+  // Match Pi's decoder; `file:review/skill` is a regular relative path.
+  return value.startsWith("file://");
 }
 
 function isHomeRelativePath(env: SkillEnvironment, value: string): boolean {
@@ -587,7 +592,7 @@ function persistedForm(env: SkillEnvironment, source: string, resolvedPath: stri
   if (reason === undefined) return fallback;
   // A supplied URL can encode characters that would be interpreted as syntax in the decoded path.
   if (
-    typed.startsWith("file://") &&
+    isFileUrl(typed) &&
     typed.search(environmentVariableReference) === -1 &&
     resolveSkillPath(env, typed, context.cwd) === resolvedPath
   )

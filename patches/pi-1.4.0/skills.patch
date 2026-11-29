@@ -68,10 +68,10 @@ index 563d7d5..786a237 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..694534d
+index 0000000..30cfc5f
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1042 @@
+@@ -0,0 +1,1046 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -428,9 +428,13 @@ index 0000000..694534d
 +function expandsToEmptyPath(env, source) {
 +    return expandEnvironmentVariables(env, source).value.trim() === "";
 +}
-+/** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file:` URL. */
++/** True for a path that does not depend on the directory it is read from: absolute, `~`, or a `file://` URL. */
 +function isAnchoredPath(env, value) {
-+    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || value.startsWith("file:");
++    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
++}
++function isFileUrl(value) {
++    // Match Pi's decoder; `file:review/skill` is a regular relative path.
++    return value.startsWith("file://");
 +}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
@@ -475,7 +479,7 @@ index 0000000..694534d
 +    if (reason === undefined)
 +        return fallback;
 +    // A supplied URL can encode characters that would be interpreted as syntax in the decoded path.
-+    if (typed.startsWith("file://") &&
++    if (isFileUrl(typed) &&
 +        typed.search(environmentVariableReference) === -1 &&
 +        resolveSkillPath(env, typed, context.cwd) === resolvedPath)
 +        return typed;
