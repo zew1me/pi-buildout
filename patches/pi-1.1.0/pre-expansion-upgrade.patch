@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..949fdf7 100644
+index 2fd4257..7efa45a 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -295,8 +295,8 @@ index 2fd4257..949fdf7 100644
 +    return value.startsWith("file://");
 +}
 +const invalidFileUrl = Symbol("invalid file URL");
-+/** A malformed stored URL must not prevent loading or matching its valid siblings. */
-+function resolveStoredPath(value, resolve) {
++/** Distinguish URL syntax errors from unexpected resolver failures. */
++function resolvePathWithUrlCheck(value, resolve) {
 +    if (!isFileUrl(value))
 +        return resolve(value);
 +    try {
@@ -454,10 +454,12 @@ index 2fd4257..949fdf7 100644
 +    const path = context.root !== undefined && !anchored
 +        ? env.path.resolve(context.root, value)
 +        : kind === "stored"
-+            ? resolveStoredPath(value, resolve)
++            ? resolvePathWithUrlCheck(value, resolve)
 +            : resolve(value);
 +    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +}
@@ -477,9 +479,7 @@ index 2fd4257..949fdf7 100644
 +    }
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
 +    const key = normalizePersistedSource(env, source, resolvedTarget.context, "candidate");
 +    return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
@@ -903,7 +903,7 @@ index 2fd4257..949fdf7 100644
 +            if (scope === "repo")
 +                base = repoRoot;
 +        }
-+        const path = base === undefined ? resolveStoredPath(value, resolveResourcePath) : env.path.resolve(base, value);
++        const path = base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
 +        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
 +    };
 +}
@@ -927,7 +927,7 @@ index 2fd4257..949fdf7 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +991,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +991,40 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -964,7 +964,11 @@ index 2fd4257..949fdf7 100644
 +        context.showError(`Skill is not enabled for this session: ${session.source}`);
 +        return undefined;
 +    }
-+    const normalized = pathSource ? resolveResourcePath(value) : value;
++    const normalized = pathSource ? resolvePathWithUrlCheck(value, resolveResourcePath) : value;
++    if (normalized === invalidFileUrl) {
++        context.showError(`Invalid file URL: ${session.source}`);
++        return undefined;
++    }
 +    const skillPaths = pathSource
          ? []
          : env
@@ -980,7 +984,7 @@ index 2fd4257..949fdf7 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +1028,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +1032,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1010,7 +1014,7 @@ index 2fd4257..949fdf7 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +1064,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1068,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {

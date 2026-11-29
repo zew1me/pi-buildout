@@ -68,10 +68,10 @@ index 563d7d5..786a237 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..949fdf7
+index 0000000..7efa45a
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1086 @@
+@@ -0,0 +1,1090 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -438,8 +438,8 @@ index 0000000..949fdf7
 +    return value.startsWith("file://");
 +}
 +const invalidFileUrl = Symbol("invalid file URL");
-+/** A malformed stored URL must not prevent loading or matching its valid siblings. */
-+function resolveStoredPath(value, resolve) {
++/** Distinguish URL syntax errors from unexpected resolver failures. */
++function resolvePathWithUrlCheck(value, resolve) {
 +    if (!isFileUrl(value))
 +        return resolve(value);
 +    try {
@@ -600,7 +600,7 @@ index 0000000..949fdf7
 +    const path = context.root !== undefined && !anchored
 +        ? env.path.resolve(context.root, value)
 +        : kind === "stored"
-+            ? resolveStoredPath(value, resolve)
++            ? resolvePathWithUrlCheck(value, resolve)
 +            : resolve(value);
 +    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 +}
@@ -1034,7 +1034,7 @@ index 0000000..949fdf7
 +            if (scope === "repo")
 +                base = repoRoot;
 +        }
-+        const path = base === undefined ? resolveStoredPath(value, resolveResourcePath) : env.path.resolve(base, value);
++        const path = base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
 +        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
 +    };
 +}
@@ -1084,7 +1084,11 @@ index 0000000..949fdf7
 +        context.showError(`Skill is not enabled for this session: ${session.source}`);
 +        return undefined;
 +    }
-+    const normalized = pathSource ? resolveResourcePath(value) : value;
++    const normalized = pathSource ? resolvePathWithUrlCheck(value, resolveResourcePath) : value;
++    if (normalized === invalidFileUrl) {
++        context.showError(`Invalid file URL: ${session.source}`);
++        return undefined;
++    }
 +    const skillPaths = pathSource
 +        ? []
 +        : env

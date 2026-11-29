@@ -543,8 +543,8 @@ function isFileUrl(value: string): boolean {
 
 const invalidFileUrl = Symbol("invalid file URL");
 
-/** A malformed stored URL must not prevent loading or matching its valid siblings. */
-function resolveStoredPath(value: string, resolve: (value: string) => string): string | typeof invalidFileUrl {
+/** Distinguish URL syntax errors from unexpected resolver failures. */
+function resolvePathWithUrlCheck(value: string, resolve: (value: string) => string): string | typeof invalidFileUrl {
   if (!isFileUrl(value)) return resolve(value);
   try {
     return resolve(value);
@@ -724,7 +724,7 @@ function normalizePersistedSource(
     context.root !== undefined && !anchored
       ? env.path.resolve(context.root, value)
       : kind === "stored"
-        ? resolveStoredPath(value, resolve)
+        ? resolvePathWithUrlCheck(value, resolve)
         : resolve(value);
   return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 }
@@ -1286,7 +1286,8 @@ function activeEntryPathResolver(
       if (scope === "repo" && repoRoot === undefined) return undefined;
       if (scope === "repo") base = repoRoot;
     }
-    const path = base === undefined ? resolveStoredPath(value, resolveResourcePath) : env.path.resolve(base, value);
+    const path =
+      base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
     return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
   };
 }
@@ -1370,7 +1371,11 @@ function applySessionSkillChange(
     context.showError(`Skill is not enabled for this session: ${session.source}`);
     return undefined;
   }
-  const normalized = pathSource ? resolveResourcePath(value) : value;
+  const normalized = pathSource ? resolvePathWithUrlCheck(value, resolveResourcePath) : value;
+  if (normalized === invalidFileUrl) {
+    context.showError(`Invalid file URL: ${session.source}`);
+    return undefined;
+  }
   const skillPaths = pathSource
     ? []
     : env

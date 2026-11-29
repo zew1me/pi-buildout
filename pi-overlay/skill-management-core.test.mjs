@@ -2638,6 +2638,18 @@ test("session add and remove agree when an expanded value contains a literal var
   assert.equal(calls.reloads, 2);
 });
 
+test("session remove reports malformed file URLs without mutating or reloading", async () => {
+  const { env } = createEnvironment();
+  const paths = ["/work/kept"];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+  context.resolveResourcePath = (path) => (path.startsWith("file://") ? fileURLToPath(path) : path);
+  await handleSkillsInteractive(env, "/skills remove file:///work/bad% --session", context);
+  assert.deepEqual(paths, ["/work/kept"]);
+  assert.deepEqual(calls.errors, ["Invalid file URL: file:///work/bad%"]);
+  assert.equal(calls.reloads, 0);
+  assert.deepEqual(calls.output, []);
+});
+
 test("session add rejects a file URL whose decoded path Pi would trim", async () => {
   const { env } = createEnvironment({ files: { "/work/review ": "", "/work/review": "" } });
   env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));

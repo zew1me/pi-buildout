@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..949fdf7 100644
+index 0b4ae56..7efa45a 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -263,14 +263,17 @@ index 0b4ae56..949fdf7 100644
  function isAnchoredPath(env, value) {
 -    return env.path.isAbsolute(value) || value === "~" || value.startsWith("~/") || value.startsWith("file:");
 +    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
-+}
+ }
+-/** The checkout root for `cwd`; relative repository entries resolve against it. */
+-function findRepoRoot(env, cwd) {
+-    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
 +function isFileUrl(value) {
 +    // Match Pi's decoder; `file:review/skill` is a regular relative path.
 +    return value.startsWith("file://");
 +}
 +const invalidFileUrl = Symbol("invalid file URL");
-+/** A malformed stored URL must not prevent loading or matching its valid siblings. */
-+function resolveStoredPath(value, resolve) {
++/** Distinguish URL syntax errors from unexpected resolver failures. */
++function resolvePathWithUrlCheck(value, resolve) {
 +    if (!isFileUrl(value))
 +        return resolve(value);
 +    try {
@@ -288,10 +291,7 @@ index 0b4ae56..949fdf7 100644
 +            return invalidFileUrl;
 +        throw error;
 +    }
- }
--/** The checkout root for `cwd`; relative repository entries resolve against it. */
--function findRepoRoot(env, cwd) {
--    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
++}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
  }
@@ -410,7 +410,7 @@ index 0b4ae56..949fdf7 100644
 +    const path = context.root !== undefined && !anchored
 +        ? env.path.resolve(context.root, value)
 +        : kind === "stored"
-+            ? resolveStoredPath(value, resolve)
++            ? resolvePathWithUrlCheck(value, resolve)
 +            : resolve(value);
 +    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 +}
@@ -516,11 +516,11 @@ index 0b4ae56..949fdf7 100644
 +    const remove = (key) => updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
 +    return (remove(operand) ||
 +        (!looksLikePath(source) && remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true })))));
-+}
-+export function getActiveSkillEntries(env, options) {
-+    return readActiveSkillEntries(env, options).entries;
  }
 -export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++export function getActiveSkillEntries(env, options) {
++    return readActiveSkillEntries(env, options).entries;
++}
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
@@ -863,7 +863,7 @@ index 0b4ae56..949fdf7 100644
 +            if (scope === "repo")
 +                base = repoRoot;
 +        }
-+        const path = base === undefined ? resolveStoredPath(value, resolveResourcePath) : env.path.resolve(base, value);
++        const path = base === undefined ? resolvePathWithUrlCheck(value, resolveResourcePath) : env.path.resolve(base, value);
 +        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
 +    };
 +}
@@ -886,7 +886,7 @@ index 0b4ae56..949fdf7 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -625,38 +991,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -625,38 +991,40 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -925,7 +925,11 @@ index 0b4ae56..949fdf7 100644
 +        context.showError(`Skill is not enabled for this session: ${session.source}`);
 +        return undefined;
 +    }
-+    const normalized = pathSource ? resolveResourcePath(value) : value;
++    const normalized = pathSource ? resolvePathWithUrlCheck(value, resolveResourcePath) : value;
++    if (normalized === invalidFileUrl) {
++        context.showError(`Invalid file URL: ${session.source}`);
++        return undefined;
++    }
 +    const skillPaths = pathSource
          ? []
          : env
@@ -941,7 +945,7 @@ index 0b4ae56..949fdf7 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -664,17 +1028,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -664,17 +1032,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -971,7 +975,7 @@ index 0b4ae56..949fdf7 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -697,13 +1064,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -697,13 +1068,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {
