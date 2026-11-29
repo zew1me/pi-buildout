@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..908243a 100644
+index 2fd4257..0ef0083 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -412,8 +412,8 @@ index 2fd4257..908243a 100644
 +    }
 +    return "relative paths resolve against the working directory; remove it, then add it again to store its absolute path";
 +}
-+function unresolvedSkillDiagnostic(env, entry) {
-+    const hint = unresolvedEntryHint(env, entry.source, entry.scope);
++function unresolvedSkillDiagnostic(env, entry, reason) {
++    const hint = reason ?? unresolvedEntryHint(env, entry.source, entry.scope);
 +    return {
 +        type: "warning",
 +        message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
@@ -456,7 +456,9 @@ index 2fd4257..908243a 100644
 +            ? resolveStoredPath(value, resolve)
 +            : resolve(value);
 +    return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +}
@@ -476,9 +478,7 @@ index 2fd4257..908243a 100644
 +    }
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
 +    const key = normalizePersistedSource(env, source, resolvedTarget.context, "candidate");
 +    return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
@@ -711,7 +711,7 @@ index 2fd4257..908243a 100644
          activeEntries: entries,
      };
  }
-@@ -360,37 +805,69 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -360,37 +805,82 @@ async function runCatalogCommand(env, command, rest, surface, options) {
              : [query ? "No matching skills." : "No catalog skills found."],
      };
  }
@@ -751,8 +751,8 @@ index 2fd4257..908243a 100644
 -    const updated = command === "add"
 -        ? updatePersistedSkill(env, command, target, scope, options)
 -        : removePersistedSkill(env, source, target, scope, options);
-+    if (resolution && !resolution.resolved)
-+        throw new Error(skillNotFoundMessage(env, source));
++    if (resolution)
++        validateSkillActivation(env, source, resolution.resolved);
 +    if (scope === "session") {
 +        // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
 +        const path = resolution?.resolved;
@@ -768,6 +768,19 @@ index 2fd4257..908243a 100644
 +        throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
      return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
  }
++function validateSkillActivation(env, source, path) {
++    if (!path)
++        throw new Error(skillNotFoundMessage(env, source));
++    const issue = skillLoadPathIssue(path);
++    if (issue)
++        throw new Error(`Cannot activate ${source}: ${issue}.`);
++}
++/** Pi resolves concrete paths again with trim enabled, including paths already decoded from file URLs. */
++function skillLoadPathIssue(path) {
++    if (path === invalidFileUrl)
++        return "invalid file URL";
++    return path !== undefined && path !== path.trim() ? "path whitespace would be trimmed when skills load" : undefined;
++}
 +/**
 + * Without a checkout root, a repository removal never matches a stored checkout-relative entry, because other
 + * clones still resolve it. When `active` lists the operand's spelling, say why instead of calling it not enabled.
@@ -800,7 +813,7 @@ index 2fd4257..908243a 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -412,60 +889,85 @@ export async function runSkillsCommand(env, args, options) {
+@@ -412,60 +902,79 @@ export async function runSkillsCommand(env, args, options) {
  /**
   * Resolves the skills that are explicitly active for this session into concrete paths.
   *
@@ -863,18 +876,13 @@ index 2fd4257..908243a 100644
 -        }
 -        else {
 -            diagnostics.push({ type: "warning", message: "Active skill could not be resolved", path: source });
+-        }
 +        const path = looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
-+        if (path === invalidFileUrl) {
-+            diagnostics.push({
-+                type: "warning",
-+                message: "Active skill could not be resolved: invalid file URL",
-+                path: entry.source,
-+            });
-         }
-+        else if (path !== undefined)
++        const issue = skillLoadPathIssue(path);
++        if (typeof path === "string" && issue === undefined)
 +            paths.push(path);
 +        else
-+            diagnostics.push(unresolvedSkillDiagnostic(env, entry));
++            diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
      }
      return { paths, diagnostics };
  }
@@ -918,7 +926,7 @@ index 2fd4257..908243a 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +983,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +990,36 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -971,7 +979,7 @@ index 2fd4257..908243a 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +1020,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +1027,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1001,7 +1009,7 @@ index 2fd4257..908243a 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +1056,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1063,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {

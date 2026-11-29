@@ -2615,6 +2615,18 @@ test("session add and remove agree when an expanded value contains a literal var
   assert.equal(calls.reloads, 2);
 });
 
+test("session add rejects a file URL whose decoded path Pi would trim", async () => {
+  const { env } = createEnvironment({ files: { "/work/review ": "", "/work/review": "" } });
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  /** @type {string[]} */
+  const paths = [];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+  await handleSkillsInteractive(env, "/skills add file:///work/review%20 --session", context);
+  assert.deepEqual(paths, []);
+  assert.match(calls.warnings[0] ?? "", /whitespace.*trim/i);
+  assert.equal(calls.reloads, 0);
+});
+
 test("session removal trims the expansion just like session add", async () => {
   const path = "/opt/review";
   const withSpace = `${path} `;

@@ -657,6 +657,38 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       "an explicit --skill file remains active when --no-skills suppresses persisted activation",
     );
 
+    if (process.platform !== "win32") {
+      // Both target directories exist; selecting the trimmed neighbor would visibly load the wrong skill.
+      const [spaced, unspaced] = [join(plainDirectory, "review "), join(plainDirectory, "review")];
+      await writeSkill(spaced, "literal-space", "literal trailing space");
+      await writeSkill(unspaced, "trimmed-neighbor", "different target");
+      const url = pathToFileURL(spaced).href;
+      const cli = { agentDir: worktreeAgentDir, cwd: plainDirectory };
+      const saved = await readFile(directoryConfigPath, "utf8");
+      assert.equal(new URL(url).pathname.endsWith("%20"), true);
+      const added = await runPatchedCli(patchedPackage, ["skills", "add", url, "--directory"], cli);
+      assert.equal(added.code, 1, added.stdout);
+      assert.match(added.stderr, /whitespace.*trim/i);
+      assert.equal(await readFile(directoryConfigPath, "utf8"), saved);
+
+      const stored = JSON.parse(saved);
+      stored[await realpath(plainDirectory)].enabled.push(url);
+      await writeFile(directoryConfigPath, JSON.stringify(stored));
+      const loaded = await directoryLoad(plainDirectory);
+      assert.deepEqual(
+        loaded.skills.map((skill) => skill.filePath),
+        [plainSkill],
+      );
+      assert.ok(
+        loaded.diagnostics.some(
+          (diagnostic) => diagnostic.path === url && /whitespace.*trim/i.test(diagnostic.message),
+        ),
+      );
+      const removed = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
+      assert.equal(removed.code, 0, removed.stderr);
+      assert.deepEqual(JSON.parse(await readFile(directoryConfigPath, "utf8")), JSON.parse(saved));
+    }
+
     const worktreeGlobalConfig = join(worktreeAgentDir, "skills.json");
     await writeFile(worktreeGlobalConfig, JSON.stringify({ enabled: [plainSkill] }));
     assert.deepEqual(

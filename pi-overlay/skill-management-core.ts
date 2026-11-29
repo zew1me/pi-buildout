@@ -677,8 +677,8 @@ function unresolvedEntryHint(
   return "relative paths resolve against the working directory; remove it, then add it again to store its absolute path";
 }
 
-function unresolvedSkillDiagnostic(env: SkillEnvironment, entry: ActiveSkillEntry): SkillDiagnostic {
-  const hint = unresolvedEntryHint(env, entry.source, entry.scope);
+function unresolvedSkillDiagnostic(env: SkillEnvironment, entry: ActiveSkillEntry, reason?: string): SkillDiagnostic {
+  const hint = reason ?? unresolvedEntryHint(env, entry.source, entry.scope);
   return {
     type: "warning",
     message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
@@ -1115,7 +1115,7 @@ async function runMutationCommand(
   // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
   // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
   const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
-  if (resolution && !resolution.resolved) throw new Error(skillNotFoundMessage(env, source));
+  if (resolution) validateSkillActivation(env, source, resolution.resolved);
 
   if (scope === "session") {
     // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
@@ -1137,6 +1137,18 @@ async function runMutationCommand(
     : removePersistedSkill(env, source, scope, resolvedTarget);
   if (!updated) throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
   return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
+}
+
+function validateSkillActivation(env: SkillEnvironment, source: string, path: string | undefined): void {
+  if (!path) throw new Error(skillNotFoundMessage(env, source));
+  const issue = skillLoadPathIssue(path);
+  if (issue) throw new Error(`Cannot activate ${source}: ${issue}.`);
+}
+
+/** Pi resolves concrete paths again with trim enabled, including paths already decoded from file URLs. */
+function skillLoadPathIssue(path: string | undefined | typeof invalidFileUrl): string | undefined {
+  if (path === invalidFileUrl) return "invalid file URL";
+  return path !== undefined && path !== path.trim() ? "path whitespace would be trimmed when skills load" : undefined;
 }
 
 /**
@@ -1250,14 +1262,9 @@ export async function resolveActiveSkillPaths(
   for (const entry of entries) {
     if (entry.scope === "directory" && directoryUnavailable) continue;
     const path = looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
-    if (path === invalidFileUrl) {
-      diagnostics.push({
-        type: "warning",
-        message: "Active skill could not be resolved: invalid file URL",
-        path: entry.source,
-      });
-    } else if (path !== undefined) paths.push(path);
-    else diagnostics.push(unresolvedSkillDiagnostic(env, entry));
+    const issue = skillLoadPathIssue(path);
+    if (typeof path === "string" && issue === undefined) paths.push(path);
+    else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
   return { paths, diagnostics };
 }

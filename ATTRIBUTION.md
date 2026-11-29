@@ -311,7 +311,9 @@ with spaces or literal variable syntax can be removed. Persisted add also retain
 operand when it round-trips but the generated path would be misinterpreted. The overlay delegates decoding to Pi and
 does not copy its path resolver or add a new escape syntax. Only `file://` is classified as a URL, matching Pi's
 decoder. The overlay also recognizes Pi's Windows-only `~\` home-path convention before choosing a base for persisted
-entries; it leaves that spelling literal on POSIX.
+entries; it leaves that spelling literal on POSIX. Across the retained releases, Pi's resource loader and `loadSkills`
+resolve concrete paths with trimming enabled. The overlay rejects or skips paths whose whitespace would be trimmed,
+rather than modifying either loader.
 
 ## Git checkout discovery
 
