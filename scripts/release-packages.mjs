@@ -168,30 +168,38 @@ export async function publishPackages(
     }
     pending.push({ entry, archive, published });
   }
+  const failures = [];
   for (const { entry, archive, published } of pending) {
     if (published) {
       report(`Already published (identical): ${entry.name}@${entry.version}`);
       continue;
     }
-    run(
-      "npm",
-      [
-        "publish",
-        resolve(output, archive.filename),
-        "--registry",
-        REGISTRY,
-        "--access",
-        "public",
-        "--tag",
-        entry.tag,
-        "--provenance",
-        "--ignore-scripts",
-      ],
-      {
-        stdio: "inherit",
-      },
-    );
+    try {
+      run(
+        "npm",
+        [
+          "publish",
+          resolve(output, archive.filename),
+          "--registry",
+          REGISTRY,
+          "--access",
+          "public",
+          "--tag",
+          entry.tag,
+          "--provenance",
+          "--ignore-scripts",
+        ],
+        { stdio: "inherit" },
+      );
+    } catch (error) {
+      failures.push(`${entry.name}@${entry.version}: ${error.message}`);
+      report(`Failed to publish ${entry.name}@${entry.version}; see the job log.`);
+      continue;
+    }
     report(`Published ${entry.name}@${entry.version} (tag: ${entry.tag})`);
+  }
+  if (failures.length) {
+    throw new Error(`npm publish failed for ${failures.length} package(s):\n${failures.join("\n")}`);
   }
 }
 

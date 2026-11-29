@@ -112,8 +112,10 @@ or `prepack` execution occurs with publishing credentials.
 - Registry/network/authentication errors fail closed; they are not treated as missing versions.
 - A stale unpublished version behind its channel's current tag is rejected before any writes. Publish a new, higher
   version instead. Identical previously published versions remain safe to skip, without changing tags.
-- A failure after one successful publish is not transactional. Re-run the failed job for the **original workflow run**,
-  while its artifacts are available (14 days). Already-published identical packages are skipped.
+- After preflight succeeds, an `npm publish` failure for one package does not prevent attempts for the remaining
+  packages. The job reports each failed package and still exits unsuccessfully so the failure is visible.
+- Re-run the failed job for the **original workflow run** while its artifacts are available (14 days). Already-published
+  identical packages are skipped.
 - If artifacts expired, a run was dropped/cancelled, or a newer release makes an old partial run stale, make a new
   change to every package still needing publication to trigger a new run. A failed preflight publishes none of the
   selected packages; changing only one of them later does not retry the others. A shared release input such as
