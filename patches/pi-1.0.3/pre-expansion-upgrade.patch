@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..da90bd8 100644
+index 2fd4257..f7d5c81 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -204,7 +204,7 @@ index 2fd4257..da90bd8 100644
  export function sourceOf(entry) {
      if (typeof entry === "string")
          return entry;
-@@ -139,28 +282,177 @@ export function enabledEntries(value) {
+@@ -139,28 +282,186 @@ export function enabledEntries(value) {
      const enabled = value.enabled;
      return Array.isArray(enabled) ? enabled : [];
  }
@@ -328,14 +328,23 @@ index 2fd4257..da90bd8 100644
 +    // Keep the alias rather than storing a generated spelling that the loader would trim.
 +    const hasPortableHomePath = home !== undefined && !/\s$/.test(home);
 +    const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
-+    if (fallback.trimEnd() !== fallback) {
-+        throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
-+    }
-+    // A literal `$NAME` in the path that is set now would expand on the next load and name a different path.
-+    if (expandEnvironmentVariables(env, fallback).value !== fallback) {
-+        throw new Error(`Cannot persist ${resolvedPath}: it contains an environment variable reference that would expand when skills load.`);
-+    }
-+    return fallback;
++    const reason = unsafePersistedFallback(env, fallback);
++    if (reason === undefined)
++        return fallback;
++    // A supplied URL can encode characters that would be interpreted as syntax in the decoded path.
++    if (typed.startsWith("file://") &&
++        typed.search(environmentVariableReference) === -1 &&
++        resolveSkillPath(env, typed, context.cwd) === resolvedPath)
++        return typed;
++    throw new Error(`Cannot persist ${resolvedPath}: ${reason}.`);
++}
++function unsafePersistedFallback(env, fallback) {
++    if (fallback.trimEnd() !== fallback)
++        return "trailing whitespace would be trimmed when skills load";
++    // A literal `$NAME` that is set now would expand on the next load and name a different path.
++    return expandEnvironmentVariables(env, fallback).value === fallback
++        ? undefined
++        : "it contains an environment variable reference that would expand when skills load";
 +}
 +/** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
 +const directoryVariables = new Set(["PWD", "OLDPWD"]);
@@ -387,7 +396,7 @@ index 2fd4257..da90bd8 100644
  }
  /** True when `path` exists and Pi's own loader finds at least one skill in it. */
  function containsSkills(env, path, options) {
-@@ -175,57 +467,115 @@ function containsSkills(env, path, options) {
+@@ -175,57 +476,115 @@ function containsSkills(env, path, options) {
      return skills.length > 0;
  }
  /**
@@ -418,12 +427,12 @@ index 2fd4257..da90bd8 100644
 +        ? env.path.resolve(context.root, value)
 +        : env.resolvePath(value, context.cwd, { trim: true });
 +    return canonicalSkillPath(env, path);
-+}
-+function canonicalSkillPath(env, path) {
-+    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
  }
 -export function updatePersistedSkill(env, action, source, scope, options) {
 -    const location = configLocation(env, scope, options.cwd, options.agentDir);
++function canonicalSkillPath(env, path) {
++    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
++}
 +/**
 + * Resolves the configuration location and entry context for one mutation.
 + *
@@ -531,7 +540,7 @@ index 2fd4257..da90bd8 100644
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -238,30 +588,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -238,30 +597,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -614,7 +623,7 @@ index 2fd4257..da90bd8 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -307,10 +693,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -307,10 +702,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
      return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
  }
  async function resolveSkillSource(env, source, options) {
@@ -629,7 +638,7 @@ index 2fd4257..da90bd8 100644
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
      // resolve the selected skill. A bare local folder is retained as a path only when no catalog entry wins.
      const catalog = await getSkillCatalog(env, options);
-@@ -323,7 +711,7 @@ function commandName(allowSession = false) {
+@@ -323,7 +720,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -638,7 +647,7 @@ index 2fd4257..da90bd8 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -337,12 +725,31 @@ export function usage(allowSession = false) {
+@@ -337,12 +734,31 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -673,7 +682,7 @@ index 2fd4257..da90bd8 100644
          activeEntries: entries,
      };
  }
-@@ -360,37 +767,69 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -360,37 +776,69 @@ async function runCatalogCommand(env, command, rest, surface, options) {
              : [query ? "No matching skills." : "No catalog skills found."],
      };
  }
@@ -762,7 +771,7 @@ index 2fd4257..da90bd8 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -412,60 +851,78 @@ export async function runSkillsCommand(env, args, options) {
+@@ -412,60 +860,78 @@ export async function runSkillsCommand(env, args, options) {
  /**
   * Resolves the skills that are explicitly active for this session into concrete paths.
   *
@@ -874,7 +883,7 @@ index 2fd4257..da90bd8 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +938,36 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +947,36 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -927,7 +936,7 @@ index 2fd4257..da90bd8 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +975,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +984,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -957,7 +966,7 @@ index 2fd4257..da90bd8 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +1011,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1020,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {

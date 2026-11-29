@@ -583,16 +583,24 @@ function persistedForm(env: SkillEnvironment, source: string, resolvedPath: stri
   // Keep the alias rather than storing a generated spelling that the loader would trim.
   const hasPortableHomePath = home !== undefined && !/\s$/.test(home);
   const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
-  if (fallback.trimEnd() !== fallback) {
-    throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
-  }
-  // A literal `$NAME` in the path that is set now would expand on the next load and name a different path.
-  if (expandEnvironmentVariables(env, fallback).value !== fallback) {
-    throw new Error(
-      `Cannot persist ${resolvedPath}: it contains an environment variable reference that would expand when skills load.`,
-    );
-  }
-  return fallback;
+  const reason = unsafePersistedFallback(env, fallback);
+  if (reason === undefined) return fallback;
+  // A supplied URL can encode characters that would be interpreted as syntax in the decoded path.
+  if (
+    typed.startsWith("file://") &&
+    typed.search(environmentVariableReference) === -1 &&
+    resolveSkillPath(env, typed, context.cwd) === resolvedPath
+  )
+    return typed;
+  throw new Error(`Cannot persist ${resolvedPath}: ${reason}.`);
+}
+
+function unsafePersistedFallback(env: SkillEnvironment, fallback: string): string | undefined {
+  if (fallback.trimEnd() !== fallback) return "trailing whitespace would be trimmed when skills load";
+  // A literal `$NAME` that is set now would expand on the next load and name a different path.
+  return expandEnvironmentVariables(env, fallback).value === fallback
+    ? undefined
+    : "it contains an environment variable reference that would expand when skills load";
 }
 
 /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */

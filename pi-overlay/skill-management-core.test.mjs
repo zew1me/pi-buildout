@@ -1193,6 +1193,30 @@ test("a fallback spelling whose literal variable is set now is rejected rather t
   assert.equal(store.has("/agent/skills.json"), false);
 });
 
+test("an explicit file URL remains usable for a persisted path with a literal variable reference", async () => {
+  const literal = "/work/$LITERAL/review";
+  const expanded = "/work/other/review";
+  const source = "file:///work/%24LITERAL/review";
+  const { env, store } = createEnvironment({
+    variables: { LITERAL: "other" },
+    files: { "/work": "", [literal]: "", [expanded]: "" },
+  });
+  const resolvePath = env.resolvePath;
+  env.resolvePath = (input, cwd, options) =>
+    input.startsWith("file://") ? fileURLToPath(input) : resolvePath(input, cwd, options);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [source]);
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded, { paths: [literal], diagnostics: [] });
+  assert.equal((await runSkillsCommand(env, ["remove", expanded, "--directory"], options)).exitCode, 1);
+  assert.equal((await runSkillsCommand(env, ["remove", source, "--directory"], options)).exitCode, 0);
+});
+
 test("a directory-relative spelling that starts with whitespace keeps its ./ prefix", async () => {
   const { env, store } = createEnvironment({ files: { "/work": "", "/work/ notes/SKILL.md": "" } });
   env.path.resolve = posix.resolve;
