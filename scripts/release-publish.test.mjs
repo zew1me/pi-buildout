@@ -640,7 +640,11 @@ test("publishPackages supports rerun after partial publish failure", async (cont
   const root = mkdtempSync(join(tmpdir(), "release-packages-partial-retry-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
 
-  const releases = [releaseEntry("clear", "2.0.0", "latest"), releaseEntry("effort", "2.0.0", "latest")];
+  const releases = [
+    releaseEntry("clear", "2.0.0", "latest"),
+    releaseEntry("effort", "2.0.0", "latest"),
+    releaseEntry("subagents", "2.0.0", "latest"),
+  ];
   const archives = writeReleaseAssets(root, releases);
 
   const published = new Map();
@@ -674,6 +678,7 @@ test("publishPackages supports rerun after partial publish failure", async (cont
   );
   assert.equal(published.has("@zew1me/pi-clear@2.0.0"), true);
   assert.equal(published.has("@zew1me/pi-effort@2.0.0"), false);
+  assert.equal(published.has("@zew1me/pi-subagents@2.0.0"), true, "a later package still publishes");
 
   const reports = [];
   await publishPackages(releases, root, {
@@ -686,6 +691,10 @@ test("publishPackages supports rerun after partial publish failure", async (cont
   assert.equal(published.has("@zew1me/pi-effort@2.0.0"), true);
   assert.ok(reports.some((line) => line.includes("Already published (identical): @zew1me/pi-clear@2.0.0")));
   assert.ok(reports.some((line) => line.includes("Published @zew1me/pi-effort@2.0.0")));
-  assert.ok(runCalls.includes("zew1me-pi-clear-2.0.0.tgz"));
-  assert.ok(runCalls.filter((name) => name === "zew1me-pi-effort-2.0.0.tgz").length >= 2);
+  assert.deepEqual(runCalls, [
+    "zew1me-pi-clear-2.0.0.tgz",
+    "zew1me-pi-effort-2.0.0.tgz",
+    "zew1me-pi-subagents-2.0.0.tgz",
+    "zew1me-pi-effort-2.0.0.tgz",
+  ]);
 });
