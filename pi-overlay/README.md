@@ -39,17 +39,18 @@ the shell should only bind and forward.
 
 ## Minimal seam policy
 
-New logic goes in `skill-management*.ts`. Upstream files get imports and a call site, nothing more.
+Keep behavior in `skill-management*.ts` where possible. The resource loader keeps activation warnings separate from its
+own diagnostics so extending its skill paths cannot clear them before the next reload.
 
 Measured against each clean package, edits to pre-existing upstream files:
 
 | Pre-existing upstream file                   | All retained versions |
 | -------------------------------------------- | --------------------- |
-| `dist/core/resource-loader.js`               | 16                    |
+| `dist/core/resource-loader.js`               | 19                    |
 | `dist/core/slash-commands.js`                | 1                     |
 | `dist/main.js`                               | 5                     |
 | `dist/modes/interactive/interactive-mode.js` | 26                    |
-| **Total**                                    | **48**                |
+| **Total**                                    | **51**                |
 
 The seams make the same calls across these releases. Each one extends the existing `getCwdRelativePath` import from
 `utils/paths.ts` with `resolvePath` in `interactive-mode.ts`, rather than adding a second import from the same module.

@@ -44,5 +44,5 @@
     { "path": "dist/bundle/rpc-entry.js", "source": "replacement" },
     { "path": "dist/bundle/cli.js", "source": "unchanged" }
   ],
-  "maxUpstreamEditedLines": 48
+  "maxUpstreamEditedLines": 51
 }

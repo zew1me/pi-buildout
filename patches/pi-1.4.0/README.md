@@ -10,7 +10,7 @@ npm_config_registry=https://registry.npmjs.org node scripts/build-pi-patch.mjs -
 npm run check
 ```
 
-[`upstream.json`](../../pi-overlay/versions/1.4.0/upstream.json) pins the release archive, published checksum, npm tarball, source revision, toolchain, workspace build order, and tracked files. The builder proves the unmodified source reproduces all four pre-existing runtime files byte-for-byte, enforces the 48-line seam budget, then applies the generated patch to a clean package and verifies every resulting checksum.
+[`upstream.json`](../../pi-overlay/versions/1.4.0/upstream.json) pins the release archive, published checksum, npm tarball, source revision, toolchain, workspace build order, and tracked files. The builder proves the unmodified source reproduces all four pre-existing runtime files byte-for-byte, enforces the 51-line seam budget, then applies the generated patch to a clean package and verifies every resulting checksum.
 
 - `skills.patch` modifies resource loading, CLI/interactive dispatch, and skill documentation, adds the shared skill-management modules, and replaces the bundled CLI/RPC runtime entrypoints with wrappers around the patched unbundled runtime.
 - `baseline.sha256` and `baseline.absent` specify the clean package state; `patched.sha256` pins the result, including the unchanged `dist/bundle/cli.js` compile-cache loader.
