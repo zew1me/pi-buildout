@@ -684,6 +684,13 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
           (diagnostic) => diagnostic.path === url && /whitespace.*trim/i.test(diagnostic.message),
         ),
       );
+      const usableAlias = join(plainDirectory, "review-link");
+      await symlink(spaced, usableAlias, "dir");
+      const aliasAdd = await runPatchedCli(patchedPackage, ["skills", "add", usableAlias, "--directory"], cli);
+      assert.equal(aliasAdd.code, 0, aliasAdd.stderr);
+      const aliasLoad = await directoryLoad(plainDirectory);
+      assert.deepEqual(aliasLoad.skills.map((skill) => skill.name).sort(), ["directory-skill", "literal-space"]);
+
       const removed = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
       assert.equal(removed.code, 0, removed.stderr);
       assert.deepEqual(JSON.parse(await readFile(directoryConfigPath, "utf8")), JSON.parse(saved));

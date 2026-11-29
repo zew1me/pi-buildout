@@ -1320,6 +1320,41 @@ test("persisted add rejects a generated dot that Pi would trim to a different ch
   assert.deepEqual(writes, []);
 });
 
+test("an unloadable stored URL cannot block adding a usable alias to the same target", async () => {
+  const real = "/work/review ";
+  const first = "/work/review-link";
+  const second = "/work/second-link";
+  const url = "file:///work/review%20";
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      [real]: "",
+      [first]: "",
+      [second]: "",
+      [config]: JSON.stringify({ "/work": { enabled: [url] } }),
+    },
+  });
+  env.path.resolve = posix.resolve;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? fileURLToPath(path) : posix.resolve(cwd, path));
+  env.fs.realpathSync = (path) => (path === first || path === second ? real : path);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const alias of [first, second]) {
+    const added = await runSkillsCommand(env, ["add", alias, "--directory"], options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [url, first]);
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded.paths, [first]);
+  assert.equal(loaded.diagnostics[0]?.path, url);
+  const removed = await runSkillsCommand(env, ["remove", url, "--directory"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config), {});
+});
+
 test("a generated directory spelling cannot turn a trailing-space alias target into a different skill", async () => {
   const alias = "/home/dev/work/alias";
   const near = "/home/dev/work/skills/review";

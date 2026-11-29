@@ -719,24 +719,24 @@ function normalizePersistedSource(
   env: SkillEnvironment,
   source: string | undefined,
   context: EntryContext,
-  kind: "stored" | "candidate" | "insertion",
+  kind: "stored" | "dedupe" | "candidate" | "insertion",
 ): string | undefined {
   if (!source) return undefined;
   if (!looksLikePath(source)) return source;
   const value = expandEnvironmentVariables(env, source).value.trim();
-  if (value === "") return source;
-  const anchored = isAnchoredPath(env, value);
+  if (value === "") return kind === "dedupe" ? undefined : source;
+  const fromConfig = kind === "stored" || kind === "dedupe";
   // Stored relative repo paths name a checkout, not the cwd of a bare repo or other rootless caller.
-  if (!anchored && kind === "stored" && context.scope === "repo" && context.root === undefined) return undefined;
+  if (fromConfig && context.scope === "repo" && context.root === undefined && !isAnchoredPath(env, value))
+    return undefined;
   const resolve = (path: string): string => env.resolvePath(path, context.cwd, { trim: true });
   const path = resolveAtSkillBase(env, value, context.root, (input) =>
-    kind === "stored" ? resolvePathWithUrlCheck(input, resolve) : resolve(input),
+    fromConfig ? resolvePathWithUrlCheck(input, resolve) : resolve(input),
   );
-  if (kind === "insertion") {
-    // Check the stored spelling before canonicalizing an alias for matching.
-    const reason = skillLoadPathIssue(path);
-    if (reason) throw new Error(`Cannot persist ${source}: ${reason}.`);
-  }
+  // Test the spelling before canonicalizing aliases. Remove still matches an unloadable path so it can be cleaned up.
+  const reason = skillLoadPathIssue(path);
+  if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
+  if (reason && kind === "dedupe") return undefined;
   return path === invalidFileUrl ? undefined : canonicalSkillPath(env, path);
 }
 
@@ -793,8 +793,9 @@ function updatePersistedSkillByKey(
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
 
+  const comparison = action === "add" ? "dedupe" : "stored";
   const matches = (entry: unknown): boolean =>
-    key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, "stored") === key;
+    key !== undefined && normalizePersistedSource(env, sourceOf(entry), context, comparison) === key;
 
   return withSkillConfigLock(env, path, () => {
     rejectRedirectedRemovalBase(env, action, scope, location.key);
