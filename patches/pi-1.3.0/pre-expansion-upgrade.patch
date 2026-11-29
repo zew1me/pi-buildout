@@ -1,3 +1,33 @@
+diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
+index 786a237..61e56a8 100644
+--- a/dist/core/resource-loader.js
++++ b/dist/core/resource-loader.js
+@@ -225,6 +225,7 @@ export class DefaultResourceLoader {
+     extensionsResult;
+     skills;
+     skillDiagnostics;
++    activeSkillDiagnostics = [];
+     prompts;
+     promptDiagnostics;
+     themes;
+@@ -298,7 +299,7 @@ export class DefaultResourceLoader {
+         return this.extensionsResult;
+     }
+     getSkills() {
+-        return { skills: this.skills, diagnostics: this.skillDiagnostics };
++        return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+     }
+     getPrompts() {
+         return { prompts: this.prompts, diagnostics: this.promptDiagnostics };
+@@ -435,7 +436,7 @@ export class DefaultResourceLoader {
+         const skillPaths = this.mergePaths([...cliEnabledSkills, ...activeSkills.paths], this.additionalSkillPaths);
+         this.lastSkillPaths = skillPaths;
+         this.updateSkillsFromPaths(skillPaths, metadataByPath);
+-        this.skillDiagnostics.push(...activeSkills.diagnostics);
++        this.activeSkillDiagnostics = activeSkills.diagnostics;
+         for (const p of this.additionalSkillPaths) {
+             if (isLocalPath(p)) {
+                 const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 index 2fd4257..23ee478 100644
 --- a/dist/core/skill-management-core.js

@@ -31,7 +31,7 @@ index cdce37b..b571534 100755
 +
 +main(["--mode", "rpc", ...process.argv.slice(2)]);
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 35ba09c..9d1e088 100644
+index 35ba09c..acd28f0 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
 @@ -12,6 +12,7 @@ import { findGitPaths } from "./footer-data-provider.js";
@@ -42,7 +42,24 @@ index 35ba09c..9d1e088 100644
  import { loadSkills } from "./skills.js";
  import { BUILTIN_PATH_PREFIX, createSourceInfo, getSyntheticPathSource, isSyntheticPath, } from "./source-info.js";
  import { resetTimings } from "./timings.js";
-@@ -417,11 +418,20 @@ export class DefaultResourceLoader {
+@@ -220,6 +221,7 @@ export class DefaultResourceLoader {
+     extensionsResult;
+     skills;
+     skillDiagnostics;
++    activeSkillDiagnostics = [];
+     prompts;
+     promptDiagnostics;
+     themes;
+@@ -293,7 +295,7 @@ export class DefaultResourceLoader {
+         return this.extensionsResult;
+     }
+     getSkills() {
+-        return { skills: this.skills, diagnostics: this.skillDiagnostics };
++        return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+     }
+     getPrompts() {
+         return { prompts: this.prompts, diagnostics: this.promptDiagnostics };
+@@ -417,11 +419,20 @@ export class DefaultResourceLoader {
          }
          this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
          this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
@@ -62,7 +79,7 @@ index 35ba09c..9d1e088 100644
 +        const skillPaths = this.mergePaths([...cliEnabledSkills, ...activeSkills.paths], this.additionalSkillPaths);
          this.lastSkillPaths = skillPaths;
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
-+        this.skillDiagnostics.push(...activeSkills.diagnostics);
++        this.activeSkillDiagnostics = activeSkills.diagnostics;
          for (const p of this.additionalSkillPaths) {
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);

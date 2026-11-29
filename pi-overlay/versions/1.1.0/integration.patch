@@ -141,7 +141,17 @@ index fa877d8..4beda85 100644
  import { loadSkills } from "./skills.ts";
  import {
  	BUILTIN_PATH_PREFIX,
-@@ -584,12 +585,24 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -352,3 +353,4 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private skills: Skill[];
+ 	private skillDiagnostics: ResourceDiagnostic[];
++	private activeSkillDiagnostics: ResourceDiagnostic[] = [];
+ 	private prompts: PromptTemplate[];
+@@ -430,3 +432,3 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
+-		return { skills: this.skills, diagnostics: this.skillDiagnostics };
++		return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+ 	}
+@@ -584,12 +586,24 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
@@ -165,7 +175,7 @@ index fa877d8..4beda85 100644
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
-+		this.skillDiagnostics.push(...activeSkills.diagnostics);
++		this.activeSkillDiagnostics = activeSkills.diagnostics;
  		for (const p of this.additionalSkillPaths) {
  			if (isLocalPath(p)) {
  				const resolved = this.resolveResourcePath(p);

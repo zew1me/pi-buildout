@@ -313,7 +313,9 @@ does not copy its path resolver or add a new escape syntax. Only `file://` is cl
 decoder. The overlay also recognizes Pi's Windows-only `~\` home-path convention before choosing a base for persisted
 entries; it leaves that spelling literal on POSIX. Across the retained releases, Pi's resource loader and `loadSkills`
 resolve concrete paths with trimming enabled. The overlay rejects or skips paths whose whitespace would be trimmed,
-rather than modifying either loader.
+rather than changing their path normalization. Pi's `resource-loader.ts` also recomputes loader diagnostics when
+extensions supply skill paths. The integration tracks overlay activation warnings separately until the next full reload,
+without changing Pi's skill discovery or diagnostic recomputation.
 
 ## Git checkout discovery
 

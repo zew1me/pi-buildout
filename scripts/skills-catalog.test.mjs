@@ -587,7 +587,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     for (const base of [mainCheckout, featureWorktree, plainDirectory]) {
       await writeSkill(join(base, ".agents", "skills", "local"), "directory-skill", "directory fixture");
     }
-    const directoryLoad = async (base, extraOptions = {}) => {
+    const reloadDirectory = async (base, extraOptions = {}) => {
       const directoryLoader = new DefaultResourceLoader({
         cwd: base,
         agentDir: worktreeAgentDir,
@@ -595,8 +595,9 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
         ...extraOptions,
       });
       await directoryLoader.reload();
-      return directoryLoader.getSkills();
+      return directoryLoader;
     };
+    const directoryLoad = async (base, extraOptions = {}) => (await reloadDirectory(base, extraOptions)).getSkills();
     const directoryPaths = async (base, options) =>
       (await directoryLoad(base, options)).skills.map((skill) => skill.filePath);
     for (const base of [mainCheckout, plainDirectory]) {
@@ -674,7 +675,8 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       const stored = JSON.parse(saved);
       stored[await realpath(plainDirectory)].enabled.push(url);
       await writeFile(directoryConfigPath, JSON.stringify(stored));
-      const loaded = await directoryLoad(plainDirectory);
+      const warningLoader = await reloadDirectory(plainDirectory);
+      const loaded = warningLoader.getSkills();
       assert.deepEqual(
         loaded.skills.map((skill) => skill.filePath),
         [plainSkill],
@@ -684,6 +686,18 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
           (diagnostic) => diagnostic.path === url && /whitespace.*trim/i.test(diagnostic.message),
         ),
       );
+      warningLoader.extendResources({
+        skillPaths: [
+          {
+            path: join(unspaced, "SKILL.md"),
+            metadata: { source: "local", scope: "temporary", origin: "extension" },
+          },
+        ],
+      });
+      const extended = warningLoader.getSkills();
+      assert.ok(extended.skills.some((skill) => skill.name === "trimmed-neighbor"));
+      assert.equal(extended.diagnostics.filter((diagnostic) => diagnostic.path === url).length, 1);
+
       const usableAlias = join(plainDirectory, "review-link");
       await symlink(spaced, usableAlias, "dir");
       const aliasAdd = await runPatchedCli(patchedPackage, ["skills", "add", usableAlias, "--directory"], cli);
@@ -694,6 +708,8 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       const removed = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
       assert.equal(removed.code, 0, removed.stderr);
       assert.deepEqual(JSON.parse(await readFile(directoryConfigPath, "utf8")), JSON.parse(saved));
+      await warningLoader.reload();
+      assert.ok(!warningLoader.getSkills().diagnostics.some((diagnostic) => diagnostic.path === url));
     }
 
     const worktreeGlobalConfig = join(worktreeAgentDir, "skills.json");
