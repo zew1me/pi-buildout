@@ -1887,6 +1887,42 @@ test("a lookup that found no checkout keys directory entries without asking Git 
   assert.equal(lookups, 1);
 });
 
+test("Windows keyed scopes reject drive-relative add and load but allow cleanup", async () => {
+  const cwd = String.raw`C:\work`;
+  const agentDir = String.raw`C:\agent`;
+  const source = "D:skills/review";
+  const target = String.raw`D:\skills\review`;
+  const config = win32.join(agentDir, "directory-skills.json");
+  const { env, store, writes } = createEnvironment({
+    files: {
+      [cwd]: "",
+      [target]: "",
+      [config]: JSON.stringify({ [cwd]: { enabled: [source] } }),
+    },
+  });
+  env.path = win32;
+  env.homedir = () => String.raw`C:\home\dev`;
+  // Model the other drive's current directory explicitly instead of depending on the host process.
+  env.resolvePath = (input, base) => (input === source ? target : win32.resolve(base, input));
+  const options = { cwd, agentDir };
+  const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
+  assert.equal(added.exitCode, 1);
+  assert.match(added.lines.join("\n"), /drive-relative.*absolute/);
+  assert.deepEqual(writes, []);
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded.paths, []);
+  assert.equal(loaded.diagnostics[0]?.path, source);
+  assert.match(loaded.diagnostics[0]?.message ?? "", /drive-relative.*absolute/);
+  const absoluteAdd = await runSkillsCommand(env, ["add", target, "--directory"], options);
+  assert.equal(absoluteAdd.exitCode, 0, absoluteAdd.lines.join("\n"));
+  const removed = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[cwd].enabled, [target]);
+});
+
 test("Windows home-relative entries round-trip in both keyed scopes without changing POSIX resolution", async () => {
   const source = String.raw`~\skills\review`;
   const path = String.raw`C:\home\dev\skills\review`;

@@ -602,6 +602,14 @@ function resolvePathWithUrlCheck(value: string, resolve: (value: string) => stri
   }
 }
 
+function scopedDriveRelativeIssue(env: SkillEnvironment, scope: SkillScope, source: string): string | undefined {
+  if (env.path.sep !== "\\" || (scope !== "repo" && scope !== "directory")) return undefined;
+  const value = expandEnvironmentVariables(env, source).value.trim();
+  return /^[A-Za-z]:(?![\\/])/.test(value)
+    ? "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path"
+    : undefined;
+}
+
 function resolveAtSkillBase(
   env: SkillEnvironment,
   value: string,
@@ -754,13 +762,17 @@ function containsSkills(env: SkillEnvironment, path: string, options: { cwd: str
  * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
  * it names, so `~/x`, `$HOME/x`, and a repository- or directory-relative `x` all match the same absolute path.
  */
+const exactStoredSpelling = Symbol("exact stored spelling");
+
 function normalizePersistedSource(
   env: SkillEnvironment,
   source: string | undefined,
   context: EntryContext,
   kind: "stored" | "dedupe" | "candidate" | "insertion",
-): string | typeof invalidFileUrl | undefined {
+): string | typeof exactStoredSpelling | undefined {
   if (!source) return undefined;
+  const unresolvedKey = kind === "candidate" ? exactStoredSpelling : undefined;
+  if (scopedDriveRelativeIssue(env, context.scope, source)) return unresolvedKey;
   if (!looksLikePath(source)) return source;
   const value = expandEnvironmentVariables(env, source).value.trim();
   if (value === "") return kind === "dedupe" ? undefined : source;
@@ -772,7 +784,7 @@ function normalizePersistedSource(
   const path = resolveAtSkillBase(env, value, context.root, (input) =>
     kind === "insertion" ? resolve(input) : resolvePathWithUrlCheck(input, resolve),
   );
-  if (path === invalidFileUrl) return kind === "candidate" ? invalidFileUrl : undefined;
+  if (path === invalidFileUrl) return unresolvedKey;
   // Test the spelling before canonicalizing aliases. Remove still matches an unloadable path so it can be cleaned up.
   const reason = skillLoadPathIssue(path);
   if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
@@ -813,6 +825,10 @@ export function updatePersistedSkill(
   options: { cwd: string; agentDir: string },
   resolvedTarget: MutationTarget = mutationTarget(env, scope, options.cwd, options.agentDir),
 ): boolean {
+  if (action === "add") {
+    const issue = scopedDriveRelativeIssue(env, scope, source);
+    if (issue) throw new Error(`Cannot persist ${source}: ${issue}.`);
+  }
   const key = normalizePersistedSource(
     env,
     source,
@@ -828,7 +844,7 @@ function updatePersistedSkillByKey(
   source: string,
   scope: SkillScope,
   { location, context }: MutationTarget,
-  key: string | typeof invalidFileUrl | undefined,
+  key: string | typeof exactStoredSpelling | undefined,
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
@@ -836,8 +852,8 @@ function updatePersistedSkillByKey(
   const comparison = action === "add" ? "dedupe" : "stored";
   const matches = (entry: unknown): boolean => {
     const stored = sourceOf(entry);
-    // Invalid URLs have no concrete path identity; only the original spelling is safe to remove.
-    if (key === invalidFileUrl) return action === "remove" && stored === source;
+    // Unusable path spellings have no stable path identity; remove them by exact spelling only.
+    if (key === exactStoredSpelling) return action === "remove" && stored === source;
     return key !== undefined && normalizePersistedSource(env, stored, context, comparison) === key;
   };
 
@@ -897,7 +913,9 @@ function removePersistedSkill(
     updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
   return (
     remove(operand) ||
-    (!looksLikePath(source) && remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true }))))
+    (operand !== exactStoredSpelling &&
+      !looksLikePath(source) &&
+      remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true }))))
   );
 }
 
@@ -1175,6 +1193,10 @@ async function runMutationCommand(
 
   // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
   // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
+  if (command === "add") {
+    const issue = scopedDriveRelativeIssue(env, scope, source);
+    if (issue) throw new Error(`Cannot activate ${source}: ${issue}.`);
+  }
   const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
   if (resolution) validateSkillActivation(env, source, resolution.resolved);
 
@@ -1320,10 +1342,13 @@ export async function resolveActiveSkillPaths(
   }
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
+  const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
+    looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
   for (const entry of entries) {
     if (entry.scope === "directory" && directoryUnavailable) continue;
-    const path = looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
-    const issue = skillLoadPathIssue(path);
+    const driveIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source);
+    const path = driveIssue ? undefined : resolveEntryPathOrName(entry);
+    const issue = driveIssue ?? skillLoadPathIssue(path);
     if (typeof path === "string" && issue === undefined) paths.push(path);
     else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
