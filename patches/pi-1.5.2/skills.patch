@@ -68,10 +68,10 @@ index 120a7c7..36cb5f5 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..7cea82f
+index 0000000..da90bd8
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1036 @@
+@@ -0,0 +1,1033 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -310,20 +310,17 @@ index 0000000..7cea82f
 +}
 +/**
 + * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
-+ * real path, so a symlink swapped in for the base cannot supply it; a key realpath could not resolve only needs
-+ * to be a directory, so an unchanged base does not lose its entries.
++ * real path, so a symlink swapped in for the base cannot supply it. Retry realpath for unresolved keys too:
++ * keep the directory-only fallback only if realpath still fails, not if it now reveals a redirect.
 + */
 +function directoryBaseAvailable(env, { key, resolved }) {
-+    return resolved ? isCanonicalDirectoryKey(env, key) : env.fs.isDirectory(key);
-+}
-+function isCanonicalDirectoryKey(env, key) {
 +    if (!env.fs.isDirectory(key))
 +        return false;
 +    try {
 +        return env.fs.realpathSync(key) === key;
 +    }
 +    catch {
-+        return false;
++        return !resolved;
 +    }
 +}
 +/**
@@ -626,7 +623,7 @@ index 0000000..7cea82f
 +        if (action === "add" &&
 +            scope === "directory" &&
 +            location.key !== undefined &&
-+            !isCanonicalDirectoryKey(env, location.key)) {
++            !directoryBaseAvailable(env, { key: location.key, resolved: true })) {
 +            throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
 +        }
 +        writeJson(env, path, config);

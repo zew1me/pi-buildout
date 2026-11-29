@@ -1506,6 +1506,24 @@ test("a resolved directory key stays on the canonical check if the base is swapp
   assert.deepEqual(await resolveActiveSkillPaths(env, options), { paths: ["/skills/global"], diagnostics: [] });
 });
 
+test("reload skips an unresolved directory key if realpath detects a redirect after the catalog wait", async () => {
+  const { env, store, writes, config, options } = catalogWaitEnvironment();
+  let redirected = false;
+  env.fs.realpathSync = (path) => {
+    if (path !== "/work") return path;
+    if (redirected) return "/elsewhere";
+    throw Object.assign(new Error("realpath temporarily unavailable"), { code: "EINVAL" });
+  };
+  env.resolvePackageResources = async () => {
+    await Promise.resolve();
+    redirected = true;
+    return { skills: [] };
+  };
+  assert.deepEqual(await resolveActiveSkillPaths(env, options), { paths: ["/skills/global"], diagnostics: [] });
+  assert.equal(store.get("/agent/directory-skills.json"), config);
+  assert.deepEqual(writes, []);
+});
+
 test("a directory key captured without realpath keeps its entries across the catalog wait", async () => {
   const { env, options } = catalogWaitEnvironment();
   env.fs.realpathSync = (path) => {

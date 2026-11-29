@@ -399,19 +399,15 @@ function captureDirectoryKey(
 
 /**
  * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
- * real path, so a symlink swapped in for the base cannot supply it; a key realpath could not resolve only needs
- * to be a directory, so an unchanged base does not lose its entries.
+ * real path, so a symlink swapped in for the base cannot supply it. Retry realpath for unresolved keys too:
+ * keep the directory-only fallback only if realpath still fails, not if it now reveals a redirect.
  */
 function directoryBaseAvailable(env: SkillEnvironment, { key, resolved }: DirectoryKey): boolean {
-  return resolved ? isCanonicalDirectoryKey(env, key) : env.fs.isDirectory(key);
-}
-
-function isCanonicalDirectoryKey(env: SkillEnvironment, key: string): boolean {
   if (!env.fs.isDirectory(key)) return false;
   try {
     return env.fs.realpathSync(key) === key;
   } catch {
-    return false;
+    return !resolved;
   }
 }
 
@@ -773,7 +769,7 @@ function updatePersistedSkillByKey(
       action === "add" &&
       scope === "directory" &&
       location.key !== undefined &&
-      !isCanonicalDirectoryKey(env, location.key)
+      !directoryBaseAvailable(env, { key: location.key, resolved: true })
     ) {
       throw new Error(
         `Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`,
