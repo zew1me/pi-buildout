@@ -68,10 +68,10 @@ index 35ba09c..9d1e088 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..954d460
+index 0000000..925bd92
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1109 @@
+@@ -0,0 +1,1114 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -221,7 +221,7 @@ index 0000000..954d460
 +export function resolveRepoKey(env, cwd, checkout = findCheckout(env, cwd)) {
 +    // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
 +    // A lookup outside a worktree still supports bare repositories for repo scope.
-+    const gitDir = checkout.value === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
++    const gitDir = checkout.gitDir === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
 +    const remoteCwd = checkout.value ?? cwd;
 +    const remoteUrl = (name) => normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name]));
 +    for (const remote of ["upstream", "origin"]) {
@@ -290,11 +290,16 @@ index 0000000..954d460
 +            return undefined;
 +        boundary = i;
 +    }
-+    if (boundary < 1 || boundary >= half - 1)
++    if (boundary < 0 || boundary >= half - 1)
 +        return undefined;
-+    const root = lines.slice(0, boundary).join("\n");
 +    const gitDir = lines.slice(boundary + 1, half).join("\n");
-+    return env.path.isAbsolute(root) && env.path.isAbsolute(gitDir) ? { value: root, gitDir } : undefined;
++    if (!env.path.isAbsolute(gitDir))
++        return undefined;
++    // Older Git can emit no --show-toplevel line for a bare repository.
++    if (boundary === 0)
++        return { value: undefined, gitDir };
++    const root = lines.slice(0, boundary).join("\n");
++    return env.path.isAbsolute(root) ? { value: root, gitDir } : undefined;
 +}
 +/**
 + * The directory base that keys directory-scope entries: the root of the current checkout or worktree inside a git

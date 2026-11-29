@@ -284,7 +284,7 @@ export function normalizeGitRemoteUrl(rawUrl: string | undefined): string | unde
   }
 }
 
-type Checkout = { value: undefined } | { value: string; gitDir: string };
+type Checkout = { value: undefined; gitDir?: string } | { value: string; gitDir: string };
 
 /** Use the same checkout for repository identity and relative entries, even when its metadata lives elsewhere. */
 export function resolveRepoKey(
@@ -294,7 +294,7 @@ export function resolveRepoKey(
 ): string | undefined {
   // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
   // A lookup outside a worktree still supports bare repositories for repo scope.
-  const gitDir = checkout.value === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
+  const gitDir = checkout.gitDir === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
   const remoteCwd = checkout.value ?? cwd;
   const remoteUrl = (name: string): string | undefined =>
     normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name]));
@@ -366,10 +366,13 @@ function parseCheckoutRecord(env: SkillEnvironment, output: string): Checkout | 
     if (boundary !== -1 || lines[i] !== "--max-count=0" || lines[i + half] !== "--max-count=1") return undefined;
     boundary = i;
   }
-  if (boundary < 1 || boundary >= half - 1) return undefined;
-  const root = lines.slice(0, boundary).join("\n");
+  if (boundary < 0 || boundary >= half - 1) return undefined;
   const gitDir = lines.slice(boundary + 1, half).join("\n");
-  return env.path.isAbsolute(root) && env.path.isAbsolute(gitDir) ? { value: root, gitDir } : undefined;
+  if (!env.path.isAbsolute(gitDir)) return undefined;
+  // Older Git can emit no --show-toplevel line for a bare repository.
+  if (boundary === 0) return { value: undefined, gitDir };
+  const root = lines.slice(0, boundary).join("\n");
+  return env.path.isAbsolute(root) ? { value: root, gitDir } : undefined;
 }
 
 /**

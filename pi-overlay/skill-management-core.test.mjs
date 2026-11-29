@@ -2192,6 +2192,30 @@ for (const name of [
   );
 }
 
+test("a successful rootless Git record pins repo removal without enabling directory scope", async () => {
+  const cwd = "/srv/bare.git";
+  const source = "/skills/review";
+  const config = "/agent/repo-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ "github.com:team/bare": { enabled: [source] } }),
+    },
+  });
+  env.execFileSync = (_file, args) => {
+    if (args.includes("--show-toplevel"))
+      return args.includes("--absolute-git-dir") ? `--max-count=0\n${cwd}\n--max-count=1\n${cwd}\n` : "";
+    assert.equal(args[2], `--git-dir=${cwd}`);
+    return "https://github.com/team/bare.git";
+  };
+  const options = { cwd, agentDir: "/agent" };
+  const removed = await runSkillsCommand(env, ["remove", source, "--repo"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["github.com:team/bare"].enabled, []);
+  const directory = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  assert.equal(directory.exitCode, 1);
+  assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
+});
+
 test("checkout discovery rejects malformed records without retrying", () => {
   const { env } = createEnvironment();
   const good = checkoutRecord("/work/a", "/work/a/.git");
