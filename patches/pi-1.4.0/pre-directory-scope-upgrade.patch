@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..f7d5c81 100644
+index 0b4ae56..694534d 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,58 @@ function withSkillConfigLock(env, path, fn) {
@@ -715,7 +715,7 @@ index 0b4ae56..f7d5c81 100644
 +        return message;
 +    }
 +    return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
-+        ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
++        ? `Skill ${source} is stored relative to a checkout. Run remove from the root of a checkout with the same repository key, or use a path to the skill from your current directory within that checkout.`
 +        : message;
 +}
  export async function runSkillsCommand(env, args, options) {

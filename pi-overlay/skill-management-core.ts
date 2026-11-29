@@ -1136,7 +1136,7 @@ function notEnabledMessage(
     return message;
   }
   return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
-    ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
+    ? `Skill ${source} is stored relative to a checkout. Run remove from the root of a checkout with the same repository key, or use a path to the skill from your current directory within that checkout.`
     : message;
 }
 

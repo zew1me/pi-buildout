@@ -68,7 +68,7 @@ index 35ba09c..9d1e088 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..f7d5c81
+index 0000000..694534d
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,1042 @@
@@ -910,7 +910,7 @@ index 0000000..f7d5c81
 +        return message;
 +    }
 +    return stored.some((entry) => relativeSpelling(sourceOf(entry)) === operand)
-+        ? `Skill ${source} is stored relative to a checkout of this repository; run remove from a checkout to remove it.`
++        ? `Skill ${source} is stored relative to a checkout. Run remove from the root of a checkout with the same repository key, or use a path to the skill from your current directory within that checkout.`
 +        : message;
 +}
 +export async function runSkillsCommand(env, args, options) {

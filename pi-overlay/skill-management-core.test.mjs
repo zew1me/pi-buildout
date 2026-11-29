@@ -1849,13 +1849,27 @@ test("a rootless repository removal explains a listed checkout-relative entry", 
   const remove = await runSkillsCommand(env, ["remove", "./skills/review", "--repo"], options);
   assert.equal(remove.exitCode, 1);
   assert.deepEqual(remove.lines, [
-    "Skill ./skills/review is stored relative to a checkout of this repository; run remove from a checkout to remove it.",
+    "Skill ./skills/review is stored relative to a checkout. Run remove from the root of a checkout with the same repository key, or use a path to the skill from your current directory within that checkout.",
   ]);
   assert.equal(store.get(config), before);
   assert.deepEqual(writes, []);
 
   const other = await runSkillsCommand(env, ["remove", "./skills/other", "--repo"], options);
   assert.deepEqual(other.lines, ["Skill is not enabled for repo scope: ./skills/other"]);
+
+  env.resolvePath = (path, cwd) => posix.resolve(cwd, path.trim());
+  env.path.resolve = posix.resolve;
+  withCheckouts(env, { "/work/app": "/work/app", "/work/app/docs": "/work/app" });
+  const subdirectory = { ...options, cwd: "/work/app/docs" };
+  const unadjusted = await runSkillsCommand(env, ["remove", "./skills/review", "--repo"], subdirectory);
+  assert.equal(unadjusted.exitCode, 1, "the original spelling still means cwd-relative");
+  assert.equal(store.get(config), before);
+  const adjusted = await runSkillsCommand(env, ["remove", "../skills/review", "--repo"], subdirectory);
+  assert.equal(adjusted.exitCode, 0, adjusted.lines.join("\n"));
+
+  store.set(config, before);
+  const atRoot = await runSkillsCommand(env, ["remove", "./skills/review", "--repo"], { ...options, cwd: "/work/app" });
+  assert.equal(atRoot.exitCode, 0, atRoot.lines.join("\n"));
 });
 
 test("a repository add selects its bucket and its stored path from one checkout lookup", async () => {
