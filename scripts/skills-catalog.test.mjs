@@ -728,7 +728,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       "global wins over directory on a name collision",
     );
     const alias = join(worktreeRoot, "main-alias");
-    await symlink(await realpath(mainCheckout), alias, "dir");
+    await linkOnce(await realpath(mainCheckout), alias);
     await writeFile(
       worktreeGlobalConfig,
       JSON.stringify({ enabled: [join(alias, ".agents", "skills", "local", "SKILL.md")] }),
