@@ -80,6 +80,11 @@ by `baseline.absent` and `patched.sha256`. A file added through the patch **is**
 through a channel that already has checksum verification, atomic replacement with rollback, refusal on unknown or mixed
 state, and upgrade migrations. A second copy mechanism would duplicate that machinery and lose the verification.
 
+Repository-relative activations follow a repository's remote identity across clones and worktrees, but loading them
+requires trust in the current checkout. Trust is not inherited from the checkout that enabled the skill. An untrusted
+checkout leaves the entry in place and reports why it was skipped. The `pre-checkout-trust` migrations recognize the
+exact previously shipped patched state for each retained Pi version.
+
 Registering `/skills` from a Pi **extension** was evaluated and rejected. The extension API does offer
 `registerCommand()` and `ctx.reload()`, but `ExtensionContext` exposes no resource loader, no `getSkills`, and no
 `additionalSkillPaths`. An extension therefore cannot implement session scope, cannot make skills opt-in at all — which

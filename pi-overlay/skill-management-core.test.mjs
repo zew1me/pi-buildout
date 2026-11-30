@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { posix, win32 } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -588,7 +589,7 @@ test("runSkillsCommand defers session scope to the caller instead of persisting 
   });
 
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(result.session, { action: "add", source: "alpha" });
+  assert.deepEqual(result.session, { action: "add", source: "alpha", resolved: "/pkg/alpha/SKILL.md" });
   assert.equal(store.has("/agent/skills.json"), false, "session scope writes nothing to disk");
 });
 
@@ -781,6 +782,7 @@ test("a repository-relative entry resolves in, and is removable from, any checko
   const resolved = await resolveActiveSkillPaths(env, {
     cwd: "/home/dev/worktrees/feature/src",
     agentDir: "/agent",
+    settingsManager: { isProjectTrusted: () => true },
     resolvedSkillResources: [],
     resolveResourcePath: (path) => env.resolvePath(path, "/home/dev/worktrees/feature/src", { trim: true }),
   });
@@ -809,6 +811,7 @@ test("an unresolvable repository-relative entry says what it resolves against", 
   const result = await resolveActiveSkillPaths(env, {
     cwd: "/home/dev/app",
     agentDir: "/agent",
+    settingsManager: { isProjectTrusted: () => true },
     resolvedSkillResources: [],
     resolveResourcePath: (path) => env.resolvePath(path, "/home/dev/app", { trim: true }),
   });
@@ -821,6 +824,144 @@ test("an unresolvable repository-relative entry says what it resolves against", 
       path: "skills/missing",
     },
   ]);
+});
+
+test("checkout-relative activation uses current checkout trust, with an untrusted manager fallback", async () => {
+  const { env, store, writes } = createEnvironment({
+    variables: { RELATIVE_SKILLS: "skills" },
+    files: {
+      "/agent/skills.json": JSON.stringify({ enabled: ["/personal/alpha", "./global-skill"] }),
+      "/agent/repo-skills.json": JSON.stringify({
+        "github.com:team/app": {
+          enabled: ["./skills/alpha", "${RELATIVE_SKILLS}/beta", "/shared/alpha", "~/skills/alpha"],
+        },
+      }),
+      "/personal/alpha": "",
+      "/shared/alpha": "",
+      "/home/dev/skills/alpha": "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/trusted/src": "/trusted", "/second/src": "/second" });
+  for (const root of ["/trusted", "/second"]) {
+    store.set(`${root}/skills/alpha`, "");
+    store.set(`${root}/skills/beta`, "");
+    store.set(`${root}/src/global-skill`, "");
+  }
+  let fallbackTrusted = false;
+  env.createSettingsManager = () => ({ isProjectTrusted: () => fallbackTrusted });
+  /** @type {[string, import("./skill-management-core.ts").SettingsManagerLike | undefined, boolean][]} */
+  const cases = [
+    ["/trusted/src", { isProjectTrusted: () => true }, false],
+    ["/second/src", { isProjectTrusted: () => false }, true],
+    ["/second/src", undefined, false],
+    ["/second/src", undefined, true],
+  ];
+  for (const [cwd, manager, fallback] of cases) {
+    fallbackTrusted = fallback;
+    const trusted = manager?.isProjectTrusted() ?? fallback;
+    const root = cwd.replace(/\/src$/, "");
+    const result = await resolveActiveSkillPaths(env, {
+      cwd,
+      agentDir: "/agent",
+      ...(manager ? { settingsManager: manager } : {}),
+      resolvedSkillResources: [],
+      resolveResourcePath: (path) => {
+        assert.notEqual(path, "./skills/alpha", "checkout-relative entries bypass the cwd resolver");
+        return env.resolvePath(path, cwd, { trim: true });
+      },
+    });
+    assert.deepEqual(result.paths, [
+      "/personal/alpha",
+      `${cwd}/global-skill`,
+      ...(trusted ? [`${root}/skills/alpha`, `${root}/skills/beta`] : []),
+      "/shared/alpha",
+      "/home/dev/skills/alpha",
+    ]);
+    assert.deepEqual(
+      result.diagnostics,
+      trusted
+        ? []
+        : ["./skills/alpha", "${RELATIVE_SKILLS}/beta"].map((path) => ({
+            type: "warning",
+            message: "Repository-relative active skill requires project trust",
+            path,
+          })),
+    );
+  }
+  assert.deepEqual(writes, [], "denied entries are not removed from configuration");
+});
+
+test("Windows tilde-backslash repo entries stay portable and anchored without checkout trust", async () => {
+  const { env, store } = createEnvironment({
+    git: { "remote get-url upstream": "git@github.com:team/app.git", "rev-parse --show-toplevel": "C:\\work\\app" },
+  });
+  env.path = win32;
+  env.homedir = () => "C:\\Users\\dev";
+  env.resolvePath = (input, cwd) => win32.resolve(cwd, input.trim().replace(/^~(?=[/\\\\]|$)/, env.homedir()));
+  const source = "~\\skills\\alpha";
+  const resolved = "C:\\Users\\dev\\skills\\alpha";
+  store.set(resolved, "");
+  const options = { cwd: "C:\\work\\app\\src", agentDir: "C:\\agent" };
+  const config = win32.join(options.agentDir, "repo-skills.json");
+
+  const added = await runSkillsCommand(env, ["add", source, "--repo"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["github.com:team/app"].enabled, [source]);
+  assert.deepEqual(
+    await resolveActiveSkillPaths(env, {
+      ...options,
+      resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+    }),
+    { paths: [resolved], diagnostics: [] },
+  );
+  const removed = await runSkillsCommand(env, ["remove", source, "--repo"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["github.com:team/app"].enabled, []);
+});
+
+test("POSIX tilde-backslash paths are checkout-relative, not portable home spellings", async () => {
+  const source = "~\\skills\\alpha";
+  const { env, store } = createEnvironment({ files: { [`/work/${source}`]: "" } });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const added = await runSkillsCommand(env, ["add", source, "--global"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/skills.json").enabled, [`/work/${source}`]);
+
+  store.set("/agent/skills.json", JSON.stringify({ enabled: [] }));
+  store.set("/agent/repo-skills.json", JSON.stringify({ "github.com:team/app": { enabled: [source] } }));
+  withCheckouts(env, { "/work": "/work" });
+  const result = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(result.paths, []);
+  assert.deepEqual(result.diagnostics, [
+    { type: "warning", message: "Repository-relative active skill requires project trust", path: source },
+  ]);
+});
+
+test("persistent removal expands raw spellings once, not dollar components in the resolved identity", async () => {
+  for (const scope of /** @type {const} */ (["global", "repo"])) {
+    const enabled = ["${SKILLS}/alpha", "/opt/other/alpha"];
+    const config = scope === "global" ? "/agent/skills.json" : "/agent/repo-skills.json";
+    const { env, store } = createEnvironment({
+      variables: { SKILLS: "/opt/$LEAF", LEAF: "other" },
+      files: {
+        [config]: JSON.stringify(scope === "global" ? { enabled } : { "github.com:team/app": { enabled } }),
+        "/opt/$LEAF/alpha": "",
+        "/opt/other/alpha": "",
+      },
+    });
+    withCheckouts(env, { "/work": "/work" });
+    const result = await runSkillsCommand(env, ["remove", "$SKILLS/alpha", `--${scope}`], {
+      cwd: "/work",
+      agentDir: "/agent",
+    });
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    const stored = readStored(store, config);
+    assert.deepEqual((scope === "global" ? stored : stored["github.com:team/app"]).enabled, ["/opt/other/alpha"]);
+  }
 });
 
 test("adding a missing relative path reports it without blaming relative resolution", async () => {
@@ -1177,6 +1318,26 @@ test("/skills add and remove --session expand variables in path inputs", async (
   await handleSkillsInteractive(env, "/skills remove $SKILLS/alpha --session", context);
   assert.deepEqual(calls.errors, []);
   assert.deepEqual(paths, []);
+});
+
+test("/skills session add/remove expands raw variables once and retains literal dollar components", async () => {
+  const { env } = createEnvironment({
+    variables: { SKILLS: "/opt/$LEAF", LEAF: "other" },
+    files: { "/opt/$LEAF/alpha": "", "/opt/other/alpha": "" },
+  });
+  const paths = ["/opt/other/alpha"];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+
+  await handleSkillsInteractive(env, "/skills add ${SKILLS}/alpha --session", context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(paths, ["/opt/other/alpha", "/opt/$LEAF/alpha"]);
+
+  await handleSkillsInteractive(env, "/skills remove $SKILLS/alpha --session", context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(paths, ["/opt/other/alpha"], "removal must not target the recursively-expanded path");
+  assert.equal(calls.reloads, 2);
 });
 
 test("/skills remove --session removes a deleted local skill by its bare name", async () => {
