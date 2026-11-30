@@ -1,5 +1,16 @@
 # Attribution
 
+## Checkout trust and skill path identity
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
+- Revision reviewed:
+  [`dc102aa`](https://github.com/nigel-upstart/pi-buildout/commit/dc102aa22b5fb616b4e3b014e08b2fc67dc527e2)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Adapted the fork's checkout trust gate, Windows tilde detection, and reuse of resolved paths for persisted and session
+mutations. Copied and adapted the targeted regression tests. The rest of the fork's portable-path implementation,
+version selection, and generated patches were not imported; the artifacts and migrations were built from local states.
+
 ## Patch builder Git isolation
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
