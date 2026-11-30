@@ -29,7 +29,7 @@ index 36cb5f5..fb482be 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index dc70fae..6d25aea 100644
+index dc70fae..6a1ea51 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,74 @@ function withSkillConfigLock(env, path, fn) {
@@ -309,7 +309,7 @@ index dc70fae..6d25aea 100644
      return {};
  }
  export function looksLikePath(value) {
-@@ -191,17 +380,56 @@ export function expandEnvironmentVariables(env, input) {
+@@ -191,17 +380,68 @@ export function expandEnvironmentVariables(env, input) {
  function resolveSkillPath(env, source, cwd) {
      return env.resolvePath(expandEnvironmentVariables(env, source).value, cwd, { trim: true });
  }
@@ -355,13 +355,25 @@ index dc70fae..6d25aea 100644
 +        throw error;
 +    }
 +}
++/**
++ * Why a Windows keyed-scope entry cannot be resolved the same way by every process, or undefined.
++ *
++ * `D:review` and `\review` each leave part of the path to the loading process (that drive's current
++ * directory, or the current drive), so one bucket could load different skills in different processes.
++ */
 +function scopedDriveRelativeIssue(env, scope, source) {
 +    if (env.path.sep !== "\\" || (scope !== "repo" && scope !== "directory"))
 +        return undefined;
 +    const value = expandEnvironmentVariables(env, source).value.trim();
-+    return /^[A-Za-z]:(?![\\/])/.test(value)
-+        ? "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path"
-+        : undefined;
++    if (/^[A-Za-z]:(?![\\/])/.test(value))
++        return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
++    if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
++        return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
++    return undefined;
++}
++/** Git Bash, MSYS, Cygwin, and WSL drive paths (`/c/work`), which Pi's resolver converts to `C:\work`. */
++function isWindowsShellDrivePath(value) {
++    return !value.includes("\\") && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(value);
  }
 -/** The checkout root for `cwd`; relative repository entries resolve against it. */
 -function findRepoRoot(env, cwd) {
@@ -374,7 +386,7 @@ index dc70fae..6d25aea 100644
  }
  /** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
  function pathInside(env, root, path) {
-@@ -215,22 +443,48 @@ function pathInside(env, root, path) {
+@@ -215,22 +455,48 @@ function pathInside(env, root, path) {
   * Chooses how an added path is written to configuration.
   *
   * Repository entries are shared by every checkout with the same remote, so a path inside the current checkout
@@ -430,7 +442,7 @@ index dc70fae..6d25aea 100644
  }
  /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
  const directoryVariables = new Set(["PWD", "OLDPWD"]);
-@@ -239,7 +493,7 @@ function referencesDirectoryVariable(typed) {
+@@ -239,7 +505,7 @@ function referencesDirectoryVariable(typed) {
  }
  /** True for a `~` or `$NAME` path that resolves the same way from any directory in the current environment. */
  function isPortableSpelling(env, typed) {
@@ -439,7 +451,7 @@ index dc70fae..6d25aea 100644
      if (!spelled || !looksLikePath(typed) || referencesDirectoryVariable(typed))
          return false;
      const { value, unset } = expandEnvironmentVariables(env, typed);
-@@ -265,12 +519,15 @@ function unresolvedEntryHint(env, source, scope) {
+@@ -265,12 +531,15 @@ function unresolvedEntryHint(env, source, scope) {
          return unset;
      if (isAnchoredPath(env, expandEnvironmentVariables(env, source).value.trim()))
          return undefined;
@@ -460,7 +472,7 @@ index dc70fae..6d25aea 100644
      return {
          type: "warning",
          message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-@@ -295,75 +552,135 @@ function containsSkills(env, path, options) {
+@@ -295,75 +564,135 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -609,17 +621,7 @@ index dc70fae..6d25aea 100644
 + * Compares remove operands relative to cwd, while stored entries resolve against their scope's base.
 + * A path operand is expanded once; its resolved path may itself contain literal variable syntax.
 + * A bare name tries the catalog name first, then the cwd-relative path, even if that path was deleted.
-  */
--function removePersistedSkill(env, source, target, scope, options) {
--    const candidates = looksLikePath(source)
--        ? [target]
--        : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
--    return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
--        ...options,
--        ...resolvedPathOption(candidate),
--    }));
--}
--export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++ */
 +function removePersistedSkill(env, source, scope, resolvedTarget) {
 +    const { context } = resolvedTarget;
 +    const operand = normalizePersistedSource(env, source, { ...context, root: undefined }, "candidate");
@@ -635,12 +637,22 @@ index dc70fae..6d25aea 100644
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
-+ */
+  */
+-function removePersistedSkill(env, source, target, scope, options) {
+-    const candidates = looksLikePath(source)
+-        ? [target]
+-        : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
+-    return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
+-        ...options,
+-        ...resolvedPathOption(candidate),
+-    }));
+-}
+-export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
 +function readActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }, strictDirectory = strict) {
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -376,30 +693,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -376,30 +705,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -723,7 +735,7 @@ index dc70fae..6d25aea 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -447,7 +800,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -447,7 +812,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -733,7 +745,7 @@ index dc70fae..6d25aea 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -462,7 +816,7 @@ function commandName(allowSession = false) {
+@@ -462,7 +828,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -742,7 +754,7 @@ index dc70fae..6d25aea 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -476,12 +830,56 @@ export function usage(allowSession = false) {
+@@ -476,12 +842,56 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -802,7 +814,7 @@ index dc70fae..6d25aea 100644
          activeEntries: entries,
      };
  }
-@@ -500,50 +898,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -500,50 +910,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -917,7 +929,7 @@ index dc70fae..6d25aea 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -567,83 +1001,82 @@ export async function runSkillsCommand(env, args, options) {
+@@ -567,83 +1013,82 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1048,7 +1060,7 @@ index dc70fae..6d25aea 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -660,33 +1093,39 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -660,33 +1105,39 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -1102,7 +1114,7 @@ index dc70fae..6d25aea 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -694,17 +1133,20 @@ function applySessionSkillChange(env, session, context) {
+@@ -694,17 +1145,20 @@ function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1132,7 +1144,7 @@ index dc70fae..6d25aea 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -733,7 +1175,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -733,7 +1187,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {

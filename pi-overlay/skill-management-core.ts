@@ -600,12 +600,25 @@ function resolvePathWithUrlCheck(value: string, resolve: (value: string) => stri
   }
 }
 
+/**
+ * Why a Windows keyed-scope entry cannot be resolved the same way by every process, or undefined.
+ *
+ * `D:review` and `\review` each leave part of the path to the loading process (that drive's current
+ * directory, or the current drive), so one bucket could load different skills in different processes.
+ */
 function scopedDriveRelativeIssue(env: SkillEnvironment, scope: SkillScope, source: string): string | undefined {
   if (env.path.sep !== "\\" || (scope !== "repo" && scope !== "directory")) return undefined;
   const value = expandEnvironmentVariables(env, source).value.trim();
-  return /^[A-Za-z]:(?![\\/])/.test(value)
-    ? "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path"
-    : undefined;
+  if (/^[A-Za-z]:(?![\\/])/.test(value))
+    return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
+  if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
+    return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
+  return undefined;
+}
+
+/** Git Bash, MSYS, Cygwin, and WSL drive paths (`/c/work`), which Pi's resolver converts to `C:\work`. */
+function isWindowsShellDrivePath(value: string): boolean {
+  return !value.includes("\\") && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(value);
 }
 
 function resolveAtSkillBase(

@@ -304,6 +304,13 @@ MIT) also confirms the boundary used for session activation: `additionalSkillPat
 ordinary resource paths use Pi's existing `resolvePath`. The overlay passes the validated path without adding another
 expansion step or copying the upstream resolver.
 
+On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
+`\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
+`/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed
+`src/utils/paths.ts`, identical in every retained release (checked against the 1.0.3 through 1.6.0 baselines), so
+spellings Pi converts to drive paths stay accepted. Only the match condition was adopted; the conversion itself is still
+performed by Pi's resolver and was not copied.
+
 `pi-overlay/versions/<version>/replacements/dist/bundle/cli-runtime.js` and `rpc-entry.js` are original hand-written
 wrappers, not derived from upstream's generated bundle output. They replace Pi's esbuild-produced bundled entrypoints so
 the patched unbundled runtime handles CLI and RPC execution.

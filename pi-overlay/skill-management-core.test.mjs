@@ -1938,6 +1938,54 @@ test("Windows keyed scopes reject drive-relative add and load but allow cleanup"
   assert.deepEqual(readStored(store, config)[cwd].enabled, [target]);
 });
 
+test("Windows keyed scopes reject drive-less root paths but keep shell drive and UNC spellings", async () => {
+  const cwd = String.raw`D:\work`;
+  const agentDir = String.raw`C:\agent`;
+  const source = String.raw`\skills\review`;
+  const [shell, unc] = ["/c/skills/review", String.raw`\\server\share\review`];
+  const config = win32.join(agentDir, "directory-skills.json");
+  const { env, store, writes } = createEnvironment({
+    files: {
+      [cwd]: "",
+      [String.raw`C:\skills\review`]: "",
+      [String.raw`D:\skills\review`]: "",
+      [unc]: "",
+      [config]: JSON.stringify({ [cwd]: { enabled: [source] } }),
+    },
+  });
+  env.path = win32;
+  env.homedir = () => String.raw`C:\home\dev`;
+  // Model Pi's resolver: shell drive paths become drive paths; a drive-less root takes the process's drive (C:).
+  env.resolvePath = (input, base) => {
+    const shellDrive = /^\/([a-z])(?:\/(.*))?$/i.exec(input);
+    if (shellDrive) return `${shellDrive[1]?.toUpperCase()}:\\${(shellDrive[2] ?? "").replaceAll("/", "\\")}`;
+    return /^[\\/](?![\\/])/.test(input) ? `C:${input}` : win32.resolve(base, input);
+  };
+  const options = { cwd, agentDir };
+  const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
+  assert.equal(added.exitCode, 1);
+  assert.match(added.lines.join("\n"), /without a drive.*absolute/);
+  assert.deepEqual(writes, []);
+  const loaded = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, cwd, { trim: true }),
+  });
+  assert.deepEqual(loaded.paths, []);
+  assert.equal(loaded.diagnostics[0]?.path, source);
+  assert.match(loaded.diagnostics[0]?.message ?? "", /without a drive.*absolute/);
+
+  for (const spelling of [shell, unc]) {
+    const result = await runSkillsCommand(env, ["add", spelling, "--directory"], options);
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  }
+  const active = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
+  assert.equal(active.lines[1], `  directory: ${source}`);
+  const removed = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  // The shell spelling is stored in the drive-qualified form it resolved to.
+  assert.deepEqual(readStored(store, config)[cwd].enabled, [String.raw`C:\skills\review`, unc]);
+});
+
 test("Windows home-relative entries round-trip in both keyed scopes without changing POSIX resolution", async () => {
   const source = String.raw`~\skills\review`;
   const path = String.raw`C:\home\dev\skills\review`;
