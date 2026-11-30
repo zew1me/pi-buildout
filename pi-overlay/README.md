@@ -137,3 +137,8 @@ Two caveats the pipeline must respect:
 
 All retained releases build with the released `typescript` `7.0.2` (`tsc`). If a pinned compiler is withdrawn or its
 emit changes, reproducibility breaks; the scheduled drift job is the detector.
+
+The Pi 1.6.0 drift job also applies the patch to an isolated npm install. It checks dispatch wiring in the resulting
+files, runs `pi skills list` through the published CLI loader, and sends an RPC `get_commands` request to verify that
+only enabled skills are exposed. Missing fixture files or baseline manifests fail the smoke tests rather than skipping
+them.
