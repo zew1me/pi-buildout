@@ -85,7 +85,7 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..7ced6d4
+index 0000000..f741e56
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,1157 @@
@@ -819,12 +819,12 @@ index 0000000..7ced6d4
 +    return { entries, directory, directoryKey, repoRoot };
 +}
 +function readDirectoryKey(env, cwd, discovery, strict, onWarn) {
-+    // A lookup that found no checkout is still an answer: key by cwd rather than asking Git again.
-+    if ("value" in discovery)
++    // Outside Git, key by cwd. Captured metadata without a worktree is not a plain directory.
++    if ("value" in discovery && (discovery.value !== undefined || discovery.gitDir === undefined))
 +        return captureDirectoryKey(env, cwd, discovery);
++    const error = "error" in discovery ? discovery.error : new Error("Git repository has no worktree.");
 +    if (strict)
-+        throw discovery.error;
-+    const { error } = discovery;
++        throw error;
 +    onWarn?.(`Ignoring directory skills: ${error instanceof Error ? error.message : String(error)}`);
 +    return undefined;
 +}

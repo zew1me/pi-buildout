@@ -990,10 +990,11 @@ function readDirectoryKey(
   strict: boolean,
   onWarn: ActiveSkillEntriesOptions["onWarn"],
 ): DirectoryKey | undefined {
-  // A lookup that found no checkout is still an answer: key by cwd rather than asking Git again.
-  if ("value" in discovery) return captureDirectoryKey(env, cwd, discovery);
-  if (strict) throw discovery.error;
-  const { error } = discovery;
+  // Outside Git, key by cwd. Captured metadata without a worktree is not a plain directory.
+  if ("value" in discovery && (discovery.value !== undefined || discovery.gitDir === undefined))
+    return captureDirectoryKey(env, cwd, discovery);
+  const error = "error" in discovery ? discovery.error : new Error("Git repository has no worktree.");
+  if (strict) throw error;
   onWarn?.(`Ignoring directory skills: ${error instanceof Error ? error.message : String(error)}`);
   return undefined;
 }

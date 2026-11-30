@@ -2242,10 +2242,15 @@ for (const name of [
 test("a successful rootless Git record pins repo removal without enabling directory scope", async () => {
   const cwd = "/srv/bare.git";
   const source = "/skills/review";
+  const savedDirectorySkill = "/skills/stale-directory";
   const config = "/agent/repo-skills.json";
   const { env, store } = createEnvironment({
     files: {
+      [cwd]: "",
+      [source]: "",
+      [savedDirectorySkill]: "",
       [config]: JSON.stringify({ "github.com:team/bare": { enabled: [source] } }),
+      "/agent/directory-skills.json": JSON.stringify({ [cwd]: { enabled: [savedDirectorySkill] } }),
     },
   });
   env.execFileSync = (_file, args) => {
@@ -2255,6 +2260,9 @@ test("a successful rootless Git record pins repo removal without enabling direct
     return "https://github.com/team/bare.git";
   };
   const options = { cwd, agentDir: "/agent" };
+  const loaded = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+  assert.deepEqual(loaded.paths, [source]);
+  assert.match(loaded.diagnostics[0]?.message ?? "", /Ignoring directory skills:.*worktree/);
   const removed = await runSkillsCommand(env, ["remove", source, "--repo"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)["github.com:team/bare"].enabled, []);
