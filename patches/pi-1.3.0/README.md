@@ -18,7 +18,7 @@ The pinned release archive, published checksum, npm tarball, source revision, wo
 
 ## Drift from 1.1.0
 
-The 1.3.0 seam is the 1.1.0 seam, rebased. No overlay logic changed, and the patch makes the same 48 edited lines in the same four upstream files.
+The 1.3.0 seam is the 1.1.0 seam, rebased. No overlay logic changed, and the patch makes the same 51 edited lines in the same four upstream files.
 
 - `integration.patch` has the same added and removed lines as 1.1.0. Only hunk positions and blob `index` lines differ. Compared with the 1.1.0 sources, upstream code added above the seams moves the `resource-loader.ts` reload hunk by 4 lines, the `main.ts` dispatch hunk by 3, and the two `interactive-mode.ts` hunks by 2 and 18. The 1.3.0 patch is regenerated from the patched 1.3.0 sources, so it applies with no offset or fuzz.
 - The upstream changes near the seams don't touch skills: shadowed-context-file matching in `resource-loader.ts`, the `/share` description in `slash-commands.ts`, theme-validator setup moving earlier in `main()`, and overlay-handle and status-color changes in `interactive-mode.ts`. Upstream `docs/skills.md` is byte-identical to 1.1.0.
