@@ -11,6 +11,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const FORCE_KILL_DELAY_MS = 3_000;
 const TERMINAL_CLEANUP_TIMEOUT_MS = 10_000;
 
+// Only an explicit RPC rejection proves that an abort did not take effect.
+class RpcRejectionError extends Error {}
+
 function processListInvocation(): { command: string; args: string[]; timeout: number } {
   return process.platform === "win32"
     ? {
@@ -198,6 +201,8 @@ export type ChildSnapshot = {
   stats?: ChildSessionStats;
   sessionFile?: string;
   lastAssistantText?: string;
+  /** The current operation's successful final answer; absent while working, after interruption, or if empty. */
+  finalAssistantText?: string;
   transcriptTail: string;
   stderr?: string;
   error?: string;
@@ -242,6 +247,26 @@ export class ManagedSubagent {
   private stderr = "";
   private error: string | undefined;
   private lastAssistantText: string | undefined;
+  private finalAssistantText: string | undefined;
+  // An interrupted operation can still deliver its start and final messages. Queued work only restores answer
+  // eligibility when its user message starts, because the interrupted run's agent_start may arrive late.
+  private interruptedOperation = false;
+  // Each request owns its marker, even when several requests have identical text.
+  private queuedAfterInterrupt = new Map<object, string>();
+  // Pi can transform queued input, so each guarded queue request claims the next queue_update addition, which is
+  // the exact text its message_start will carry. Uncertain outcomes keep the claim open for late acceptance.
+  private queueClaims = new Set<object>();
+  private queuedTexts: string[] = [];
+  // Never expose this candidate while abort is pending; serialized control keeps it within this operation.
+  private abortAttempt:
+    | {
+        wasInterrupted: boolean;
+        finalAssistantText: string | undefined;
+        queuedAfterInterrupt: Map<object, string>;
+        queueClaims: Set<object>;
+        queuedWorkStarted: boolean;
+      }
+    | undefined;
   private sessionFile: string | undefined;
   private pendingMessages = 0;
   private turns = 0;
@@ -301,6 +326,9 @@ export class ManagedSubagent {
   }
 
   async start(): Promise<void> {
+    this.finalAssistantText = undefined;
+    this.interruptedOperation = false;
+    this.clearQueuedRecovery();
     await this.request({ type: "prompt", message: buildKickoffPrompt(this.task, this.options.contextSummary) });
     if (this.state === "starting") this.state = "running";
     this.touch();
@@ -310,8 +338,11 @@ export class ManagedSubagent {
     return this.serializeControl(async () => {
       this.assertControllable();
       if (this.state === "running" || this.state === "interrupting") {
-        await this.request({ type: "steer", message });
+        await this.queueMessage("steer", message);
       } else {
+        this.finalAssistantText = undefined;
+        this.interruptedOperation = false;
+        this.clearQueuedRecovery();
         await this.request({ type: "prompt", message });
         this.state = "running";
       }
@@ -323,8 +354,11 @@ export class ManagedSubagent {
     return this.serializeControl(async () => {
       this.assertControllable();
       if (this.state === "running" || this.state === "interrupting") {
-        await this.request({ type: "follow_up", message });
+        await this.queueMessage("follow_up", message);
       } else {
+        this.finalAssistantText = undefined;
+        this.interruptedOperation = false;
+        this.clearQueuedRecovery();
         await this.request({ type: "prompt", message });
         this.state = "running";
       }
@@ -337,7 +371,20 @@ export class ManagedSubagent {
       this.assertControllable();
       if (this.state === "idle") return;
       const previousState = this.state;
+      // Queued work belongs to this abort; only an explicit rejection can hand it back.
+      this.abortAttempt = {
+        wasInterrupted: this.interruptedOperation,
+        finalAssistantText: this.finalAssistantText,
+        queuedAfterInterrupt: this.queuedAfterInterrupt,
+        queueClaims: this.queueClaims,
+        queuedWorkStarted: false,
+      };
+      this.queuedAfterInterrupt = new Map();
+      this.queueClaims = new Set();
       this.state = "interrupting";
+      // Interrupted work has no final answer, even if the abort races a completed message.
+      this.finalAssistantText = undefined;
+      this.interruptedOperation = true;
       this.touch();
       try {
         await this.request({ type: "abort" });
@@ -345,9 +392,10 @@ export class ManagedSubagent {
         // which case no later agent_settled event is guaranteed.
         this.finishInterrupt();
       } catch (error) {
-        this.restoreInterrupt(previousState);
+        this.restoreInterrupt(previousState, error instanceof RpcRejectionError);
         throw error;
       } finally {
+        this.abortAttempt = undefined;
         this.touch();
       }
     });
@@ -453,6 +501,7 @@ export class ManagedSubagent {
       ...(this.stats ? { stats: this.stats } : {}),
       ...(this.sessionFile ? { sessionFile: this.sessionFile } : {}),
       ...(this.lastAssistantText ? { lastAssistantText: this.lastAssistantText } : {}),
+      ...(this.finalAssistantText ? { finalAssistantText: this.finalAssistantText } : {}),
       transcriptTail: this.transcript,
       ...(this.stderr.trim() ? { stderr: this.stderr.trim() } : {}),
       ...(this.error ? { error: this.error } : {}),
@@ -472,11 +521,75 @@ export class ManagedSubagent {
     return this.state === "failed" || this.state === "stopped" || (this.state === "idle" && this.pendingMessages === 0);
   }
 
+  private async queueMessage(type: "steer" | "follow_up", message: string): Promise<void> {
+    // Register before writing: the child's queue_update and message_start can precede the RPC acknowledgement.
+    const claim = this.interruptedOperation ? {} : undefined;
+    if (claim) {
+      this.queuedAfterInterrupt.set(claim, message);
+      this.queueClaims.add(claim);
+    }
+    try {
+      const response = await this.request({ type, message });
+      const data = response.data as Record<string, unknown> | undefined;
+      // An input handler consumed the message, so no queue entry will arrive.
+      if (claim && data?.disposition === "handled") {
+        this.queuedAfterInterrupt.delete(claim);
+        this.queueClaims.delete(claim);
+      }
+    } catch (error) {
+      // Timeouts and write failures do not prove rejection; Pi can still accept the message late.
+      if (claim && error instanceof RpcRejectionError) {
+        this.queuedAfterInterrupt.delete(claim);
+        this.queueClaims.delete(claim);
+      }
+      throw error;
+    }
+  }
+
+  private clearQueuedRecovery(): void {
+    this.queuedAfterInterrupt.clear();
+    this.queueClaims.clear();
+  }
+
+  // Attribute new queue entries to outstanding guarded requests, using the transformed text Pi will deliver.
+  private recordQueueUpdate(queued: string[]): void {
+    const previous = [...this.queuedTexts];
+    this.queuedTexts = queued;
+    const recovery = this.abortAttempt ?? {
+      queueClaims: this.queueClaims,
+      queuedAfterInterrupt: this.queuedAfterInterrupt,
+    };
+    for (const text of queued) {
+      const index = previous.indexOf(text);
+      if (index !== -1) {
+        previous.splice(index, 1);
+        continue;
+      }
+      const [claim] = recovery.queueClaims;
+      if (!claim) return;
+      recovery.queueClaims.delete(claim);
+      recovery.queuedAfterInterrupt.set(claim, text);
+    }
+  }
+
   private finishInterrupt(): void {
     if (this.state === "interrupting") this.state = "idle";
   }
 
-  private restoreInterrupt(previousState: ChildState): void {
+  private restoreInterrupt(previousState: ChildState, explicitlyRejected: boolean): void {
+    // Timeouts, write failures and shutdown cannot establish whether the abort took effect.
+    const attempt = this.abortAttempt;
+    if (explicitlyRejected && attempt && !this.terminationStarted) {
+      // Queued work that started during the rejected attempt is the current operation.
+      const answerEligible = attempt.queuedWorkStarted || !attempt.wasInterrupted;
+      this.interruptedOperation = !answerEligible;
+      if (answerEligible) {
+        this.finalAssistantText = attempt.finalAssistantText;
+      } else {
+        this.queuedAfterInterrupt = attempt.queuedAfterInterrupt;
+        this.queueClaims = attempt.queueClaims;
+      }
+    }
     if (this.state === "interrupting") this.state = previousState;
   }
 
@@ -641,7 +754,9 @@ export class ManagedSubagent {
       clearTimeout(pending.timer);
       this.pending.delete(event.id);
       if (event.success === false)
-        pending.reject(new Error(typeof event.error === "string" ? event.error : `${pending.command} failed.`));
+        pending.reject(
+          new RpcRejectionError(typeof event.error === "string" ? event.error : `${pending.command} failed.`),
+        );
       else pending.resolve(event);
       return;
     }
@@ -662,6 +777,8 @@ export class ManagedSubagent {
     switch (event.type) {
       case "agent_start":
         this.state = "running";
+        this.finalAssistantText = undefined;
+        if (this.abortAttempt) this.abortAttempt.finalAssistantText = undefined;
         break;
       case "agent_settled":
         this.activeTools.clear();
@@ -671,9 +788,10 @@ export class ManagedSubagent {
         this.turns++;
         break;
       case "queue_update": {
-        const steering = Array.isArray(event.steering) ? event.steering.length : 0;
-        const followUp = Array.isArray(event.followUp) ? event.followUp.length : 0;
-        this.pendingMessages = steering + followUp;
+        const steering = Array.isArray(event.steering) ? (event.steering as unknown[]) : [];
+        const followUp = Array.isArray(event.followUp) ? (event.followUp as unknown[]) : [];
+        this.pendingMessages = steering.length + followUp.length;
+        this.recordQueueUpdate([...steering, ...followUp].filter((text) => typeof text === "string"));
         break;
       }
       case "message_update": {
@@ -681,11 +799,35 @@ export class ManagedSubagent {
         if (delta?.type === "text_delta" && typeof delta.delta === "string") this.appendTranscript(delta.delta);
         break;
       }
+      case "message_start": {
+        const message = event.message as Record<string, unknown> | undefined;
+        if (message?.role !== "user") break;
+        const text = extractTextContent(message.content);
+        const attempt = this.abortAttempt;
+        if (attempt && [...attempt.queuedAfterInterrupt.values()].includes(text)) {
+          // The pending abort may still stop this work; only an explicit rejection makes it current.
+          attempt.queuedWorkStarted = true;
+          attempt.finalAssistantText = undefined;
+        } else if ([...this.queuedAfterInterrupt.values()].includes(text)) {
+          this.interruptedOperation = false;
+          this.clearQueuedRecovery();
+          this.finalAssistantText = undefined;
+        }
+        break;
+      }
       case "message_end": {
         const message = event.message as Record<string, unknown> | undefined;
         if (message?.role === "assistant") {
           const text = extractTextContent(message.content);
           if (text) this.lastAssistantText = appendBoundedTail("", text, MAX_TRANSCRIPT_CHARS);
+          // Only a completed, non-empty response is the operation's answer; working text before a tool call,
+          // aborted partial text, and an empty final message are diagnostics.
+          const finalText =
+            message.stopReason === "stop" && text.trim()
+              ? appendBoundedTail("", text, MAX_TRANSCRIPT_CHARS)
+              : undefined;
+          this.finalAssistantText = this.interruptedOperation ? undefined : finalText;
+          if (this.abortAttempt) this.abortAttempt.finalAssistantText = finalText;
           if (message.stopReason === "error") {
             this.fail(
               typeof message.errorMessage === "string" ? message.errorMessage : "Child model returned an error.",

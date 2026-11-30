@@ -36,6 +36,17 @@ Adapted the fork's empty hook directory and explicit `a/` and `b/` diff prefixes
 regression test reuses the fork's Git-serialized hook path containing `#`, with a separate fixture process. The fork's
 patch artifacts, version selection, and release tooling were not adopted.
 
+## Subagent wait results
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), revision
+  [`722d0416f7ab30834621665f32ca3f1f87f5cd88`](https://github.com/nigel-upstart/pi-buildout/pull/136) (#136).
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Copied and adapted the final-answer RPC tracking, wait result shaping, documentation, and regression tests. Pi's
+published 1.3.0 agent-session, RPC mode, and agent-loop code informed the original queue recovery design: queued user
+messages start before their assistant response, and request-owned markers match that boundary. No Pi queue or scheduling
+code was copied. Fork package metadata, release tests, and router changes were not imported.
+
 ## Subagent context modes from `nigel-upstart/pi-buildout`
 
 - Source: `nigel-upstart/pi-buildout`
