@@ -7,6 +7,10 @@ Pi releases before 1.0.3 are unsupported. The latest patched release, up to four
 baseline keep a `versions/<version>/` directory here (see the root README). Retiring a version removes that directory
 and its `patches/pi-<version>/` artifacts in the same change.
 
+Repository and directory scopes require Git 2.20 or newer; older Git is unsupported. Checkout discovery uses
+`git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
+output.
+
 ## Layout
 
 | Path                                   | What it is                                                                                                                                                                       |

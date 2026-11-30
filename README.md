@@ -93,12 +93,12 @@ workspace packages, so it runs in its own scheduled CI job rather than on every 
 
 ## Development and quality checks
 
-Use Node.js 22.19 or newer and Pi 1.0.3 or newer. The authored extensions, overlay, and scripts are developed and tested
-against the minimum supported release, Pi `1.0.3`, with every `@earendil-works/*` package held at `1.0.3`. Do not use Pi
-APIs introduced after 1.0.3. The installed-baseline patch tests use that same development dependency; no separate
-baseline alias is needed. Releases before 1.0.3 are unsupported and have no retained patch artifacts. Install
-[ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the repository's Git
-hooks:
+Use Node.js 22.19 or newer, Pi 1.0.3 or newer, and Git 2.20 or newer. The authored extensions, overlay, and scripts are
+developed and tested against the minimum supported release, Pi `1.0.3`, with every `@earendil-works/*` package held at
+`1.0.3`. Do not use Pi APIs introduced after 1.0.3. The installed-baseline patch tests use that same development
+dependency; no separate baseline alias is needed. Releases before 1.0.3 are unsupported and have no retained patch
+artifacts. Install [ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the
+repository's Git hooks:
 
 ```bash
 brew install shellcheck # macOS; use the equivalent package on other platforms
