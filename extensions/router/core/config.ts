@@ -43,6 +43,8 @@ export type RouterConfig = {
   warmCacheMs: number;
   /** Requests over which a switch must pay back its cold-cache cost. */
   switchHorizon: number;
+  /** Minimum interval between native Go usage refreshes; zero disables polling. */
+  openCodeUsagePollMs: number;
   /** JSONL decision log; empty string disables it. */
   telemetryPath: string;
 };
@@ -91,6 +93,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
   downgradeStreak: 2,
   warmCacheMs: 5 * 60_000,
   switchHorizon: 5,
+  openCodeUsagePollMs: 60_000,
   telemetryPath: "",
 };
 
@@ -275,6 +278,11 @@ const APPLIERS: Record<string, Applier> = {
   warmCacheMs: positiveSetting("warmCacheMs"),
   switchHorizon: positiveSetting("switchHorizon"),
   downgradeStreak: positiveSetting("downgradeStreak"),
+  openCodeUsagePollMs: (config, value, warn) => {
+    if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
+      config.openCodeUsagePollMs = value;
+    } else warn("openCodeUsagePollMs must be 0 or an integer of at least 10000");
+  },
   minConfidence: (config, value, warn) => {
     if (typeof value === "number" && value >= 0 && value <= 1) config.minConfidence = value;
     else warn("minConfidence must be between 0 and 1");

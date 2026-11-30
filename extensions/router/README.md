@@ -44,10 +44,20 @@ The user-selected thinking level of `router/auto` is ignored: effort is part of 
 
 ## Quota tipping
 
-Neither OpenCode Go nor ChatGPT/Codex exposes remaining quota, so the router keeps a local ledger
-(`~/.pi/agent/router/quota.json`) of requests per model and quota group over rolling 5-hour, weekly and monthly windows.
-Configure per-group budgets and per-model request weights (OpenCode Go's "relative request allowance") to turn the
-ledger into a usage fraction. OpenAI `x-ratelimit-*` headers and quota or rate-limit errors correct it.
+For native OpenCode Go models, the router reads the official
+[Go usage endpoint](https://opencode.ai/docs/console/go/#usage) using the same Pi credential as the model. It uses the
+highest of the 5-hour, weekly, and monthly meters. Console MCP is not required: its `get_usage` reports spend and
+workspace budgets, not these subscription windows.
+
+The router refreshes in the background when selected and while in use, at most once a minute normally (or at a window
+reset). It never blocks routing or polls while idle. Set `openCodeUsagePollMs` in `router.json` to change the interval
+(minimum `10000`) or `0` to disable it. `/route status` shows the API meter when fresh. Samples are memory-only and
+expire at the earliest reset or after two poll intervals, whichever comes first.
+
+When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota.json`): requests per
+model and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model
+request weights to turn the ledger into a usage fraction. Fresh provider `x-ratelimit-*` observations and explicit
+cooldowns still apply even when the Go meter is available.
 
 ## Modes and commands
 

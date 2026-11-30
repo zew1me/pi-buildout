@@ -34,8 +34,9 @@ import {
 import type { QuotaState } from "./core/quota.ts";
 import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
-import { isEffort, isTier, maxTier, routeKey } from "./core/types.ts";
+import { isEffort, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
 
@@ -52,6 +53,7 @@ export type RouterOptions = {
   agentDir?: string;
   env?: Record<string, string | undefined>;
   now?: () => number;
+  usageFetch?: typeof fetch;
 };
 
 type LastDecision = {
@@ -111,6 +113,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const now = options.now ?? Date.now;
   const routerDir = join(agentDir, "router");
   const quotaPath = join(routerDir, "quota.json");
+  const goUsage = new OpenCodeUsage({ now, fetch: options.usageFetch ?? globalThis.fetch });
 
   let config: RouterConfig = loadConfig({
     globalPath: join(agentDir, "router.json"),
@@ -217,6 +220,23 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     });
   }
 
+  function refreshGoUsage(ctx: ExtensionContext): void {
+    if (!isRouterModel(ctx.model) || config.openCodeUsagePollMs === 0) return;
+    void goUsage.refresh(config.openCodeUsagePollMs, async () => {
+      const registry = ctx.modelRegistry;
+      const model = TIERS.flatMap((tier) => config.tiers[tier])
+        .filter((route) => route.provider === "opencode-go")
+        .map((route) => registry.find(route.provider, route.modelId))
+        .find((candidate) => candidate && isNativeGoModel(candidate) && registry.hasConfiguredAuth(candidate));
+      if (!model) return undefined;
+      const auth = await registry.getApiKeyAndHeaders(model);
+      if (auth.ok && isNativeGoModel({ provider: model.provider, baseUrl: auth.baseUrl ?? model.baseUrl })) {
+        return auth.apiKey;
+      }
+      return undefined;
+    });
+  }
+
   function candidatesFor(ctx: ExtensionContext, needsImage: boolean): Candidate[] {
     return buildCandidates(
       config,
@@ -225,7 +245,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         hasAuth: (model) => ctx.modelRegistry.hasConfiguredAuth(model),
       },
       quota,
-      { now: now(), contextTokens: ctx.getContextUsage()?.tokens ?? 0, needsImage },
+      { now: now(), contextTokens: ctx.getContextUsage()?.tokens ?? 0, needsImage, goFraction: goUsage.fraction() },
     );
   }
 
@@ -280,6 +300,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     request: ModelRouteRequest<RouterState>,
     ctx: ExtensionContext,
   ): Promise<ModelRoute<RouterState>> {
+    refreshGoUsage(ctx);
     const state = normalizeRouterState(request.state);
     const messages = request.messages as readonly SynopsisMessage[];
     const user = lastUser(messages);
@@ -497,6 +518,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     last = undefined;
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
     setStatus(ctx);
+    refreshGoUsage(ctx);
   });
 
   // Settings live on the branch: /tree navigation must load the new branch's settings.
@@ -507,6 +529,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("model_select", (_event, ctx) => {
     setStatus(ctx);
+    if (isRouterModel(ctx.model)) refreshGoUsage(ctx);
+    else goUsage.stop();
   });
 
   pi.on("session_compact", () => {
@@ -514,11 +538,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("session_shutdown", () => {
+    goUsage.stop();
     if (saveTimer) saveQuotaNow();
   });
 
   pi.on("input", (event, ctx) => {
     if (!isRouterModel(ctx.model)) return { action: "continue" };
+    refreshGoUsage(ctx);
     if (event.streamingBehavior) {
       steerPending = true;
       return { action: "continue" };
@@ -643,7 +669,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         return fraction === undefined ? undefined : `${group} ${(fraction * 100).toFixed(0)}%`;
       })
       .filter(Boolean);
-    if (groups.length) lines.push(`quota: ${groups.join(", ")}`);
+    if (groups.length) lines.push(`quota (local ledger/headers): ${groups.join(", ")}`);
+    const goFraction = goUsage.fraction();
+    if (goFraction !== undefined) lines.push(`OpenCode Go allowance (API): ${(goFraction * 100).toFixed(0)}% used`);
     const cooling = Object.entries(quota.cooldowns)
       .filter(([, c]) => c.until > now())
       .map(([key, c]) => `${key} until ${new Date(c.until).toISOString()}`);

@@ -36,7 +36,7 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[] }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], usageFetch?: typeof fetch }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -81,8 +81,12 @@ function harness(options = {}) {
     },
     sessionManager: { getBranch: () => entries },
     modelRegistry: {
-      find: (/** @type {string} */ provider, /** @type {string} */ id) =>
-        CATALOG.find((m) => m.provider === provider && m.id === id),
+      find: (/** @type {string} */ provider, /** @type {string} */ id) => {
+        const found = CATALOG.find((m) => m.provider === provider && m.id === id);
+        if (!found || !options.usageFetch || provider !== "opencode-go") return found;
+        return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
+      },
+      getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fake-go-key" }),
       hasConfiguredAuth: (/** @type {any} */ m) => authed.has(m.provider),
       getProviderAuthStatus: (/** @type {string} */ provider) => ({ configured: authed.has(provider) }),
       findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
@@ -96,7 +100,12 @@ function harness(options = {}) {
       streamSimple: () => ({ result: async () => ({ stopReason: "error", errorMessage: "unused", content: [] }) }),
     },
   };
-  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: () => 1_000_000_000 });
+  routerExtension(/** @type {any} */ (pi), {
+    agentDir,
+    env: {},
+    now: () => 1_000_000_000,
+    ...(options.usageFetch && { usageFetch: options.usageFetch }),
+  });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
     for (const handler of handlers[event] ?? []) await handler(payload, ctx);
   };
@@ -132,6 +141,30 @@ describe("router extension", () => {
     assert.equal(h.virtualModel().provider, "router");
     assert.equal(h.virtualModel().id, "auto");
     assert.equal(h.command().name, "route");
+  });
+
+  it("keeps routing responsive during refresh, then excludes exhausted native Go candidates", async () => {
+    /** @type {((response: Response) => void) | undefined} */
+    let respond;
+    const h = harness({
+      usageFetch: () =>
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const local = await h.route({ reason: "direct" });
+    assert.equal(local.model.provider, "opencode-go");
+    const resetsAt = new Date(1_000_100_000).toISOString();
+    const meter = { status: "rate-limited", percent: 100, resetsAt };
+    assert.ok(respond);
+    respond(Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } }));
+    await new Promise(setImmediate);
+    const observed = await h.route({ reason: "direct" });
+    assert.equal(observed.model.provider, "openai-codex");
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /OpenCode Go allowance \(API\): 100% used/);
   });
 
   it("dispatches the baseline in shadow mode and shows the would-be route", async () => {

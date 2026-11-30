@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULT_CONFIG } from "./core/config.ts";
+import { emptyQuotaState, recordObservedFraction, recordUsage, usedFraction } from "./core/quota.ts";
+import { OpenCodeUsage } from "./opencode-usage.ts";
+
+const NOW = Date.parse("2026-11-30T10:00:00Z");
+const INTERVAL = 60_000;
+const getKey = async () => "test-key";
+
+/** @param {number} now @param {number} [weekly] */
+function usage(now, weekly = 84) {
+  const resetsAt = new Date(now + 3 * INTERVAL).toISOString();
+  return {
+    usage: {
+      rolling: { status: "ok", percent: 30, resetsAt },
+      weekly: { status: "ok", percent: weekly, resetsAt },
+      monthly: { status: "ok", percent: 40, resetsAt },
+    },
+  };
+}
+
+test("polls the official endpoint with the resolved key and throttles concurrent and repeated calls", async () => {
+  let now = NOW;
+  let calls = 0;
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async (url, options) => {
+      assert.equal(url, "https://opencode.ai/inference/go/v1/usage");
+      assert.equal(new Headers(options?.headers).get("Authorization"), "Bearer test-key");
+      assert.equal(options?.redirect, "error");
+      calls++;
+      return Response.json(usage(now));
+    },
+  });
+  await Promise.all([poll.refresh(INTERVAL, getKey), poll.refresh(INTERVAL, getKey)]);
+  assert.equal(poll.fraction(), 0.84);
+  now += INTERVAL - 1;
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(calls, 1);
+  now++;
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(calls, 2);
+});
+
+test("uses the strongest provider meter and expires at the earliest reset, even during a network outage", async () => {
+  let now = NOW;
+  const sample = usage(now);
+  sample.usage.rolling = { status: "rate-limited", percent: 98, resetsAt: new Date(now + 2_000).toISOString() };
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async () => {
+      if (now > NOW) throw new Error("offline");
+      return Response.json(sample);
+    },
+  });
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(poll.fraction(), 1);
+  now += 2_000;
+  assert.equal(poll.fraction(), undefined);
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(poll.fraction(), undefined);
+});
+
+test("malformed data cannot replace a fresh sample; unauthorized data invalidates the cache", async () => {
+  let now = NOW;
+  const malformed = { usage: { weekly: { percent: 100 } } };
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async () =>
+      now === NOW
+        ? Response.json(usage(now))
+        : now < NOW + 3 * INTERVAL
+          ? Response.json(malformed)
+          : new Response(null, { status: 403 }),
+  });
+  await poll.refresh(INTERVAL, getKey);
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(poll.fraction(), 0.84);
+  now += INTERVAL;
+  assert.equal(poll.fraction(), undefined);
+  const refresh = new OpenCodeUsage({
+    now: () => now,
+    fetch: async () => (now < NOW + 3 * INTERVAL ? Response.json(usage(now)) : new Response(null, { status: 403 })),
+  });
+  await refresh.refresh(INTERVAL, getKey);
+  assert.equal(refresh.fraction(), 0.84);
+  now += INTERVAL;
+  await refresh.refresh(INTERVAL, getKey);
+  assert.equal(refresh.fraction(), undefined);
+});
+
+test("skips disabled and unauthenticated polling and ignores credentials resolved after shutdown", async () => {
+  let calls = 0;
+  const poll = new OpenCodeUsage({ now: () => NOW, fetch: async () => (calls++, Response.json(usage(NOW))) });
+  await poll.refresh(0, getKey);
+  await poll.refresh(INTERVAL, async () => undefined);
+  poll.stop();
+  const delayed = poll.refresh(INTERVAL, getKey);
+  poll.stop();
+  await delayed;
+  assert.equal(calls, 0);
+  assert.equal(poll.fraction(), undefined);
+});
+
+test("native usage supersedes local estimates without discarding a stronger live header signal", () => {
+  const config = {
+    ...DEFAULT_CONFIG,
+    quotaGroups: { "opencode-go": { providers: ["opencode-go"], budgets: { fiveHour: 1 } } },
+  };
+  const local = recordUsage(emptyQuotaState(), config, { now: NOW, provider: "opencode-go", modelId: "go", tokens: 1 });
+  assert.equal(usedFraction(local, config, "opencode-go", NOW), 1);
+  assert.equal(usedFraction(local, config, "opencode-go", NOW, 0), 0);
+  const withHeaders = recordObservedFraction(local, "opencode-go", 0.9, NOW);
+  assert.equal(usedFraction(withHeaders, config, "opencode-go", NOW, 0.8), 0.9);
+});

@@ -5,6 +5,7 @@ import type { Candidate } from "./core/decide.ts";
 import { QUOTA_ASYMPTOTE, activeCooldown, quotaMultiplier, usedFraction } from "./core/quota.ts";
 import type { QuotaState } from "./core/quota.ts";
 import { TIERS } from "./core/types.ts";
+import { isNativeGoModel } from "./opencode-usage.ts";
 
 /** Registry lookups the candidate builder needs. */
 export type CandidateRegistry = {
@@ -39,13 +40,19 @@ export function buildCandidates(
   config: RouterConfig,
   registry: CandidateRegistry,
   quota: QuotaState,
-  options: { now: number; contextTokens: number; needsImage: boolean },
+  options: { now: number; contextTokens: number; needsImage: boolean; goFraction: number | undefined },
 ): Candidate[] {
   const candidates: Candidate[] = [];
   for (const tier of TIERS) {
     for (const [index, route] of config.tiers[tier].entries()) {
       const model = registry.find(route.provider, route.modelId);
-      const fraction = usedFraction(quota, config, quotaGroupFor(config, route.provider), options.now);
+      const fraction = usedFraction(
+        quota,
+        config,
+        quotaGroupFor(config, route.provider),
+        options.now,
+        isNativeGoModel(model) ? options.goFraction : undefined,
+      );
       const cooldown = activeCooldown(quota, config, route, options.now);
       const exclusion = exclusionFor(model, registry, cooldown, fraction, options);
       candidates.push({

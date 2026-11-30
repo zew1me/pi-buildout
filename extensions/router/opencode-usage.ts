@@ -1,0 +1,106 @@
+const USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
+const WINDOWS = ["rolling", "weekly", "monthly"] as const;
+const TIMEOUT_MS = 4_000;
+
+export function isNativeGoModel(model: { provider: string; baseUrl?: string } | undefined): boolean {
+  return model?.provider === "opencode-go" && model.baseUrl?.startsWith("https://opencode.ai/inference/go/") === true;
+}
+
+type Snapshot = { fraction: number; resetAt: number };
+
+type UsagePollOptions = {
+  now: () => number;
+  fetch: typeof fetch;
+};
+
+function object(value: unknown): Record<string, unknown> {
+  return value != null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+/** Require all three meters; a partial snapshot could hide an exhausted window. */
+function parseMeter(value: unknown, now: number): Snapshot | undefined {
+  const { percent, resetsAt, status } = object(value);
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) return;
+  if (status !== "ok" && status !== "rate-limited") return;
+  const resetAt = typeof resetsAt === "string" ? Date.parse(resetsAt) : NaN;
+  if (!Number.isFinite(resetAt) || resetAt <= now) return;
+  return { fraction: status === "rate-limited" ? 1 : percent / 100, resetAt };
+}
+
+function parseUsage(value: unknown, now: number): Snapshot | undefined {
+  const usage = object(object(value).usage);
+  let fraction = 0;
+  let resetAt = Infinity;
+  for (const window of WINDOWS) {
+    const meter = parseMeter(usage[window], now);
+    if (!meter) return;
+    fraction = Math.max(fraction, meter.fraction);
+    resetAt = Math.min(resetAt, meter.resetAt);
+  }
+  return { fraction, resetAt };
+}
+
+/** Prompt-driven refresh: routing never waits, idle sessions never poll, and data stays in this runtime. */
+export class OpenCodeUsage {
+  private snapshot: (Snapshot & { validUntil: number }) | undefined;
+  private request: AbortController | undefined;
+  private nextPollAt = -Infinity;
+
+  private readonly options: UsagePollOptions;
+
+  constructor(options: UsagePollOptions) {
+    this.options = options;
+  }
+
+  fraction(): number | undefined {
+    const { snapshot } = this;
+    return snapshot && this.options.now() < snapshot.validUntil ? snapshot.fraction : undefined;
+  }
+
+  stop(): void {
+    this.request?.abort();
+    this.request = undefined;
+    this.snapshot = undefined;
+    this.nextPollAt = -Infinity;
+  }
+
+  async refresh(intervalMs: number, getKey: () => Promise<string | undefined>): Promise<void> {
+    const now = this.options.now();
+    if (intervalMs === 0 || now < this.nextPollAt || this.request) return;
+    const request = new AbortController();
+    this.request = request;
+    this.nextPollAt = now + intervalMs;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    try {
+      const key = await getKey();
+      signal.throwIfAborted();
+      if (!key) {
+        this.snapshot = undefined;
+        return;
+      }
+      const response = await this.options.fetch(USAGE_URL, {
+        headers: { Authorization: `Bearer ${key}`, "User-Agent": "pi-router/1.0" },
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        // Authentication/entitlement can change before a cached sample expires.
+        signal.throwIfAborted();
+        if (response.status === 401 || response.status === 403) this.snapshot = undefined;
+        return;
+      }
+      const value: unknown = await response.json();
+      signal.throwIfAborted();
+      const sampledAt = this.options.now();
+      const snapshot = parseUsage(value, sampledAt);
+      if (!snapshot) return;
+      this.snapshot = { ...snapshot, validUntil: Math.min(snapshot.resetAt, sampledAt + 2 * intervalMs) };
+      this.nextPollAt = Math.min(this.nextPollAt, snapshot.resetAt);
+    } catch {
+      // Do not log credentials, response bodies or account data. The local ledger remains available.
+    } finally {
+      if (this.request === request) this.request = undefined;
+    }
+  }
+}

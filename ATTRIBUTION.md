@@ -60,6 +60,16 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
+## OpenCode Go usage polling
+
+- Source: [OpenCode Go API documentation](https://opencode.ai/docs/console/go/#usage), reviewed November 2026;
+  documentation license not verified. Used the published endpoint, bearer authentication, and three-meter response
+  contract. The Console MCP `get_usage` schema was reviewed but not adopted because it reports spend rather than Go
+  allowance. No OpenCode code or documentation text was copied.
+- Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
+  poller uses Pi's existing model credential resolver and extension lifecycle hooks. No Pi code was copied, and no
+  second credential store or MCP client was introduced.
+
 ## Local OpenCode Console classifier catalog repair
 
 - Source: [OpenCode Console](https://opencode.ai/console), installed CLI 0.1.16. License not verified. The local-only
