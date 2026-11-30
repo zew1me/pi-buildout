@@ -26,6 +26,10 @@ import {
   usage,
 } from "./skill-management-core.ts";
 
+// The fake environment models POSIX paths, so decode its file URLs as POSIX on every host.
+/** @param {string} url */
+const posixPathFromUrl = (url) => fileURLToPath(url, { windows: false });
+
 /** @param {string[]} args */
 function gitCommand(args) {
   const command = args.slice(args[2]?.startsWith("--git-dir=") ? 3 : 2).join(" ");
@@ -105,7 +109,7 @@ function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} 
       sep: "/",
     },
     homedir: () => "/home/dev",
-    toFileUrl: (path) => pathToFileURL(path).href,
+    toFileUrl: (path) => pathToFileURL(path, { windows: false }).href,
     environmentVariable: (name) => (Object.hasOwn(variables, name) ? variables[name] : undefined),
     execFileSync: (_file, args) => {
       const key = gitCommand(args);
@@ -1226,7 +1230,7 @@ test("a scoped file: path without // is relative to the stored base, not cwd", a
   });
   withCheckouts(env, { "/work/sub": "/work" });
   env.path.resolve = posix.resolve;
-  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
   const options = { cwd: "/work/sub", agentDir: "/agent" };
   const loaded = await resolveActiveSkillPaths(env, {
     ...options,
@@ -1251,7 +1255,7 @@ test("malformed stored file URLs do not block valid skills or their removal", as
       [config]: JSON.stringify({ "/work": { enabled: [invalid, valid] } }),
     },
   });
-  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
   const options = { cwd: "/work", agentDir: "/agent" };
   const loaded = await resolveActiveSkillPaths(env, {
     ...options,
@@ -1277,7 +1281,7 @@ test("persisted removal matches malformed file URLs by exact spelling only", asy
       "/agent/skills.json": JSON.stringify({ enabled: [first] }),
     },
   });
-  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? fileURLToPath(path) : posix.resolve(cwd, path));
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
   const options = { cwd: "/work", agentDir: "/agent" };
   const removed = await runSkillsCommand(env, ["remove", first, "--directory"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
@@ -1294,7 +1298,7 @@ test("a file URL keeps a literal variable encoded even when the variable is set 
   const expanded = "/work/other/review";
   const source = "file:///work/%24LITERAL/review";
   const { env, store } = createEnvironment({ files: { "/work": "", [literal]: "", [expanded]: "" } });
-  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? fileURLToPath(path) : posix.resolve(cwd, path));
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
   const options = { cwd: "/work", agentDir: "/agent" };
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 0, added.lines.join("\n"));
@@ -1319,7 +1323,7 @@ test("an explicit file URL remains usable for a persisted path with a literal va
   });
   const resolvePath = env.resolvePath;
   env.resolvePath = (input, cwd, options) =>
-    input.startsWith("file://") ? fileURLToPath(input) : resolvePath(input, cwd, options);
+    input.startsWith("file://") ? posixPathFromUrl(input) : resolvePath(input, cwd, options);
   const options = { cwd: "/work", agentDir: "/agent" };
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 0, added.lines.join("\n"));
@@ -1377,7 +1381,7 @@ test("an unloadable stored URL cannot block adding a usable alias to the same ta
     },
   });
   env.path.resolve = posix.resolve;
-  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? fileURLToPath(path) : posix.resolve(cwd, path));
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
   env.fs.realpathSync = (path) => (path === first || path === second ? real : path);
   const options = { cwd: "/work", agentDir: "/agent" };
   for (const alias of [first, second]) {
@@ -2925,7 +2929,7 @@ test("session paths listed by active can be pasted into remove without expansion
   const { env } = createEnvironment({ variables: { PROFILE: "prod" } });
   const paths = [literal, "/opt/prod/review notes"];
   const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
-  context.resolveResourcePath = (path) => (path.startsWith("file://") ? fileURLToPath(path) : path);
+  context.resolveResourcePath = (path) => (path.startsWith("file://") ? posixPathFromUrl(path) : path);
 
   await handleSkillsInteractive(env, "/skills active", context);
   const operand = calls.output[0]?.split("\n")[1]?.replace("  session: ", "");
@@ -3014,7 +3018,7 @@ test("session remove reports malformed file URLs without mutating or reloading",
   const { env } = createEnvironment();
   const paths = ["/work/kept"];
   const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
-  context.resolveResourcePath = (path) => (path.startsWith("file://") ? fileURLToPath(path) : path);
+  context.resolveResourcePath = (path) => (path.startsWith("file://") ? posixPathFromUrl(path) : path);
   await handleSkillsInteractive(env, "/skills remove file:///work/bad% --session", context);
   assert.deepEqual(paths, ["/work/kept"]);
   assert.deepEqual(calls.errors, ["Invalid file URL: file:///work/bad%"]);
@@ -3024,7 +3028,7 @@ test("session remove reports malformed file URLs without mutating or reloading",
 
 test("session add rejects a file URL whose decoded path Pi would trim", async () => {
   const { env } = createEnvironment({ files: { "/work/review ": "", "/work/review": "" } });
-  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? fileURLToPath(input) : posix.resolve(cwd, input));
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
   /** @type {string[]} */
   const paths = [];
   const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
