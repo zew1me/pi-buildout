@@ -8,6 +8,7 @@ import {
   findRequestedModel,
   formatModelCatalog,
   parseClassifierDecision,
+  parseLineage,
   parseModelRequest,
   safeTerminalText,
   supportedThinkingLevels,
@@ -196,4 +197,14 @@ test("Pi's ModelRegistry still exposes the ModelRuntime that compaction reaches 
   const runtime = await ModelRuntime.create({ allowModelNetwork: false });
   const registry = new ModelRegistry(runtime);
   assert.equal(Reflect.get(registry, "runtime"), runtime);
+});
+
+test("lineage parser accepts a bounded owner chain and treats anything else as absent", () => {
+  assert.deepEqual(parseLineage(undefined, 3), []);
+  assert.deepEqual(parseLineage('["a1b2c3", "d4e5f6"]', 3), ["a1b2c3", "d4e5f6"]);
+  assert.deepEqual(parseLineage("not json", 3), []);
+  assert.deepEqual(parseLineage('{"id":"a"}', 3), []);
+  assert.deepEqual(parseLineage('["a","b","c","d"]', 3), [], "deeper than the depth cap");
+  assert.deepEqual(parseLineage('["ok", "has space"]', 3), []);
+  assert.deepEqual(parseLineage(JSON.stringify(["x".repeat(65)]), 3), []);
 });

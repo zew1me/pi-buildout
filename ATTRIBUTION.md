@@ -36,6 +36,19 @@ Adapted the fork's empty hook directory and explicit `a/` and `b/` diff prefixes
 regression test reuses the fork's Git-serialized hook path containing `#`, with a separate fixture process. The fork's
 patch artifacts, version selection, and release tooling were not adopted.
 
+## Automatic subagent completion delivery
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), revision
+  [`1453fafc11158421bb5ad46e91f1ff33cd662b41`](https://github.com/nigel-upstart/pi-buildout/pull/168) (#168), MIT
+  (Copyright 2026 Nigel Stuke; notice preserved in `LICENSE`).
+- Design reference: [`earendil-works/pi`](https://github.com/earendil-works/pi), `packages/durable` v1.0.0
+  (`a13d35a742c6ef8462812a28fbe1d8c8b7431c32`), MIT. Owner edges and subtree-idle waits were conceptual inspiration;
+  Pi's RPC extension-UI `setStatus` and event ordering were API references only.
+
+Copied and adapted the fork's background result watchers, notification and consumption behavior, lineage and
+subtree-idle tracking, docs, and tests. No Pi durable code, persistence, replay, router integration, or fork-specific
+release settings were imported.
+
 ## Generic subagent signaling
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), revision
@@ -168,9 +181,10 @@ Follow-up work adopted three conceptual patterns: explicit, bounded result waiti
 (tokens, cost, context utilization, compactions, and active tool); and treating an output-limit stop with no assistant
 text as a failed child run rather than a successful empty result. They were implemented as original code inside the
 existing single-tool RPC design. No tintinweb code was copied or modified. Major pieces intentionally not adopted
-include named/default agent types, custom agent frontmatter, proactive completion notifications, FleetView/widget UI,
+included named/default agent types, custom agent frontmatter, proactive completion notifications, FleetView/widget UI,
 scheduling, event-bus RPC, persistent memory, worktree isolation, skill preloading, and its three-tool Claude
-Code-compatible surface.
+Code-compatible surface. The signaling and completion-delivery backports above later adopted a limited event-bus RPC
+subset and proactive notifications.
 
 ## Pi 1.0.3 `/skills` runtime patch
 
