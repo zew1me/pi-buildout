@@ -289,6 +289,9 @@ export function buildUnifiedDiff(workDir, baselineRoot, patchedRoot, manifest) {
   git("init", "--quiet");
   git("config", "user.email", "patch-build@example.invalid");
   git("config", "user.name", "patch build");
+  // This synthetic baseline must not run hooks from the developer's Git config or init template.
+  const disabledHooks = mkdtempSync(join(repo, ".git", "disabled-hooks-"));
+  git("config", "core.hooksPath", disabledHooks);
 
   const tracked = manifest.trackedFiles.map((entry) => entry.path);
   for (const path of tracked) {
@@ -306,7 +309,7 @@ export function buildUnifiedDiff(workDir, baselineRoot, patchedRoot, manifest) {
   }
   git("add", "--all");
 
-  return execFileSync("git", ["diff", "--cached", "--no-color", "--binary"], {
+  return execFileSync("git", ["diff", "--cached", "--no-color", "--binary", "--src-prefix=a/", "--dst-prefix=b/"], {
     cwd: repo,
     env,
     encoding: "utf-8",

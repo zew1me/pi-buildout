@@ -1,5 +1,17 @@
 # Attribution
 
+## Patch builder Git isolation
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
+- Revisions reviewed:
+  [`6b9d053`](https://github.com/nigel-upstart/pi-buildout/commit/6b9d053d2d16d3c1a68d52054b4498e80af137f1) and
+  [`83ef752`](https://github.com/nigel-upstart/pi-buildout/commit/83ef752ab224574b01b780ebfe9c30dff867e4f3)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Adapted the fork's empty hook directory and explicit `a/` and `b/` diff prefixes in `scripts/build-pi-patch.mjs`. The
+regression test reuses the fork's Git-serialized hook path containing `#`, with a separate fixture process. The fork's
+patch artifacts, version selection, and release tooling were not adopted.
+
 ## Subagent context modes from `nigel-upstart/pi-buildout`
 
 - Source: `nigel-upstart/pi-buildout`
