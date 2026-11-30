@@ -141,12 +141,12 @@ The isolated launch disables discovered/configured extensions, MCP, skills, temp
 `SYSTEM.md`/`APPEND_SYSTEM.md` prompt files, loading only the explicit minimal auth bridge. This is resource selection,
 not an OS/credential sandbox. Ordinary `subagent` tool defaults are unchanged; `contextMode: none` alone is not
 extension isolation. Signaling children are one-task runs and are stopped before terminal delivery. Results contain
-final assistant text only. Consume marks the settled result synchronously, suppressing proactive parent notification; an
-unconsumed completed or failed result is pushed directly to the parent session, bounded and without stderr, while the
-event keeps the full payload. A `stopped` or `aborted` terminal that the caller requested through `stop` or its own
-signal is not pushed: the caller already knows the outcome, and the `subagents:failed` event still reports it.
-Stop/signal terminate only owned children. Cancellation remains effective during cleanup: abort takes precedence over
-stop, and either suppresses the final answer until the terminal event is published. Publication commits the terminal
-state synchronously; later stop requests are rejected and later aborts cannot change the published result. Session
-shutdown suppresses publication entirely. There are no reviewer roles or verdict semantics. Several simultaneous manager
-responders are unsupported.
+final assistant text only. Consume marks the settled result synchronously, suppressing proactive parent notification. In
+persistent sessions, an unconsumed completed or failed result is pushed directly to the parent session, bounded and
+without stderr. Print and JSON runs never push; the terminal bus event is separate and keeps the full payload. A
+`stopped` or `aborted` terminal that the caller requested through `stop` or its own signal is not pushed: the caller
+already knows the outcome, and the `subagents:failed` event still reports it. Stop/signal terminate only owned children.
+Cancellation remains effective during cleanup: abort takes precedence over stop, and either suppresses the final answer
+until the terminal event is published. Publication commits the terminal state synchronously; later stop requests are
+rejected and later aborts cannot change the published result. Session shutdown suppresses publication entirely. There
+are no reviewer roles or verdict semantics. Several simultaneous manager responders are unsupported.
