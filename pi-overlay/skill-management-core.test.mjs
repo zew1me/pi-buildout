@@ -1470,11 +1470,12 @@ test("directory discovery failures skip cwd entries but keep the other scopes av
       "/skills/directory": "",
     },
   });
+  // Record the invocation: the Git wrapper converts any error thrown here, assertions included, into the
+  // discovery failure this test expects.
+  /** @type {{ env?: Record<string, string>; stdio?: string[] }[]} */
+  const invocations = [];
   env.execFileSync = (_file, _args, options) => {
-    if (options.env) {
-      assert.equal(options.env.LC_ALL, "C");
-      assert.equal(options.stdio[2], "pipe");
-    }
+    invocations.push(options);
     throw Object.assign(new Error("bad Git config"), {
       status: 128,
       stderr: "fatal: bad config line 1 in file .git/config\n",
@@ -1487,6 +1488,10 @@ test("directory discovery failures skip cwd entries but keep the other scopes av
   });
   assert.deepEqual(result.paths, ["/skills/global"]);
   assert.match(result.diagnostics[0]?.message ?? "", /Ignoring directory skills: Git checkout discovery failed/);
+  // Strict discovery pipes stderr to classify it, so it must request Git's C-locale diagnostics.
+  const strict = invocations.filter((options) => options.stdio?.[2] === "pipe");
+  assert.ok(strict.length > 0);
+  for (const options of strict) assert.equal(options.env?.LC_ALL, "C");
 });
 
 test("active keeps listing other scopes when directory discovery fails", async () => {
@@ -2311,15 +2316,20 @@ test("repo mutation does not fall back to a local bucket if captured metadata di
   const cwd = "/work/project";
   const source = "/skills/review";
   const { env, writes } = createEnvironment({ files: { [source]: "" } });
+  /** @type {string[][]} */
+  const remoteProbes = [];
   env.execFileSync = (_file, args) => {
     if (args.includes("--show-toplevel")) return checkoutOutput(args, cwd);
-    assert.equal(args[2], `--git-dir=${cwd}/.git`);
+    // Assert after the command: the Git wrapper reports any error thrown here as the failure expected below.
+    remoteProbes.push(args);
     throw nonRepositoryError();
   };
   const result = await runSkillsCommand(env, ["add", source, "--repo"], { cwd, agentDir: "/agent" });
   assert.equal(result.exitCode, 1);
   assert.match(result.lines.join("\n"), /Git remote lookup failed/);
   assert.deepEqual(writes, []);
+  assert.ok(remoteProbes.length > 0);
+  for (const args of remoteProbes) assert.equal(args[2], `--git-dir=${cwd}/.git`);
 });
 
 test("checkout discovery rejects malformed records without retrying", () => {
