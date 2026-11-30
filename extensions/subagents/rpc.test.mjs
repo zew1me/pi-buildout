@@ -969,15 +969,21 @@ function owingChild(task) {
 }
 
 test("a child owing a delegated result is not settled on its interim reply", async (t) => {
-  const child = owingChild("OWE_DESCENDANT");
+  const child = owingChild("OWE_DESCENDANT_HELD");
   t.after(async () => child.stop());
   await child.start();
-  await sleep(35);
+  // The mock holds the interim state until released, so this observation cannot race the clear.
+  for (let i = 0; i < 200 && child.snapshot().state !== "idle"; i++) await sleep(5);
   let snapshot = child.snapshot();
   assert.equal(snapshot.state, "idle");
   assert.equal(snapshot.activeDescendants, 1);
   assert.deepEqual(snapshot.lineage, ["owing"]);
   assert.equal(await child.waitForIdle(20), false, "interim reply with an owed descendant is not settled");
+  const testOnlyChild =
+    /** @type {{ request: (command: Record<string, unknown>, timeoutMs: number) => Promise<unknown> }} */ (
+      /** @type {unknown} */ (child)
+    );
+  await testOnlyChild.request({ type: "release_descendant" }, 1_000);
 
   // The clear arrives before the triggered turn's agent_start; get_state confirmation must bridge that gap.
   assert.equal(await child.waitForIdle(2_000), true);

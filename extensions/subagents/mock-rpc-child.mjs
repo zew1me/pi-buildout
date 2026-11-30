@@ -19,6 +19,8 @@ let nextQueueDisposition;
 let stateReplyDelayMs = 0;
 /** Rejects the next get_state request once, as a timed-out or failed confirmation would. */
 let failNextState = false;
+/** @type {(() => void) | undefined} Resumes a held OWE_DESCENDANT_HELD run. */
+let heldDescendant;
 /** Writes the next get_state reply and the run's completion in one stdout chunk. */
 let settleWithStateReply = false;
 
@@ -133,6 +135,12 @@ function handleAbortTestControl(command) {
     send({ id: command.id, type: "response", success: true });
     return true;
   }
+  if (command.type === "release_descendant") {
+    heldDescendant?.();
+    heldDescendant = undefined;
+    send({ id: command.id, type: "response", success: true });
+    return true;
+  }
   if (command.type === "release_abort") {
     if (heldAbort) {
       send({
@@ -205,6 +213,55 @@ function handleGetState(command) {
     });
   if (stateReplyDelayMs > 0) setTimeout(reply, stateReplyDelayMs);
   else reply();
+}
+
+/** A nested child that delegates, ends its turn with interim text, and later resumes on the pushed result. */
+/** @param {string} message */
+function oweDescendant(message) {
+  const owe = (/** @type {string | undefined} */ statusText) =>
+    send({
+      type: "extension_ui_request",
+      id: `status-${String(Date.now())}`,
+      method: "setStatus",
+      statusKey: "pi-simple-subagent:descendants",
+      ...(statusText ? { statusText } : {}),
+    });
+  owe("1");
+  send({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "waiting on grandchild" }],
+      stopReason: "stop",
+    },
+  });
+  send({ type: "turn_end" });
+  streaming = false;
+  send({ type: "agent_settled" });
+  if (message.includes("OWE_DESCENDANT_EXIT")) {
+    process.exit(3);
+  }
+  const resume = () => {
+    // Pi runs extension handlers first: the clear is written before the triggered turn's agent_start.
+    streaming = true;
+    // Hold the confirmation past the resumed turn: only the parent's wait for it bridges the gap.
+    stateReplyDelayMs = 300;
+    failNextState = message.includes("OWE_DESCENDANT_STATE_FAIL");
+    owe(undefined);
+    setTimeout(() => {
+      send({ type: "agent_start" });
+      send({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "real-answer" }], stopReason: "stop" },
+      });
+      send({ type: "turn_end" });
+      streaming = false;
+      send({ type: "agent_settled" });
+    }, 150);
+  };
+  // A held run keeps the interim state until the test has observed it and sends release_descendant.
+  if (message.includes("OWE_DESCENDANT_HELD")) heldDescendant = resume;
+  else setTimeout(resume, 60);
 }
 
 const input = readline.createInterface({ input: process.stdin });
@@ -301,48 +358,7 @@ input.on("line", (line) => {
           });
           return;
         } else if (String(command.message).includes("OWE_DESCENDANT")) {
-          // A nested child that delegates, ends its turn with interim text, and later resumes on the pushed result.
-          const owe = (/** @type {string | undefined} */ statusText) =>
-            send({
-              type: "extension_ui_request",
-              id: `status-${String(Date.now())}`,
-              method: "setStatus",
-              statusKey: "pi-simple-subagent:descendants",
-              ...(statusText ? { statusText } : {}),
-            });
-          owe("1");
-          send({
-            type: "message_end",
-            message: {
-              role: "assistant",
-              content: [{ type: "text", text: "waiting on grandchild" }],
-              stopReason: "stop",
-            },
-          });
-          send({ type: "turn_end" });
-          streaming = false;
-          send({ type: "agent_settled" });
-          if (String(command.message).includes("OWE_DESCENDANT_EXIT")) {
-            process.exit(3);
-          }
-          setTimeout(() => {
-            // Pi runs extension handlers first: the clear is written before the triggered turn's agent_start.
-            streaming = true;
-            // Hold the confirmation past the resumed turn: only the parent's wait for it bridges the gap.
-            stateReplyDelayMs = 300;
-            failNextState = String(command.message).includes("OWE_DESCENDANT_STATE_FAIL");
-            owe(undefined);
-            setTimeout(() => {
-              send({ type: "agent_start" });
-              send({
-                type: "message_end",
-                message: { role: "assistant", content: [{ type: "text", text: "real-answer" }], stopReason: "stop" },
-              });
-              send({ type: "turn_end" });
-              streaming = false;
-              send({ type: "agent_settled" });
-            }, 150);
-          }, 60);
+          oweDescendant(String(command.message));
           return;
         } else if (String(command.message).includes("FAIL_MODEL")) {
           send({
