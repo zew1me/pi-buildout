@@ -111,6 +111,14 @@ function handleControlCommand(command) {
   return true;
 }
 
+/** An input handler consumed the prompt: Pi starts no run and emits no lifecycle events. */
+/** @param {{ type: string, id: unknown, message?: unknown }} command */
+function handledPrompt(command) {
+  if (command.type !== "prompt" || !String(command.message).includes("HANDLED_PROMPT")) return false;
+  send({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "handled" } });
+  return true;
+}
+
 /** @param {{ type: string, id: unknown, events?: unknown[], success?: boolean, disposition?: string }} command */
 function handleAbortTestControl(command) {
   if (command.type === "set_queue_disposition") {
@@ -195,7 +203,7 @@ function handleGetState(command) {
 const input = readline.createInterface({ input: process.stdin });
 input.on("line", (line) => {
   const command = JSON.parse(line);
-  if (command.type === "extension_ui_response" || handleAbortTestControl(command)) return;
+  if (command.type === "extension_ui_response" || handleAbortTestControl(command) || handledPrompt(command)) return;
   if (command.type === "get_state") {
     handleGetState(command);
     return;

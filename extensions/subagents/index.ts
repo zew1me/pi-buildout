@@ -723,6 +723,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       throwIfAborted(signal);
       children.set(id, child);
       // A startup RPC can be held indefinitely; cancellation must not wait for it to stop the new process.
+      let started: boolean | undefined;
       let stopping: Promise<void> | undefined;
       const stopOnAbort = () => {
         stopping ??= child.stop();
@@ -730,7 +731,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       signal?.addEventListener("abort", stopOnAbort, { once: true });
       try {
         throwIfAborted(signal);
-        await child.start();
+        started = await child.start();
         throwIfAborted(signal);
         assertCreationActive();
       } catch (error) {
@@ -739,7 +740,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       } finally {
         signal?.removeEventListener("abort", stopOnAbort);
       }
-      return { child, contextMode, compactionFallback: compacted.fallback };
+      return { child, contextMode, compactionFallback: compacted.fallback, started };
     } finally {
       pendingCreates--;
     }
@@ -850,8 +851,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       statusUi = ctx.ui;
       if (params.action === "create") {
         // The ordinary tool never isolates resources; only the signaling subset does.
-        const { child, contextMode, compactionFallback } = await launch({ ...params, isolated: false }, ctx, signal);
-        watchToolChild(child, ctx);
+        const { child, contextMode, compactionFallback, started } = await launch(
+          { ...params, isolated: false },
+          ctx,
+          signal,
+        );
+        // A watcher armed for a handled kickoff would see idle at once and push a completion with no answer.
+        if (started) watchToolChild(child, ctx);
         const warning = compactionFallback
           ? " Targeted compaction failed open, so the child started with fresh context."
           : "";
@@ -924,9 +930,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       }
       if (params.action === "steer" || params.action === "follow_up") {
         if (!params.task?.trim()) throw new Error(`${params.action} requires a non-empty task/message.`);
-        if (params.action === "steer") await child.steer(params.task.trim());
-        else await child.followUp(params.task.trim());
-        watchToolChild(child, ctx);
+        const accepted =
+          params.action === "steer" ? await child.steer(params.task.trim()) : await child.followUp(params.task.trim());
+        // A handled message started no work, so the existing watcher (if any) still owns the current operation.
+        if (accepted) watchToolChild(child, ctx);
         return {
           content: [
             { type: "text", text: `${params.action === "steer" ? "Steered" : "Queued a follow-up for"} ${params.id}.` },

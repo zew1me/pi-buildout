@@ -20,7 +20,7 @@ const fixtureKey = "pi-subagents-create-test";
  * classify: (() => Promise<void>) | undefined; start: (() => Promise<void>) | undefined;
  * snapshot: Partial<import('./rpc.ts').ChildSnapshot>;
  * wait: ((timeoutMs: number, signal?: AbortSignal) => Promise<boolean>) | undefined;
- * refresh: (() => void) | undefined;
+ * refresh: (() => void) | undefined; started?: boolean | undefined;
  * }} */
 const fixture = {
   dir: "",
@@ -73,7 +73,7 @@ const mocks = {
     export const DESCENDANT_STATUS_KEY = "pi-simple-subagent:descendants";
     export class ManagedSubagent {
       constructor(options) { this.options = options; f.launches.push(options); }
-      async start() { await f.start?.(); }
+      async start() { await f.start?.(); return f.started ?? true; }
       async stop() { f.stops++; }
       async refresh() { f.refresh?.(); }
       settled() {
@@ -142,7 +142,7 @@ async function harness(t, forbidHistory = false) {
   fixture.failCompaction = false;
   fixture.classify = fixture.start = undefined;
   fixture.snapshot = {};
-  fixture.wait = fixture.refresh = undefined;
+  fixture.wait = fixture.refresh = fixture.started = undefined;
   t.after(async () => rm(dir, { recursive: true, force: true }));
   /** @type {import('@earendil-works/pi-coding-agent').ToolDefinition | undefined} */
   let tool;
@@ -748,6 +748,18 @@ test("the watcher does not push an interim answer while a descendant result is o
   await settleTicks();
   assert.equal(sentMessages.length, 0);
   assert.equal(watcherWaits, 2, "the watcher resumes waiting");
+
+  await lifecycle.session_shutdown?.({}, ctx);
+});
+
+test("a kickoff consumed by an input handler arms no completion watcher", async (t) => {
+  const { execute, sentMessages, ctx, lifecycle } = await harness(t, true);
+  await lifecycle.session_start?.({}, ctx);
+  fixture.started = false;
+  fixture.snapshot = { state: "idle" };
+  await execute({ action: "create", task: "Task", model: "test/model", effort: "high", contextMode: "none" });
+  await settleTicks();
+  assert.equal(sentMessages.length, 0);
 
   await lifecycle.session_shutdown?.({}, ctx);
 });

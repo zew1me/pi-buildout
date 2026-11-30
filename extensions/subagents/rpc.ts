@@ -339,44 +339,58 @@ export class ManagedSubagent {
     }
   }
 
-  async start(): Promise<void> {
+  /** Resolves false when an input handler consumed the kickoff, so no run started and none will settle. */
+  async start(): Promise<boolean> {
     this.finalAssistantText = undefined;
     this.interruptedOperation = false;
     this.clearQueuedRecovery();
-    await this.request({ type: "prompt", message: buildKickoffPrompt(this.task, this.options.contextSummary) });
-    if (this.state === "starting") this.state = "running";
+    const started = await this.prompt(buildKickoffPrompt(this.task, this.options.contextSummary));
+    if (this.state === "starting") this.state = started ? "running" : "idle";
     this.touch();
+    return started;
   }
 
-  steer(message: string): Promise<void> {
+  // Pi answers a prompt an input handler consumed with disposition "handled" and emits no agent_start or agent_settled.
+  private async prompt(message: string): Promise<boolean> {
+    const response = await this.request({ type: "prompt", message });
+    return (response.data as Record<string, unknown> | undefined)?.disposition !== "handled";
+  }
+
+  /** Resolves false when an input handler consumed the message, so it started or queued no work. */
+  steer(message: string): Promise<boolean> {
     return this.serializeControl(async () => {
       this.assertControllable();
+      let accepted: boolean;
       if (this.state === "running" || this.state === "interrupting") {
-        await this.queueMessage("steer", message);
+        accepted = await this.queueMessage("steer", message);
       } else {
         this.finalAssistantText = undefined;
         this.interruptedOperation = false;
         this.clearQueuedRecovery();
-        await this.request({ type: "prompt", message });
-        this.state = "running";
+        accepted = await this.prompt(message);
+        if (accepted) this.state = "running";
       }
       this.touch();
+      return accepted;
     });
   }
 
-  followUp(message: string): Promise<void> {
+  /** Resolves false when an input handler consumed the message, so it started or queued no work. */
+  followUp(message: string): Promise<boolean> {
     return this.serializeControl(async () => {
       this.assertControllable();
+      let accepted: boolean;
       if (this.state === "running" || this.state === "interrupting") {
-        await this.queueMessage("follow_up", message);
+        accepted = await this.queueMessage("follow_up", message);
       } else {
         this.finalAssistantText = undefined;
         this.interruptedOperation = false;
         this.clearQueuedRecovery();
-        await this.request({ type: "prompt", message });
-        this.state = "running";
+        accepted = await this.prompt(message);
+        if (accepted) this.state = "running";
       }
       this.touch();
+      return accepted;
     });
   }
 
@@ -571,7 +585,7 @@ export class ManagedSubagent {
     this.touch();
   }
 
-  private async queueMessage(type: "steer" | "follow_up", message: string): Promise<void> {
+  private async queueMessage(type: "steer" | "follow_up", message: string): Promise<boolean> {
     // Register before writing: the child's queue_update and message_start can precede the RPC acknowledgement.
     const claim = this.interruptedOperation ? {} : undefined;
     if (claim) {
@@ -586,6 +600,7 @@ export class ManagedSubagent {
         this.queuedAfterInterrupt.delete(claim);
         this.queueClaims.delete(claim);
       }
+      return data?.disposition !== "handled";
     } catch (error) {
       // Timeouts and write failures do not prove rejection; Pi can still accept the message late.
       if (claim && error instanceof RpcRejectionError) {

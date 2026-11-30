@@ -941,6 +941,14 @@ test("managed child preserves terminal model failures after agent_settled", asyn
   assert.equal(snapshot.error, "mock model failure");
 });
 
+test("a kickoff an input handler consumed leaves the child idle and settled", async (t) => {
+  const child = owingChild("HANDLED_PROMPT");
+  t.after(async () => child.stop());
+  assert.equal(await child.start(), false);
+  assert.equal(child.snapshot().state, "idle");
+  assert.equal(await child.waitForIdle(200), true);
+});
+
 /** @param {string} task */
 function owingChild(task) {
   return new ManagedSubagent({
