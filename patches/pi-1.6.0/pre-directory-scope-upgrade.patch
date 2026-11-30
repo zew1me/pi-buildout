@@ -29,7 +29,7 @@ index 7fb431e..6d06fff 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..c9cc84b 100644
+index 0b4ae56..7ced6d4 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,74 @@ function withSkillConfigLock(env, path, fn) {
@@ -94,13 +94,13 @@ index 0b4ae56..c9cc84b 100644
 +    return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
 +}
 +function gitReportedNoRemote(error, name) {
-+    return (name !== undefined &&
-+        error instanceof Error &&
-+        "status" in error &&
-+        error.status === 2 &&
-+        "stderr" in error &&
-+        typeof error.stderr === "string" &&
-+        error.stderr.split(/\r?\n/, 1)[0] === `error: No such remote '${name}'`);
++    if (name === undefined || !(error instanceof Error) || !("status" in error) || !("stderr" in error))
++        return false;
++    if (typeof error.stderr !== "string")
++        return false;
++    const message = error.stderr.split(/\r?\n/, 1)[0];
++    const missing = `No such remote '${name}'`;
++    return ((error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`));
 +}
 +function gitReportedNoRepository(error) {
 +    if (!(error instanceof Error) || !("status" in error) || error.status !== 128 || !("stderr" in error))
@@ -611,11 +611,11 @@ index 0b4ae56..c9cc84b 100644
 +        (operand !== exactStoredSpelling &&
 +            !looksLikePath(source) &&
 +            remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true })))));
- }
--export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++}
 +export function getActiveSkillEntries(env, options) {
 +    return readActiveSkillEntries(env, options).entries;
-+}
+ }
+-export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
@@ -656,11 +656,11 @@ index 0b4ae56..c9cc84b 100644
 +    let discovery;
 +    try {
 +        discovery = findCheckout(env, cwd, needsDirectoryKey);
-     }
--    return entries;
++    }
 +    catch (error) {
 +        discovery = { error };
-+    }
+     }
+-    return entries;
 +    const repoRoot = "value" in discovery ? discovery.value : undefined;
 +    const key = resolveRepoKey(env, cwd, "value" in discovery ? discovery : { value: undefined });
 +    if (key)

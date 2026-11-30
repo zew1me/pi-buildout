@@ -2263,6 +2263,28 @@ test("a successful rootless Git record pins repo removal without enabling direct
   assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
 });
 
+test("repo mutation checks origin after older Git reports missing upstream", async () => {
+  const cwd = "/work/project";
+  const source = "/skills/review";
+  const config = "/agent/repo-skills.json";
+  const { env, store } = createEnvironment({ files: { [source]: "" } });
+  env.execFileSync = (_file, args) => {
+    if (args.includes("--show-toplevel")) return checkoutOutput(args, cwd);
+    assert.equal(args[2], `--git-dir=${cwd}/.git`);
+    if (args.at(-1) === "upstream") {
+      throw Object.assign(new Error("missing upstream"), {
+        status: 128,
+        stderr: "fatal: No such remote 'upstream'\n",
+      });
+    }
+    assert.equal(args.at(-1), "origin");
+    return "https://github.com/team/project.git";
+  };
+  const result = await runSkillsCommand(env, ["add", source, "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, config), { "github.com:team/project": { enabled: [source] } });
+});
+
 test("repo mutation does not fall back to a local bucket if captured metadata disappears", async () => {
   const cwd = "/work/project";
   const source = "/skills/review";

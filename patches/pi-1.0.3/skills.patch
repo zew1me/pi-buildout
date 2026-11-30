@@ -79,7 +79,7 @@ index 0345dcb..223f65f 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..c9cc84b
+index 0000000..7ced6d4
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,1157 @@
@@ -203,13 +203,13 @@ index 0000000..c9cc84b
 +    return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
 +}
 +function gitReportedNoRemote(error, name) {
-+    return (name !== undefined &&
-+        error instanceof Error &&
-+        "status" in error &&
-+        error.status === 2 &&
-+        "stderr" in error &&
-+        typeof error.stderr === "string" &&
-+        error.stderr.split(/\r?\n/, 1)[0] === `error: No such remote '${name}'`);
++    if (name === undefined || !(error instanceof Error) || !("status" in error) || !("stderr" in error))
++        return false;
++    if (typeof error.stderr !== "string")
++        return false;
++    const message = error.stderr.split(/\r?\n/, 1)[0];
++    const missing = `No such remote '${name}'`;
++    return ((error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`));
 +}
 +function gitReportedNoRepository(error) {
 +    if (!(error instanceof Error) || !("status" in error) || error.status !== 128 || !("stderr" in error))

@@ -263,14 +263,12 @@ function gitTimedOut(error: unknown): boolean {
 }
 
 function gitReportedNoRemote(error: unknown, name: string | undefined): boolean {
+  if (name === undefined || !(error instanceof Error) || !("status" in error) || !("stderr" in error)) return false;
+  if (typeof error.stderr !== "string") return false;
+  const message = error.stderr.split(/\r?\n/, 1)[0];
+  const missing = `No such remote '${name}'`;
   return (
-    name !== undefined &&
-    error instanceof Error &&
-    "status" in error &&
-    error.status === 2 &&
-    "stderr" in error &&
-    typeof error.stderr === "string" &&
-    error.stderr.split(/\r?\n/, 1)[0] === `error: No such remote '${name}'`
+    (error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`)
   );
 }
 

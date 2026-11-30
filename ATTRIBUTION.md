@@ -335,7 +335,8 @@ without changing Pi's skill discovery or diagnostic recomputation.
   linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling. Git's
   [`builtin/remote.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/builtin/remote.c) supplies the C-locale
   `remote get-url` missing-remote diagnostic and exit status used to distinguish absence from a failed probe during
-  repository-scope writes. No Git implementation code was copied.
+  repository-scope writes. [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/remote.c) uses a different exact
+  diagnostic and status for the same outcome; both forms are recognized. No Git implementation code was copied.
 
 ## Pi documentation and examples
 
