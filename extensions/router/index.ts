@@ -126,7 +126,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let steerPending = false;
   let prefetch: { prompt: string; promise: Promise<ChainResult> } | undefined;
   let lastDispatched: RouteRef | undefined;
-  let lastCachedShare = 0;
+  /** Cache share of the last response, tied to the route that produced it. */
+  let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
   let pendingFloor: Tier | undefined;
   let last: LastDecision | undefined;
@@ -315,7 +316,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       gate,
       features,
       candidates,
-      context: { tokens: ctx.getContextUsage()?.tokens ?? 0, cachedShare: lastCachedShare },
+      context: {
+        tokens: ctx.getContextUsage()?.tokens ?? 0,
+        // Only a measurement from the incumbent route describes the cache a switch would lose.
+        cachedShare: lease && lastCache?.key === routeKey(lease.route) ? lastCache.share : 0,
+      },
       ...(settings.pin.tier || settings.pin.effort ? { pin: settings.pin } : {}),
       newTaskId: randomUUID(),
     });
@@ -350,7 +355,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         pHigher: decision.pHigher,
         taskId: decision.lease.taskId,
         notes: decision.notes,
-        classifier: attempts,
+        // Fixed failure kinds only: raw provider errors could echo request text.
+        classifier: attempts.map((a) => ({
+          stage: a.stage,
+          outcome: a.outcome,
+          ms: a.ms,
+          ...(a.costUsd !== undefined ? { costUsd: a.costUsd } : {}),
+          ...(a.outcome === "error" ? { failure: classifyFailure(a.detail).kind } : {}),
+        })),
         features: features
           ? {
               intent: features.intent,
@@ -476,11 +488,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     warnings = loaded.warnings;
     telemetry = new JsonlTelemetry(config.telemetryPath);
     loadQuota();
-    settings = { pin: {} };
-    for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type === "custom" && entry.customType === SETTINGS_ENTRY)
-        settings = parseSettings(entry.data) ?? settings;
-    }
+    settings = branchSettings(ctx);
     pendingBoundary =
       event.reason === "startup" || event.reason === "resume" || event.reason === "reload" ? undefined : "new_session";
     prefetch = undefined;
@@ -488,6 +496,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     failureCounts.clear();
     last = undefined;
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
+    setStatus(ctx);
+  });
+
+  // Settings live on the branch: /tree navigation must load the new branch's settings.
+  pi.on("session_tree", (_event, ctx) => {
+    settings = branchSettings(ctx);
     setStatus(ctx);
   });
 
@@ -522,8 +536,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return { action: "continue" };
   });
 
-  pi.on("after_provider_response", (event) => {
-    if (!lastDispatched) return;
+  pi.on("after_provider_response", (event, ctx) => {
+    // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
+    if (!lastDispatched || !isRouterModel(ctx.model)) return;
     const group = quotaGroupFor(config, lastDispatched.provider);
     const used = parseRateLimitUsedFraction(event.headers);
     if (used !== undefined) quota = recordObservedFraction(quota, group, used, now());
@@ -533,6 +548,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         quota.cooldowns[routeKey(lastDispatched)] !== undefined;
       if (hadCooldown) quota = clearCooldowns(quota, config, lastDispatched.provider, lastDispatched.modelId);
       if (hadCooldown || used !== undefined) saveQuota();
+      lastRetryAfterMs = undefined;
     } else {
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
     }
@@ -570,7 +586,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         tokens: assistant.usage.totalTokens,
       });
       const promptTokens = assistant.usage.input + assistant.usage.cacheRead;
-      if (promptTokens > 0) lastCachedShare = assistant.usage.cacheRead / promptTokens;
+      if (promptTokens > 0) {
+        lastCache = {
+          key: routeKey({ provider: assistant.provider, modelId: assistant.model }),
+          share: assistant.usage.cacheRead / promptTokens,
+        };
+      }
       if (assistant.stopReason === "error") {
         recordFailure(
           { provider: assistant.provider, modelId: assistant.model, effort: "medium" },
@@ -585,6 +606,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     saveQuota();
     void emit({ kind: "outcome", outcome: "agent_end", taskId: last?.decision.lease.taskId }, ctx);
   });
+
+  function branchSettings(ctx: ExtensionContext): Settings {
+    let found: Settings = { pin: {} };
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type === "custom" && entry.customType === SETTINGS_ENTRY) found = parseSettings(entry.data) ?? found;
+    }
+    return found;
+  }
 
   function persistSettings(): void {
     pi.appendEntry(SETTINGS_ENTRY, settings);

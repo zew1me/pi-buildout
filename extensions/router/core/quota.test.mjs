@@ -73,6 +73,8 @@ describe("usage ledger", () => {
   it("normalizes corrupt persisted state", () => {
     assert.deepEqual(normalizeQuotaState("nope"), emptyQuotaState());
     assert.equal(normalizeQuotaState({ version: 1, records: [{ at: "x" }] }).records.length, 0);
+    const cooldowns = { ok: { until: 1, streak: 0, reason: "x" }, bad: { until: 1e20, streak: 0, reason: "x" } };
+    assert.deepEqual(Object.keys(normalizeQuotaState({ version: 1, records: [], cooldowns }).cooldowns), ["ok"]);
   });
 });
 

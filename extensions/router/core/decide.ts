@@ -221,6 +221,14 @@ function decidePinned(turn: Turn, tier: Tier): Decision {
 /** No usable classification: keep the current route, or fall back within its tier. */
 function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   const { lease, candidates, config } = turn.input;
+  // A repeated-failure floor above the leased tier escalates the same task even without features.
+  if (lease && !newTask && lease.failureFloor && tierIndex(lease.failureFloor) > tierIndex(lease.tier)) {
+    const raised = pickCandidate(candidates, lease.failureFloor);
+    if (raised) {
+      turn.notes.push(`repeated failures raised the floor to ${lease.failureFloor}`);
+      return result(turn, "escalate", raised.tier, raised.route, false);
+    }
+  }
   if (lease && turn.current && turn.currentUsable) {
     // A hold is not a decisive lower decision, so it breaks any downgrade streak.
     return result(turn, "hold", lease.tier, turn.current, newTask);
@@ -307,6 +315,15 @@ function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): De
  * same output.
  */
 export function decide(input: DecideInput): Decision {
+  const decision = decideRoute(input);
+  // An explicit effort pin applies to whatever route was chosen, on every path.
+  const effort = input.pin?.effort;
+  if (!effort || decision.route.effort === effort) return decision;
+  const route = { ...decision.route, effort };
+  return { ...decision, route, lease: { ...decision.lease, route } };
+}
+
+function decideRoute(input: DecideInput): Decision {
   const turn = prepareTurn(input);
   if (input.pin?.tier) return decidePinned(turn, input.pin.tier);
   const newTask = isNewTask(turn);

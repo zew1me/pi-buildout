@@ -102,7 +102,7 @@ export function buildSynopsis(messages: readonly SynopsisMessage[], contextPerce
     if (message.role === "user") pushUnique(synopsis.recentGoals, clean(messageText(message.content), 360), 3);
     else if (message.role === "assistant") addAssistant(synopsis, message);
     else if (message.role === "toolResult" && message.isError && message.toolName) {
-      pushUnique(synopsis.failedTools, message.toolName, 10);
+      pushUnique(synopsis.failedTools, clean(message.toolName, 80), 10);
     }
   }
   return trimToBudget(synopsis);

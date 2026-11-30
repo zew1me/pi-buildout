@@ -25,6 +25,8 @@ const COOLDOWN_BASE_MS = 60_000;
 const COOLDOWN_FACTOR = 4;
 /** Weekly limits exist, so a cooldown may last up to a week. */
 export const COOLDOWN_CAP_MS = 7 * 24 * 3_600_000;
+/** Largest timestamp a JavaScript Date can hold. */
+const MAX_DATE_MS = 8.64e15;
 const OBSERVED_TTL_MS = 10 * 60_000;
 
 export function emptyQuotaState(): QuotaState {
@@ -54,7 +56,15 @@ export function normalizeQuotaState(value: unknown): QuotaState {
   return {
     version: 1,
     records: candidate.records.filter(isUsageRecord),
-    cooldowns: plainObject<Cooldown>(candidate.cooldowns),
+    cooldowns: Object.fromEntries(
+      Object.entries(plainObject<Cooldown>(candidate.cooldowns)).filter(
+        ([, cooldown]) =>
+          typeof cooldown === "object" &&
+          Number.isFinite(cooldown.until) &&
+          Math.abs(cooldown.until) <= MAX_DATE_MS &&
+          Number.isFinite(cooldown.streak),
+      ),
+    ),
     observed: plainObject<{ usedFraction: number; at: number }>(candidate.observed),
   };
 }

@@ -70,7 +70,8 @@ function deadline(ms: number, parent?: AbortSignal): { signal: AbortSignal; disp
   const onAbort = () => {
     controller.abort(parent?.reason);
   };
-  parent?.addEventListener("abort", onAbort, { once: true });
+  if (parent?.aborted) onAbort();
+  else parent?.addEventListener("abort", onAbort, { once: true });
   return {
     signal: controller.signal,
     dispose() {

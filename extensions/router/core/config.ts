@@ -178,7 +178,10 @@ function parseBudgets(
   warn: Warn,
 ): Partial<Record<QuotaWindow, number>> {
   const budgets: Partial<Record<QuotaWindow, number>> = {};
-  if (value !== undefined && !isObject(value)) warn(`${where}.budgets must be an object`);
+  if (value !== undefined && !isObject(value)) {
+    warn(`${where}.budgets must be an object`);
+    return { ...previous };
+  }
   const source = isObject(value) ? value : {};
   for (const window of QUOTA_WINDOWS) {
     const raw = source[window];

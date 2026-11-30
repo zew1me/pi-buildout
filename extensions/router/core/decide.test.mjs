@@ -236,6 +236,20 @@ describe("decide", () => {
     assert.equal(d.tier, "medium");
   });
 
+  it("applies an effort pin on held and continued routes", () => {
+    const held = run({ lease: lease("medium"), gate: { action: "continue", reason: "x" }, pin: { effort: "max" } });
+    assert.equal(held.route.effort, "max");
+    assert.equal(held.lease.route.effort, "max");
+    assert.equal(held.tier, "medium");
+  });
+
+  it("escalates to a repeated-failure floor even when the classifier is bypassed", () => {
+    const d = run({ lease: lease("low", { failureFloor: "medium" }), gate: { action: "continue", reason: "x" } });
+    assert.equal(d.reason, "escalate");
+    assert.equal(d.tier, "medium");
+    assert.equal(d.lease.taskId, "t1");
+  });
+
   it("drops the failure floor across a hard boundary", () => {
     const d = run({
       lease: lease("low", { failureFloor: "high" }),

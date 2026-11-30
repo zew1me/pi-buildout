@@ -250,6 +250,48 @@ describe("router extension", () => {
     assert.doesNotMatch(log, /secret prompt text/);
   });
 
+  it("logs classifier failures as fixed kinds, never raw error text", async () => {
+    const h = harness();
+    h.ctx.modelRegistry.classify = async () => ({
+      stopReason: "error",
+      errorMessage: "429 echo: secret prompt",
+      answers: {},
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("secret prompt") });
+    const path = join(h.agentDir, "router", "events.jsonl");
+    for (let attempt = 0; attempt < 100 && !existsSync(path); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const log = readFileSync(path, "utf8");
+    assert.match(log, /"failure":"rate_limit"/);
+    assert.doesNotMatch(log, /secret prompt/);
+  });
+
+  it("ignores provider responses while another model is selected", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
+    await h.fire("after_provider_response", {
+      status: 200,
+      headers: { "x-ratelimit-limit-requests": "10", "x-ratelimit-remaining-requests": "0" },
+    });
+    await h.fire("session_shutdown");
+    assert.equal(existsSync(join(h.agentDir, "router", "quota.json")), false);
+  });
+
+  it("loads the new branch's settings on /tree navigation", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("pin high", h.ctx);
+    h.entries.length = 0;
+    await h.fire("session_tree", {});
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /pin: auto\/auto/);
+  });
+
   it("reads project config from .pi/router.json", async () => {
     const h = harness();
     const projectDir = join(h.agentDir, ".pi");
