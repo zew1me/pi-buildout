@@ -297,16 +297,17 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       throw error;
     }
 
-    // New release patches have no historical patched state to migrate.
-    if (await exists(join(patchDirectory, "pre-expansion-upgrade.patch"))) {
-      const preExpansionPackage = join(temporaryRoot, "pre-expansion-package");
-      await createPatchedPackage(preExpansionPackage);
-      await applyPatch(preExpansionPackage, join(patchDirectory, "pre-expansion-upgrade.patch"), true);
-      await verifyManifest(preExpansionPackage, "pre-expansion-patched.sha256");
-      const preExpansionResult = await runInstaller(preExpansionPackage, join(temporaryRoot, "pre-expansion-agent"));
-      assert.equal(preExpansionResult.code, 0, preExpansionResult.stderr);
-      assert.match(preExpansionResult.stdout, /Upgrading a previously applied \/skills patch/u);
-      await verifyManifest(preExpansionPackage, "patched.sha256");
+    for (const state of ["pre-expansion", "pre-checkout-trust", "pre-directory-scope"]) {
+      const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
+      if (state === "pre-expansion" && !(await exists(upgradePatch))) continue;
+      const previousPackage = join(temporaryRoot, `${state}-package`);
+      await createPatchedPackage(previousPackage);
+      await applyPatch(previousPackage, upgradePatch, true);
+      await verifyManifest(previousPackage, `${state}-patched.sha256`);
+      const result = await runInstaller(previousPackage, join(temporaryRoot, `${state}-agent`));
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /Upgrading a previously applied \/skills patch/u);
+      await verifyManifest(previousPackage, "patched.sha256");
     }
 
     await Promise.all([
@@ -533,8 +534,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     assert.equal(unsetVariable.code, 1);
     assert.match(unsetVariable.stderr, /environment variable \$PI_SKILLS_UNSET_FIXTURE is not set/u);
 
-    // A repository entry inside the checkout is stored relative to the checkout root, so every clone with the
-    // same remote resolves it against its own root.
+    // A repository-relative entry follows the remote but loads only in a trusted checkout.
     const cloneRoot = join(fixtureRoot, "clones");
     const [firstClone, secondClone] = [join(cloneRoot, "first"), join(cloneRoot, "second")];
     const cloneAgentDir = join(cloneRoot, "agent");
@@ -557,8 +557,16 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       settingsManager: SettingsManager.create(secondClone, cloneAgentDir, { projectTrusted: false }),
     });
     await cloneLoader.reload();
+    assert.deepEqual(cloneLoader.getSkills().skills, []);
+    assert.ok(cloneLoader.getSkills().diagnostics.some(({ message }) => message.includes("requires project trust")));
+    const trustedCloneLoader = new DefaultResourceLoader({
+      cwd: secondClone,
+      agentDir: cloneAgentDir,
+      settingsManager: SettingsManager.create(secondClone, cloneAgentDir, { projectTrusted: true }),
+    });
+    await trustedCloneLoader.reload();
     assert.deepEqual(
-      cloneLoader.getSkills().skills.map((skill) => [skill.name, skill.filePath]),
+      trustedCloneLoader.getSkills().skills.map((skill) => [skill.name, skill.filePath]),
       [["cloned-skill", join(await realpath(secondClone), ".agents", "skills", "cloned", "SKILL.md")]],
     );
 

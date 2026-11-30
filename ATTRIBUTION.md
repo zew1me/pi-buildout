@@ -1,5 +1,28 @@
 # Attribution
 
+## Checkout trust and skill path identity
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
+- Revision reviewed:
+  [`dc102aa`](https://github.com/nigel-upstart/pi-buildout/commit/dc102aa22b5fb616b4e3b014e08b2fc67dc527e2)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Adapted the fork's checkout trust gate, Windows tilde detection, and reuse of resolved paths for persisted and session
+mutations. Copied and adapted the targeted regression tests. The rest of the fork's portable-path implementation,
+version selection, and generated patches were not imported; the artifacts and migrations were built from local states.
+
+## Patch builder Git isolation
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
+- Revisions reviewed:
+  [`6b9d053`](https://github.com/nigel-upstart/pi-buildout/commit/6b9d053d2d16d3c1a68d52054b4498e80af137f1) and
+  [`83ef752`](https://github.com/nigel-upstart/pi-buildout/commit/83ef752ab224574b01b780ebfe9c30dff867e4f3)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Adapted the fork's empty hook directory and explicit `a/` and `b/` diff prefixes in `scripts/build-pi-patch.mjs`. The
+regression test reuses the fork's Git-serialized hook path containing `#`, with a separate fixture process. The fork's
+patch artifacts, version selection, and release tooling were not adopted.
+
 ## Subagent context modes from `nigel-upstart/pi-buildout`
 
 - Source: `nigel-upstart/pi-buildout`

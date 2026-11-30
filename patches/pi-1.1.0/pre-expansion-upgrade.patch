@@ -29,7 +29,7 @@ index 9d1e088..acd28f0 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 2fd4257..f741e56 100644
+index 2fd4257..3e9c4c7 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,74 @@ function withSkillConfigLock(env, path, fn) {
@@ -559,7 +559,9 @@ index 2fd4257..f741e56 100644
 +    }
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
 +    if (action === "add") {
 +        const issue = scopedDriveRelativeIssue(env, scope, source);
@@ -568,9 +570,7 @@ index 2fd4257..f741e56 100644
 +    }
 +    const key = normalizePersistedSource(env, source, resolvedTarget.context, action === "add" ? "insertion" : "candidate");
 +    return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +function updatePersistedSkillByKey(env, action, source, scope, { location, context }, key) {
      const path = location.path;
      if (path === undefined)
@@ -915,7 +915,7 @@ index 2fd4257..f741e56 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -412,60 +974,75 @@ export async function runSkillsCommand(env, args, options) {
+@@ -412,60 +974,84 @@ export async function runSkillsCommand(env, args, options) {
  /**
   * Resolves the skills that are explicitly active for this session into concrete paths.
   *
@@ -944,6 +944,8 @@ index 2fd4257..f741e56 100644
          agentDir,
          onWarn: (message) => diagnostics.push({ type: "warning", message }),
      });
++    let settingsManager = context.settingsManager;
++    const manager = () => (settingsManager ??= env.createSettingsManager(cwd, agentDir));
      let catalogPathsByName;
 -    const findCatalogSkillPath = async (name) => {
 -        catalogPathsByName ??= new Map((await getSkillCatalog(env, {
@@ -953,15 +955,20 @@ index 2fd4257..f741e56 100644
 -            ...(resolvedSkillResources ? { resolvedSkillResources } : {}),
 -        })).map((skill) => [skill.name, skill.filePath]));
 -        return catalogPathsByName.get(name);
--    };
 +    let directoryUnavailable = false;
 +    if (entries.some((entry) => !looksLikePath(entry.source))) {
-+        const catalog = await getSkillCatalog(env, context);
++        const catalog = await getSkillCatalog(env, { ...context, settingsManager: manager() });
 +        catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
 +        // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
 +        directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
 +    }
 +    const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
++    const requiresTrust = ({ source, scope }) => {
++        if (scope !== "repo" || !looksLikePath(source))
++            return false;
++        const value = expandEnvironmentVariables(env, source).value.trim();
++        return value !== "" && !isAnchoredPath(env, value) && !manager().isProjectTrusted();
+     };
 +    const resolveEntryPathOrName = (entry) => looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
      for (const entry of entries) {
 -        const source = sourceOf(entry);
@@ -980,9 +987,10 @@ index 2fd4257..f741e56 100644
 -        else {
 -            diagnostics.push({ type: "warning", message: "Active skill could not be resolved", path: source });
 -        }
-+        const driveIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source);
-+        const path = driveIssue ? undefined : resolveEntryPathOrName(entry);
-+        const issue = driveIssue ?? skillLoadPathIssue(path);
++        const entryIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source) ??
++            (requiresTrust(entry) ? "repository-relative active skill requires project trust" : undefined);
++        const path = entryIssue ? undefined : resolveEntryPathOrName(entry);
++        const issue = entryIssue ?? skillLoadPathIssue(path);
 +        if (typeof path === "string" && issue === undefined)
 +            paths.push(path);
 +        else
@@ -1024,7 +1032,7 @@ index 2fd4257..f741e56 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -481,36 +1058,40 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -481,36 +1067,40 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -1081,7 +1089,7 @@ index 2fd4257..f741e56 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -518,17 +1099,20 @@ async function applySessionSkillChange(env, session, context) {
+@@ -518,17 +1108,20 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1111,7 +1119,7 @@ index 2fd4257..f741e56 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -551,13 +1135,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -551,13 +1144,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {
@@ -1186,7 +1194,7 @@ index 3d18e7d..8bac128 100644
      lockSync: (directory, options) => lockfile.lockSync(directory, options),
      sleepSync: (milliseconds) => {
 diff --git a/docs/skills.md b/docs/skills.md
-index a6adcc6..bb34db1 100644
+index a6adcc6..76e4ee9 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -80,8 +80,11 @@ A catalog skill enters the system prompt only when it is active. Active skills c
@@ -1243,7 +1251,7 @@ index a6adcc6..bb34db1 100644
 -`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries.
 +`--session` is interactive-only and lasts until the session ends. `--global`, `--repo`, and `--directory` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global, repository, and directory entries; `/skills active` also shows session entries.
 +
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in every clone and worktree with the same remote. With `--directory`, a path inside the directory base is stored relative to that base. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry follows every clone and worktree with the same remote, but loads only when the current checkout is trusted. With `--directory`, a path inside the directory base is stored relative to that base. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
  
 -Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
 +Use `--no-skills` to suppress global, repository, and directory active skills; explicit `--skill` paths still load.

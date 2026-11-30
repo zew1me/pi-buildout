@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cp, mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -285,10 +285,15 @@ export function buildUnifiedDiff(workDir, baselineRoot, patchedRoot, manifest) {
   mkdirSync(repo, { recursive: true });
   // Git hooks export repository-specific variables; the temporary repository must not inherit them.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  // Config-registered hooks can run even when core.hooksPath points to an empty directory.
+  Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
   const git = (...args) => runOrThrow("git", args, { cwd: repo, env, stdio: "ignore" });
   git("init", "--quiet");
   git("config", "user.email", "patch-build@example.invalid");
   git("config", "user.name", "patch build");
+  // This synthetic baseline must not run hooks from the developer's Git config or init template.
+  const disabledHooks = mkdtempSync(join(repo, ".git", "disabled-hooks-"));
+  git("config", "core.hooksPath", disabledHooks);
 
   const tracked = manifest.trackedFiles.map((entry) => entry.path);
   for (const path of tracked) {
@@ -306,7 +311,7 @@ export function buildUnifiedDiff(workDir, baselineRoot, patchedRoot, manifest) {
   }
   git("add", "--all");
 
-  return execFileSync("git", ["diff", "--cached", "--no-color", "--binary"], {
+  return execFileSync("git", ["diff", "--cached", "--no-color", "--binary", "--src-prefix=a/", "--dst-prefix=b/"], {
     cwd: repo,
     env,
     encoding: "utf-8",

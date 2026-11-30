@@ -85,10 +85,10 @@ index 563d7d5..61e56a8 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..f741e56
+index 0000000..3e9c4c7
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1157 @@
+@@ -0,0 +1,1166 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -1085,22 +1085,31 @@ index 0000000..f741e56
 +        agentDir,
 +        onWarn: (message) => diagnostics.push({ type: "warning", message }),
 +    });
++    let settingsManager = context.settingsManager;
++    const manager = () => (settingsManager ??= env.createSettingsManager(cwd, agentDir));
 +    let catalogPathsByName;
 +    let directoryUnavailable = false;
 +    if (entries.some((entry) => !looksLikePath(entry.source))) {
-+        const catalog = await getSkillCatalog(env, context);
++        const catalog = await getSkillCatalog(env, { ...context, settingsManager: manager() });
 +        catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
 +        // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
 +        directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
 +    }
 +    const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
++    const requiresTrust = ({ source, scope }) => {
++        if (scope !== "repo" || !looksLikePath(source))
++            return false;
++        const value = expandEnvironmentVariables(env, source).value.trim();
++        return value !== "" && !isAnchoredPath(env, value) && !manager().isProjectTrusted();
++    };
 +    const resolveEntryPathOrName = (entry) => looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
 +    for (const entry of entries) {
 +        if (entry.scope === "directory" && directoryUnavailable)
 +            continue;
-+        const driveIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source);
-+        const path = driveIssue ? undefined : resolveEntryPathOrName(entry);
-+        const issue = driveIssue ?? skillLoadPathIssue(path);
++        const entryIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source) ??
++            (requiresTrust(entry) ? "repository-relative active skill requires project trust" : undefined);
++        const path = entryIssue ? undefined : resolveEntryPathOrName(entry);
++        const issue = entryIssue ?? skillLoadPathIssue(path);
 +        if (typeof path === "string" && issue === undefined)
 +            paths.push(path);
 +        else
@@ -1510,7 +1519,7 @@ index d2343a5..111ee06 100644
          if (this.session.isStreaming) {
              this.showWarning("Wait for the current response to finish before reloading.");
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..bb34db1 100644
+index 19d2bf2..76e4ee9 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -1624,7 +1633,7 @@ index 19d2bf2..bb34db1 100644
 +
 +`--session` is interactive-only and lasts until the session ends. `--global`, `--repo`, and `--directory` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global, repository, and directory entries; `/skills active` also shows session entries.
 +
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in every clone and worktree with the same remote. With `--directory`, a path inside the directory base is stored relative to that base. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry follows every clone and worktree with the same remote, but loads only when the current checkout is trusted. With `--directory`, a path inside the directory base is stored relative to that base. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +
 +Use `--no-skills` to suppress global, repository, and directory active skills; explicit `--skill` paths still load.
 +

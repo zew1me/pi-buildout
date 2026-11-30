@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +122,52 @@ test("diffChecksumManifests reports missing, changed, and unexpected paths", () 
 test("diffChecksumManifests reports nothing for identical manifests", () => {
   const entries = [{ path: "dist/main.js", sha256: HASH_A }];
   assert.deepEqual(diffChecksumManifests(entries, [...entries]), []);
+});
+
+test("patch generation ignores global hooks and keeps canonical diff prefixes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-git-config-#"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const hooks = join(home, "hooks");
+  const baseline = join(root, "baseline");
+  const patched = join(root, "patched");
+  for (const directory of [hooks, baseline, patched]) mkdirSync(directory, { recursive: true });
+  const hook = join(hooks, "prepare-commit-msg");
+  writeFileSync(hook, '#!/bin/sh\ntouch "$0.ran"\nexit 9\n', { mode: 0o755 });
+  writeFileSync(join(baseline, "example.js"), "before\n");
+  writeFileSync(join(patched, "example.js"), "after\n");
+
+  // Let Git serialize the hook path (which contains a config comment character).
+  const config = join(home, ".gitconfig");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  Object.assign(env, { HOME: home, XDG_CONFIG_HOME: home });
+  execFileSync("git", ["config", "--file", config, "core.hooksPath", hooks], { env });
+  execFileSync("git", ["config", "--file", config, "diff.noPrefix", "true"], { env });
+  // Newer Git also runs hooks registered directly in configuration, independent of core.hooksPath.
+  execFileSync("git", ["config", "--file", config, "hook.fixture.event", "prepare-commit-msg"], { env });
+  execFileSync("git", ["config", "--file", config, "hook.fixture.command", "exit 9"], { env });
+  assert.equal(
+    execFileSync("git", ["config", "--global", "--get", "core.hooksPath"], { env, encoding: "utf8" }).trim(),
+    hooks,
+  );
+
+  const patchText = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { buildUnifiedDiff } from ${JSON.stringify(new URL("./build-pi-patch.mjs", import.meta.url).href)};
+       const [root, baseline, patched] = process.argv.slice(1);
+       process.stdout.write(buildUnifiedDiff(root, baseline, patched, { trackedFiles: [{ path: "example.js" }] }));`,
+      root,
+      baseline,
+      patched,
+    ],
+    { env, encoding: "utf8" },
+  );
+  assert.equal(existsSync(`${hook}.ran`), false);
+  assert.match(patchText, /^--- a\/example\.js\n\+\+\+ b\/example\.js$/mu);
+  assert.match(patchText, /^-before\n\+after$/mu);
 });
 
 function patchFixture(t, name = "ordinary") {

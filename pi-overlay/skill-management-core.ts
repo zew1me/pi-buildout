@@ -1331,23 +1331,32 @@ export async function resolveActiveSkillPaths(
     onWarn: (message) => diagnostics.push({ type: "warning", message }),
   });
 
+  let settingsManager = context.settingsManager;
+  const manager = () => (settingsManager ??= env.createSettingsManager(cwd, agentDir));
   let catalogPathsByName: Map<string, string> | undefined;
   let directoryUnavailable = false;
   if (entries.some((entry) => !looksLikePath(entry.source))) {
-    const catalog = await getSkillCatalog(env, context);
+    const catalog = await getSkillCatalog(env, { ...context, settingsManager: manager() });
     catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
     // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
     directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
   }
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
+  const requiresTrust = ({ source, scope }: ActiveSkillEntry): boolean => {
+    if (scope !== "repo" || !looksLikePath(source)) return false;
+    const value = expandEnvironmentVariables(env, source).value.trim();
+    return value !== "" && !isAnchoredPath(env, value) && !manager().isProjectTrusted();
+  };
   const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
     looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
   for (const entry of entries) {
     if (entry.scope === "directory" && directoryUnavailable) continue;
-    const driveIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source);
-    const path = driveIssue ? undefined : resolveEntryPathOrName(entry);
-    const issue = driveIssue ?? skillLoadPathIssue(path);
+    const entryIssue =
+      scopedDriveRelativeIssue(env, entry.scope, entry.source) ??
+      (requiresTrust(entry) ? "repository-relative active skill requires project trust" : undefined);
+    const path = entryIssue ? undefined : resolveEntryPathOrName(entry);
+    const issue = entryIssue ?? skillLoadPathIssue(path);
     if (typeof path === "string" && issue === undefined) paths.push(path);
     else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
