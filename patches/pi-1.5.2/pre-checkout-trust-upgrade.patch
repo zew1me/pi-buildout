@@ -29,7 +29,7 @@ index 36cb5f5..fb482be 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..3e9c4c7 100644
+index 0b4ae56..1593e67 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,74 @@ function withSkillConfigLock(env, path, fn) {
@@ -734,7 +734,7 @@ index 0b4ae56..3e9c4c7 100644
 +    const warnings = [];
 +    const { entries, directoryKey, repoRoot } = readActiveSkillEntries(env, { ...options, strict: true, onWarn: (message) => warnings.push(message) }, false);
 +    const operand = ({ source, scope }) => {
-+        if (scope === "global" || !looksLikePath(source))
++        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source))
 +            return source;
 +        const value = expandEnvironmentVariables(env, source).value.trim();
 +        if (value === "" || isAnchoredPath(env, value))

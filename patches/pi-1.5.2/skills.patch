@@ -85,7 +85,7 @@ index 120a7c7..fb482be 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..3e9c4c7
+index 0000000..1593e67
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,1166 @@
@@ -924,7 +924,7 @@ index 0000000..3e9c4c7
 +    const warnings = [];
 +    const { entries, directoryKey, repoRoot } = readActiveSkillEntries(env, { ...options, strict: true, onWarn: (message) => warnings.push(message) }, false);
 +    const operand = ({ source, scope }) => {
-+        if (scope === "global" || !looksLikePath(source))
++        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source))
 +            return source;
 +        const value = expandEnvironmentVariables(env, source).value.trim();
 +        if (value === "" || isAnchoredPath(env, value))

@@ -1903,10 +1903,10 @@ test("Windows keyed scopes reject drive-relative add and load but allow cleanup"
       [config]: JSON.stringify({ [cwd]: { enabled: [source] } }),
     },
   });
-  env.path = win32;
-  env.homedir = () => String.raw`C:\home\dev`;
   // Model the other drive's current directory explicitly instead of depending on the host process.
-  env.resolvePath = (input, base) => (input === source ? target : win32.resolve(base, input));
+  env.path = { ...win32, resolve: (...parts) => (parts.at(-1) === source ? target : win32.resolve(...parts)) };
+  env.homedir = () => String.raw`C:\home\dev`;
+  env.resolvePath = (input, base) => env.path.resolve(base, input);
   const options = { cwd, agentDir };
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 1);
@@ -1921,7 +1921,10 @@ test("Windows keyed scopes reject drive-relative add and load but allow cleanup"
   assert.match(loaded.diagnostics[0]?.message ?? "", /drive-relative.*absolute/);
   const absoluteAdd = await runSkillsCommand(env, ["add", target, "--directory"], options);
   assert.equal(absoluteAdd.exitCode, 0, absoluteAdd.lines.join("\n"));
-  const removed = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  const active = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
+  assert.deepEqual(active.lines, ["Active skills:", `  directory: ${source}`, `  directory: ${target}`]);
+  const displayed = active.lines[1]?.trim().slice("directory: ".length) ?? "";
+  const removed = await runSkillsCommand(env, ["remove", displayed, "--directory"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[cwd].enabled, [target]);
 });

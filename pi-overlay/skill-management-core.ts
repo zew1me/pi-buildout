@@ -1122,7 +1122,7 @@ function runActiveCommand(
     false,
   );
   const operand = ({ source, scope }: ActiveSkillEntry): string => {
-    if (scope === "global" || !looksLikePath(source)) return source;
+    if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) return source;
     const value = expandEnvironmentVariables(env, source).value.trim();
     if (value === "" || isAnchoredPath(env, value)) return source;
     const root = scope === "directory" ? directoryKey : repoRoot;
