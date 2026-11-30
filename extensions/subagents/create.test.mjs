@@ -20,6 +20,7 @@ const fixtureKey = "pi-subagents-create-test";
  * classify: (() => Promise<void>) | undefined; start: (() => Promise<void>) | undefined;
  * snapshot: Partial<import('./rpc.ts').ChildSnapshot>;
  * wait: ((timeoutMs: number, signal?: AbortSignal) => Promise<boolean>) | undefined;
+ * refresh: (() => void) | undefined;
  * }} */
 const fixture = {
   dir: "",
@@ -36,6 +37,7 @@ const fixture = {
   start: undefined,
   snapshot: {},
   wait: undefined,
+  refresh: undefined,
 };
 Reflect.set(globalThis, fixtureKey, fixture);
 const mocks = {
@@ -73,7 +75,12 @@ const mocks = {
       constructor(options) { this.options = options; f.launches.push(options); }
       async start() { await f.start?.(); }
       async stop() { f.stops++; }
-      async refresh() {}
+      async refresh() { f.refresh?.(); }
+      settled() {
+        const { state, pendingMessages, activeDescendants } = this.snapshot();
+        return state === 'failed' || state === 'stopped' ||
+          (state === 'idle' && pendingMessages === 0 && activeDescendants === 0);
+      }
       async steer(task) {}
       async followUp(task) {}
       async interrupt() {}
@@ -135,7 +142,7 @@ async function harness(t, forbidHistory = false) {
   fixture.failCompaction = false;
   fixture.classify = fixture.start = undefined;
   fixture.snapshot = {};
-  fixture.wait = undefined;
+  fixture.wait = fixture.refresh = undefined;
   t.after(async () => rm(dir, { recursive: true, force: true }));
   /** @type {import('@earendil-works/pi-coding-agent').ToolDefinition | undefined} */
   let tool;
@@ -705,6 +712,26 @@ test("settled wait consumes the child and suppresses the background push message
 
   await settleTicks();
   assert.equal(sentMessages.length, 0, "wait consumption suppresses background notification");
+
+  await lifecycle.session_shutdown?.({}, ctx);
+});
+
+test("a wait that sees new work at refresh neither reports settled nor consumes the push", async (t) => {
+  const { execute, ctx, lifecycle } = await harness(t, true);
+  await lifecycle.session_start?.({}, ctx);
+  await execute({ action: "create", task: "Task", model: "test/model", effort: "high", contextMode: "none" });
+  const id = fixture.launches[0]?.id;
+  assert.ok(id);
+
+  let waits = 0;
+  // The first poll sees idle; a follow-up is accepted before the refresh reads state.
+  fixture.wait = (timeoutMs) => Promise.resolve(timeoutMs < 3_600_000 && ++waits === 1);
+  fixture.refresh = () => {
+    fixture.snapshot = { state: "running" };
+  };
+  const waited = await execute({ action: "wait", id, timeoutMs: 50 });
+  assert.equal(waited.details.settled, false);
+  assert.doesNotMatch(JSON.stringify(waited.content), /settled\./);
 
   await lifecycle.session_shutdown?.({}, ctx);
 });

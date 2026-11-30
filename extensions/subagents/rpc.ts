@@ -539,6 +539,11 @@ export class ManagedSubagent {
     return run;
   }
 
+  /** True when no answer, queued input, or owed descendant result is outstanding (or the child is terminal). */
+  settled(): boolean {
+    return this.isSettled();
+  }
+
   private isSettled(): boolean {
     if (this.state === "failed" || this.state === "stopped") return true;
     return (

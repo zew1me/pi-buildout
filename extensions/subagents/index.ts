@@ -899,8 +899,16 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         // Register before the first await: the background watcher must see this wait before it can push.
         const release = trackWait(child.id);
         try {
-          const settled = await child.waitForIdle(params.timeoutMs ?? 120_000, signal);
-          await child.refresh();
+          const deadline = Date.now() + (params.timeoutMs ?? 120_000);
+          let settled = false;
+          // Decide from the post-refresh state: a prompt accepted during the refresh is new work, not this answer.
+          for (;;) {
+            const idle = await child.waitForIdle(Math.max(0, deadline - Date.now()), signal);
+            await child.refresh();
+            // A timed-out wait never consumes: it returned no answer, so the background push stays owed.
+            settled = idle && child.settled();
+            if (settled || !idle || Date.now() >= deadline) break;
+          }
           const snapshot = waitSnapshot(child.snapshot(), settled);
           if (settled) markConsumed(child.id);
           const heading = settled
