@@ -1000,7 +1000,7 @@ test("the root session never reports owed descendants", async (t) => {
   await lifecycle.session_shutdown?.({}, ctx);
 });
 
-test("a nested child extends its lineage and owes its parent each delegated result until its turn starts", async (t) => {
+test("a nested child extends its lineage and owes its parent each delegated result until the turn consuming it starts", async (t) => {
   await asNestedChild(["rootchild"], async () => {
     const { execute, sentMessages, statuses, ctx, lifecycle } = await harness(t, true);
     await lifecycle.session_start?.({}, ctx);
@@ -1019,8 +1019,15 @@ test("a nested child extends its lineage and owes its parent each delegated resu
     assert.equal(sentMessages.length, 1);
     assert.equal(statuses.length, 1, "delivery alone does not clear the owed count");
 
+    // A steering turn that starts while the result is still queued does not consume it.
     lifecycle.agent_start?.({}, ctx);
-    assert.equal(statuses.length, 1, "the clear waits until Pi has written the turn start");
+    lifecycle.turn_start?.({}, ctx);
+    lifecycle.message_start?.({ message: { role: "user", content: "steer" } }, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(statuses.length, 1, "an unrelated turn does not clear the owed count");
+
+    lifecycle.message_start?.({ message: sentMessages[0]?.msg ? { role: "custom", ...sentMessages[0].msg } : {} }, ctx);
+    assert.equal(statuses.length, 1, "the clear waits until Pi has written the message start");
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: undefined });
     await lifecycle.session_shutdown?.({}, ctx);

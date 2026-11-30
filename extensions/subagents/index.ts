@@ -36,7 +36,7 @@ import {
 } from "./helpers.ts";
 import type { ThinkingLevel } from "./helpers.ts";
 import { DESCENDANT_STATUS_KEY, ManagedSubagent } from "./rpc.ts";
-import { isolatedChildArgs, notifyParentSession, registerSignaling } from "./signaling.ts";
+import { SUBAGENT_NOTIFICATION_TYPE, isolatedChildArgs, notifyParentSession, registerSignaling } from "./signaling.ts";
 import type { ChildSnapshot } from "./rpc.ts";
 
 const MAX_CLASSIFIER_CONTEXT_CHARS = 24_000;
@@ -597,17 +597,18 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       publishDescendants();
     };
   };
-  const onTurnStarted = () => {
+  // Release a delivered result only when the turn consuming that very message starts: a steering turn that runs
+  // first while the result is still queued as a follow-up must not clear it.
+  pi.on("message_start", (event) => {
+    const message = event.message as { role?: string; customType?: string };
+    if (message.role !== "custom" || message.customType !== SUBAGENT_NOTIFICATION_TYPE) return;
     if (deliveredBeforeTurn === 0) return;
-    const started = deliveredBeforeTurn;
-    // Pi runs extension handlers before it writes the event, so clear only after this turn's start reaches the parent.
+    // Pi runs extension handlers before it writes the event, so clear only after it reaches the parent.
     setImmediate(() => {
-      deliveredBeforeTurn -= Math.min(started, deliveredBeforeTurn);
+      if (deliveredBeforeTurn > 0) deliveredBeforeTurn--;
       publishDescendants();
     });
-  };
-  pi.on("agent_start", onTurnStarted);
-  pi.on("turn_start", onTurnStarted);
+  });
 
   const assertCreationActive = () => {
     if (shuttingDown) throw new Error("Session shutdown interrupted subagent creation.");
