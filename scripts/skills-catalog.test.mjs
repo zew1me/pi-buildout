@@ -14,7 +14,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -239,9 +239,19 @@ async function writeJson(path, value) {
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// Fixture repositories must not read the caller's Git configuration, which can register hooks or templates
+// that reject or alter fixture commits. Only fixture setup is isolated; the CLI under test keeps the caller's.
+function fixtureGitEnvironment() {
+  const env = testEnvironment({ GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
+  for (const key of ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR"]) {
+    delete env[key];
+  }
+  return env;
+}
+
 async function runGit(cwd, args) {
   await new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, { cwd, env: testEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn("git", args, { cwd, env: fixtureGitEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
@@ -578,7 +588,11 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     await mkdir(mainCheckout, { recursive: true });
     await runGit(mainCheckout, ["init", "--quiet"]);
     await runGit(mainCheckout, ["remote", "add", "origin", "https://example.com/org/worktrees.git"]);
+    const disabledHooks = join(mainCheckout, ".git", "disabled-hooks");
+    await mkdir(disabledHooks, { recursive: true });
     await runGit(mainCheckout, [
+      "-c",
+      `core.hooksPath=${disabledHooks}`,
       "-c",
       "user.name=fixture",
       "-c",
