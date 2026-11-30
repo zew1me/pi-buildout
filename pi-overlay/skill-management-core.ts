@@ -1161,7 +1161,8 @@ function runActiveCommand(
       !(options.allowSession && /\s/.test(path)) && resolveSkillPath(env, path, options.cwd) === absolute;
     if (usable(absolute)) return absolute;
     const relative = `./${env.path.relative(options.cwd, absolute)}`;
-    return usable(relative) ? relative : `${source} (relative to ${root})`;
+    if (usable(relative)) return relative;
+    return fileUrlOperand(entry) ?? `${source} (relative to ${root})`;
   };
   return {
     exitCode: 0,

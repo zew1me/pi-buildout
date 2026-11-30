@@ -85,10 +85,10 @@ index 563d7d5..61e56a8 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..13ba552
+index 0000000..6d25aea
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1189 @@
+@@ -0,0 +1,1191 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -962,7 +962,9 @@ index 0000000..13ba552
 +        if (usable(absolute))
 +            return absolute;
 +        const relative = `./${env.path.relative(options.cwd, absolute)}`;
-+        return usable(relative) ? relative : `${source} (relative to ${root})`;
++        if (usable(relative))
++            return relative;
++        return fileUrlOperand(entry) ?? `${source} (relative to ${root})`;
 +    };
 +    return {
 +        exitCode: 0,

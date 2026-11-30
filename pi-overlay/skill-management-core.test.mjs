@@ -2974,6 +2974,30 @@ test("persisted absolute paths with whitespace are listed as operands that remov
   assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {});
 });
 
+test("relative persisted paths with whitespace fall back to a file URL operand before the base label", async () => {
+  const stored = "skills/code review";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      "/work/skills/code review": "",
+      "/agent/directory-skills.json": JSON.stringify({ "/work": { enabled: [stored] } }),
+    },
+  });
+  const resolvePath = env.resolvePath;
+  env.resolvePath = (input, cwd, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : resolvePath(input, cwd, options);
+  const cli = await runSkillsCommand(env, ["active"], { cwd: "/work", agentDir: "/agent" });
+  assert.deepEqual(cli.lines.slice(1), ["  directory: /work/skills/code review"]);
+
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  const operand = calls.output[0]?.split("\n")[1]?.replace("  directory: ", "");
+  assert.equal(operand, "file:///work/skills/code%20review");
+  await handleSkillsInteractive(env, `/skills remove ${operand} --directory`, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {});
+});
+
 test("/skills add --session activates for the session and reloads", async () => {
   const { env } = withCatalog([{ name: "alpha", description: "First", filePath: "/pkg/alpha/SKILL.md" }]);
   /** @type {string[]} */

@@ -29,7 +29,7 @@ index 7fb431e..6d06fff 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index dc70fae..13ba552 100644
+index dc70fae..6d25aea 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -67,20 +67,74 @@ function withSkillConfigLock(env, path, fn) {
@@ -742,7 +742,7 @@ index dc70fae..13ba552 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -476,12 +830,54 @@ export function usage(allowSession = false) {
+@@ -476,12 +830,56 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -788,7 +788,9 @@ index dc70fae..13ba552 100644
 +        if (usable(absolute))
 +            return absolute;
 +        const relative = `./${env.path.relative(options.cwd, absolute)}`;
-+        return usable(relative) ? relative : `${source} (relative to ${root})`;
++        if (usable(relative))
++            return relative;
++        return fileUrlOperand(entry) ?? `${source} (relative to ${root})`;
 +    };
      return {
          exitCode: 0,
@@ -800,7 +802,7 @@ index dc70fae..13ba552 100644
          activeEntries: entries,
      };
  }
-@@ -500,50 +896,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -500,50 +898,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -915,7 +917,7 @@ index dc70fae..13ba552 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -567,83 +999,82 @@ export async function runSkillsCommand(env, args, options) {
+@@ -567,83 +1001,82 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1046,7 +1048,7 @@ index dc70fae..13ba552 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -660,33 +1091,39 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -660,33 +1093,39 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -1100,7 +1102,7 @@ index dc70fae..13ba552 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -694,17 +1131,20 @@ function applySessionSkillChange(env, session, context) {
+@@ -694,17 +1133,20 @@ function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1130,7 +1132,7 @@ index dc70fae..13ba552 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -733,7 +1173,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -733,7 +1175,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {
