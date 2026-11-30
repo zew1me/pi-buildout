@@ -19,14 +19,10 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { assertCleanPackage, packageRoot, patchDirectory, version } from "./skills-patch-fixture.mjs";
+
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-// Default to the minimum supported development dependency. Explicit fixtures let release verification run
-// the same behavior suite against a clean, isolated npm install without touching the live Pi package.
-const version = process.env.PI_SKILLS_TEST_VERSION ?? "1.0.3";
-const patchDirectory = join(repositoryRoot, "patches", `pi-${version}`);
 const patchPath = join(patchDirectory, "skills.patch");
-const packageRoot =
-  process.env.PI_SKILLS_TEST_PACKAGE_DIR ?? join(repositoryRoot, "node_modules", "@earendil-works", "pi-coding-agent");
 const hoistedDependencies = join(packageRoot, "..", "..");
 
 async function exists(path) {
@@ -41,44 +37,6 @@ async function exists(path) {
 async function sha256(path) {
   const contents = await readFile(path);
   return createHash("sha256").update(contents).digest("hex");
-}
-
-async function baselineProblem() {
-  const packageJsonPath = join(packageRoot, "package.json");
-  if (!(await exists(packageJsonPath))) {
-    return `the pinned Pi ${version} baseline package is unavailable`;
-  }
-  if (!(await exists(hoistedDependencies))) {
-    return "the installed pi package dependencies are unavailable";
-  }
-  const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
-  if (packageJson.version !== version) {
-    return `the installed pi package is ${String(packageJson.version)}, not ${version}`;
-  }
-  const manifest = await readFile(join(patchDirectory, "baseline.sha256"), "utf8");
-  for (const line of manifest.trim().split("\n")) {
-    const [expected, relativePath] = line.trim().split(/\s+/, 2);
-    const baselinePath = relativePath ? join(packageRoot, relativePath) : undefined;
-    if (
-      !expected ||
-      !relativePath ||
-      !baselinePath ||
-      !(await exists(baselinePath)) ||
-      (await sha256(baselinePath)) !== expected
-    ) {
-      return `the installed pi package does not match the ${version} baseline at ${relativePath ?? "an unknown path"}`;
-    }
-  }
-  const absentManifest = await readFile(join(patchDirectory, "baseline.absent"), "utf8");
-  for (const relativePath of absentManifest
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)) {
-    if (await exists(join(packageRoot, relativePath))) {
-      return `the installed pi package does not match the ${version} baseline at ${relativePath}`;
-    }
-  }
-  return undefined;
 }
 
 async function verifyManifest(target, manifestName) {
@@ -132,10 +90,20 @@ function testEnvironment(overrides = {}) {
   return env;
 }
 
-async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.HOME, env = {} }) {
+async function runPatchedCli(target, args, options) {
+  return runPatchedEntrypoint(target, "cli.js", args, options);
+}
+
+async function runPatchedEntrypoint(
+  target,
+  entrypoint,
+  args,
+  { agentDir, cwd, home = process.env.HOME, env = {}, request },
+) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [join(target, "dist", "bundle", "cli.js"), ...args], {
+    const child = spawn(process.execPath, [join(target, "dist", "bundle", entrypoint), ...args], {
       cwd,
+      timeout: 30_000,
       env: testEnvironment({
         ...(home === undefined ? {} : { HOME: home }),
         PI_CODING_AGENT_DIR: agentDir,
@@ -143,20 +111,27 @@ async function runPatchedCli(target, args, { agentDir, cwd, home = process.env.H
         PI_SKIP_VERSION_CHECK: "1",
         ...env,
       }),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [request ? "pipe" : "ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
+      // RPC shuts down on EOF. Keep stdin open until it sends the response.
+      if (child.stdin && !child.stdin.writableEnded && stdout.includes("\n")) child.stdin.end();
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
     });
     child.once("error", reject);
-    child.once("close", (code) => {
-      resolvePromise({ code, stdout, stderr });
+    child.once("close", (code, signal) => {
+      if (signal) reject(new Error(`${entrypoint} terminated by ${signal}: ${stderr}`));
+      else resolvePromise({ code, stdout, stderr });
     });
+    if (child.stdin) {
+      child.stdin.once("error", reject);
+      child.stdin.write(`${JSON.stringify(request)}\n`);
+    }
   });
 }
 
@@ -262,13 +237,8 @@ async function addSkillsConcurrently(patchedPackage, sources, scope, options) {
   }
 }
 
-test(`pi ${version}: the patched catalog resolves fixed, package, and settings skills with trust and precedence`, async (t) => {
-  const problem = await baselineProblem();
-  if (problem) {
-    assert.ok(!process.env.PI_SKILLS_TEST_PACKAGE_DIR && !process.env.PI_SKILLS_TEST_VERSION, problem);
-    t.skip(problem);
-    return;
-  }
+test(`pi ${version}: the patched catalog resolves fixed, package, and settings skills with trust and precedence`, async () => {
+  await assertCleanPackage(packageRoot, patchDirectory, version);
 
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-catalog-"));
   const patchedPackage = join(temporaryRoot, "package");
@@ -285,15 +255,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     for (const key of repositoryGitEnvironment) {
       delete process.env[key];
     }
-    try {
-      await createPatchedPackage(patchedPackage);
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        t.skip("the patch utility is unavailable");
-        return;
-      }
-      throw error;
-    }
+    await createPatchedPackage(patchedPackage);
 
     for (const state of ["pre-expansion", "pre-checkout-trust"]) {
       const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
@@ -459,6 +421,20 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     assert.equal(cliList.code, 0);
     assert.equal(cliList.stderr, "");
     assert.deepEqual(cliList.stdout.trim().split("\n"), listResult.lines);
+
+    const rpc = await runPatchedEntrypoint(patchedPackage, "rpc-entry.js", ["--no-session", "--no-extensions"], {
+      agentDir,
+      cwd,
+      request: { id: "skills-smoke", type: "get_commands" },
+    });
+    assert.equal(rpc.code, 0, rpc.stderr);
+    const response = JSON.parse(rpc.stdout);
+    assert.equal(response.id, "skills-smoke");
+    assert.equal(response.type, "response");
+    assert.equal(response.command, "get_commands");
+    assert.equal(response.success, true, rpc.stdout);
+    const skillCommands = response.data.commands.filter(({ source }) => source === "skill").map(({ name }) => name);
+    assert.deepEqual(skillCommands.sort(), ["skill:package-directory", "skill:setting-global"]);
 
     const concurrentRoot = join(fixtureRoot, "concurrent-updates");
     const concurrentSources = Array.from({ length: 12 }, (_, index) =>
@@ -627,13 +603,8 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
 });
 
 // A clean package must take its version's patch exactly once, and a rerun must recognise the applied result.
-test(`pi ${version}: the installer applies the patch to a clean package once and then reports it applied`, async (t) => {
-  const problem = await baselineProblem();
-  if (problem) {
-    assert.ok(!process.env.PI_SKILLS_TEST_PACKAGE_DIR && !process.env.PI_SKILLS_TEST_VERSION, problem);
-    t.skip(problem);
-    return;
-  }
+test(`pi ${version}: the installer applies the patch to a clean package once and then reports it applied`, async () => {
+  await assertCleanPackage(packageRoot, patchDirectory, version);
 
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-install-"));
   try {
