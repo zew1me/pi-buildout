@@ -1,0 +1,41 @@
+{
+  "name": "@zew1me/pi-router",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Pi model router: a router/auto virtual model that picks model and effort per task",
+  "license": "SEE LICENSE IN dist/LICENSE",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "router"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zew1me/pi-buildout.git",
+    "directory": "packages/pi-router"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./dist/extensions/router/index.ts"
+    ]
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "prepack": "node ../../scripts/stage-release-package.mjs router"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=1.6.0",
+    "@earendil-works/pi-coding-agent": ">=1.6.0",
+    "typebox": "*"
+  }
+}

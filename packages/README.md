@@ -9,10 +9,11 @@ npmjs.org only.
 | `@zew1me/pi-clear`              | `pi install npm:@zew1me/pi-clear@alpha`                                               |
 | `@zew1me/pi-effort`             | `pi install npm:@zew1me/pi-effort@alpha`                                              |
 | `@zew1me/pi-markdown-backlinks` | `pi install npm:@zew1me/pi-markdown-backlinks@alpha`                                  |
+| `@zew1me/pi-router`             | `pi install npm:@zew1me/pi-router@alpha`                                              |
 | `@zew1me/pi-subagents`          | `pi install npm:@zew1me/pi-subagents@alpha`                                           |
 | `@zew1me/pi-skills-patch`       | `npm install -g @zew1me/pi-skills-patch@alpha`, then explicitly run `pi-skills-patch` |
 
-The first four packages expose TypeScript entrypoints through the `pi` manifest and declare Pi's host-provided modules
+The first five packages expose TypeScript entrypoints through the `pi` manifest and declare Pi's host-provided modules
 as peers rather than bundling a second Pi. They load normally without applying the `/skills` patch. Remove copies
 installed by the checkout installer before loading the corresponding npm packages to avoid duplicate commands/tools. The
 patch package is separate: installing it does not modify Pi. Its CLI patches only an exactly supported Pi baseline,

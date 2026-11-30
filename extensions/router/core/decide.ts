@@ -1,0 +1,343 @@
+import { deriveArchetype, probabilityAtLeast } from "./archetype.ts";
+import type { Archetype } from "./archetype.ts";
+import type { RouterConfig } from "./config.ts";
+import type { TaskFeatures } from "./features.ts";
+import { hasSignificantReusableCache } from "./lease.ts";
+import type { GateResult, Lease } from "./lease.ts";
+import { evaluateSwitch } from "./switch-cost.ts";
+import type { Price } from "./switch-cost.ts";
+import { REWORK_PENALTY, TIERS, maxTier, sameRoute, tierIndex } from "./types.ts";
+import type { Effort, RouteRef, Tier } from "./types.ts";
+
+/** A configured route with its eligibility and quota multiplier, evaluated by the caller. */
+export type Candidate = {
+  route: RouteRef;
+  tier: Tier;
+  /** Position in the tier's configured order. */
+  index: number;
+  eligible: boolean;
+  exclusion?: string;
+  /** Quota tipping multiplier, 1 (unused) decaying towards 0 near exhaustion. */
+  multiplier: number;
+  price: Price;
+};
+
+type ReasonCode =
+  | "pinned"
+  | "new_task"
+  | "continue"
+  | "hold"
+  | "escalate"
+  | "downgrade"
+  | "downgrade_deferred"
+  | "fallback"
+  | "no_candidate";
+
+export type DecideInput = {
+  config: RouterConfig;
+  now: number;
+  lease: Lease | undefined;
+  gate: GateResult;
+  /** Undefined means the classifier held (no answer or low confidence). */
+  features: TaskFeatures | undefined;
+  candidates: readonly Candidate[];
+  context: { tokens: number; cachedShare: number };
+  pin?: { tier?: Tier; effort?: Effort };
+  newTaskId: string;
+};
+
+export type Decision = {
+  route: RouteRef;
+  tier: Tier;
+  reason: ReasonCode;
+  notes: string[];
+  lease: Lease;
+  archetype: Archetype | "baseline";
+  pHigher?: number;
+};
+
+/** Eligible candidates of a tier, best first: configured order weighted by quota multiplier. */
+function rankTier(candidates: readonly Candidate[], tier: Tier): Candidate[] {
+  return candidates
+    .filter((candidate) => candidate.tier === tier && candidate.eligible)
+    .map((candidate) => ({ candidate, score: candidate.multiplier / (candidate.index + 1) }))
+    .sort((a, b) => b.score - a.score || a.candidate.index - b.candidate.index)
+    .map(({ candidate }) => candidate);
+}
+
+/** Best candidate at `tier`, else the nearest tier above, else the nearest below. */
+export function pickCandidate(candidates: readonly Candidate[], tier: Tier): Candidate | undefined {
+  const start = tierIndex(tier);
+  const order = [...TIERS.slice(start), ...TIERS.slice(0, start).reverse()];
+  for (const t of order) {
+    const best = rankTier(candidates, t)[0];
+    if (best) return best;
+  }
+  return undefined;
+}
+
+/** Highest tier T with P(task needs ≥ T) ≥ θ = 1/R (expected-value rule from green-dalii/pi-shift-router). */
+export function targetTier(features: TaskFeatures, config: RouterConfig): { tier: Tier; pHigher: number } {
+  const theta = 1 / REWORK_PENALTY;
+  let tier: Tier = "micro";
+  let pHigher = 1;
+  for (const t of TIERS) {
+    const p = probabilityAtLeast(features, t, config.archetypes);
+    if (p >= theta) {
+      tier = t;
+      pHigher = p;
+    }
+  }
+  return { tier, pHigher };
+}
+
+function withEffort(route: RouteRef, effort: Effort | undefined): RouteRef {
+  return effort ? { ...route, effort } : route;
+}
+
+function priceOf(candidates: readonly Candidate[], route: RouteRef): Price {
+  const match = candidates.find((c) => c.route.provider === route.provider && c.route.modelId === route.modelId);
+  return match?.price ?? { input: 0, cacheRead: 0, cacheWrite: 0 };
+}
+
+function isEligible(candidates: readonly Candidate[], route: RouteRef): boolean {
+  return candidates.some((c) => c.eligible && c.route.provider === route.provider && c.route.modelId === route.modelId);
+}
+
+/** Everything a decision branch needs, computed once per turn. */
+type Turn = {
+  input: DecideInput;
+  notes: string[];
+  features: TaskFeatures | undefined;
+  archetype: Archetype | undefined;
+  target: { tier: Tier; pHigher: number } | undefined;
+  desiredTier: Tier | undefined;
+  desiredEffort: Effort | undefined;
+  current: RouteRef | undefined;
+  currentUsable: boolean;
+};
+
+/** An active lease and its still-present route. */
+type Incumbent = { lease: Lease; route: RouteRef; usable: boolean };
+
+function makeLease(turn: Turn, tier: Tier, route: RouteRef, fresh: boolean, lowerStreak: number): Lease {
+  const { lease, now, newTaskId } = turn.input;
+  const intent = turn.features?.intent ?? lease?.intent;
+  const keep = !fresh && lease !== undefined;
+  return {
+    version: 1,
+    taskId: keep ? lease.taskId : newTaskId,
+    startedAt: keep ? lease.startedAt : now,
+    archetype: turn.archetype ?? lease?.archetype ?? "baseline",
+    ...(intent ? { intent } : {}),
+    tier,
+    route,
+    lowerStreak,
+    ...(keep && lease.failureFloor ? { failureFloor: lease.failureFloor } : {}),
+    failureSignatures: keep ? lease.failureSignatures : [],
+    lastMessageAt: now,
+  };
+}
+
+function result(
+  turn: Turn,
+  reason: ReasonCode,
+  tier: Tier,
+  route: RouteRef,
+  fresh: boolean,
+  lowerStreak = 0,
+): Decision {
+  return {
+    route,
+    tier,
+    reason,
+    notes: turn.notes,
+    lease: makeLease(turn, tier, route, fresh, lowerStreak),
+    archetype: turn.archetype ?? turn.input.lease?.archetype ?? "baseline",
+    ...(turn.target ? { pHigher: turn.target.pHigher } : {}),
+  };
+}
+
+function switchCheck(turn: Turn, from: RouteRef, to: RouteRef, motive: "upgrade" | "lateral" | "downgrade") {
+  const { candidates, context, config } = turn.input;
+  return evaluateSwitch({
+    from: { route: from, price: priceOf(candidates, from) },
+    to: { route: to, price: priceOf(candidates, to) },
+    contextTokens: context.tokens,
+    cachedShare: context.cachedShare,
+    horizon: config.switchHorizon,
+    motive,
+    ...(motive === "upgrade" && turn.target ? { pHigher: turn.target.pHigher } : {}),
+    rework: REWORK_PENALTY,
+  });
+}
+
+function prepareTurn(input: DecideInput): Turn {
+  const { config, lease, gate, candidates } = input;
+  const notes: string[] = [gate.reason];
+  const confident = input.features && input.features.confidence >= config.minConfidence;
+  const features = confident ? input.features : undefined;
+  if (input.features && !features) {
+    notes.push(`confidence ${input.features.confidence.toFixed(2)} below ${String(config.minConfidence)}`);
+  }
+  const archetype = features ? deriveArchetype(features.intent, features.horizon, features.risk) : undefined;
+  const policy = archetype ? config.archetypes[archetype] : undefined;
+  const target = features ? targetTier(features, config) : undefined;
+  let desiredTier = target ? maxTier(target.tier, policy?.tier ?? "micro") : undefined;
+  if (desiredTier && lease?.failureFloor) desiredTier = maxTier(desiredTier, lease.failureFloor);
+  const current = lease?.route;
+  return {
+    input,
+    notes,
+    features,
+    archetype,
+    target,
+    desiredTier,
+    desiredEffort: input.pin?.effort ?? policy?.effort,
+    current,
+    currentUsable: current ? isEligible(candidates, current) : false,
+  };
+}
+
+/** Whether this turn starts a new task; marginal switches lose to significant reusable cache. */
+function isNewTask(turn: Turn): boolean {
+  const { gate, context } = turn.input;
+  if (gate.action === "new_task") return true;
+  if (gate.action !== "classify" || turn.features?.continuity !== "new") return false;
+  if (hasSignificantReusableCache(context.tokens, context.cachedShare) && turn.features.confidence < 0.9) {
+    turn.notes.push("significant reusable cache resisted a marginal task switch");
+    return false;
+  }
+  return true;
+}
+
+function decidePinned(turn: Turn, tier: Tier): Decision {
+  const { candidates, config, pin, gate } = turn.input;
+  const picked = pickCandidate(candidates, tier);
+  if (!picked) return result(turn, "no_candidate", tier, withEffort(config.baseline, pin?.effort), true);
+  const route = withEffort(picked.route, turn.desiredEffort ?? picked.route.effort);
+  return result(turn, "pinned", picked.tier, route, gate.action === "new_task");
+}
+
+/** No usable classification: keep the current route, or fall back within its tier. */
+function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
+  const { lease, candidates, config } = turn.input;
+  if (lease && turn.current && turn.currentUsable) {
+    // A hold is not a decisive lower decision, so it breaks any downgrade streak.
+    return result(turn, "hold", lease.tier, turn.current, newTask);
+  }
+  const tier = lease?.tier ?? "medium";
+  const picked = pickCandidate(candidates, tier);
+  if (!picked) return result(turn, "no_candidate", tier, config.baseline, true);
+  turn.notes.push(turn.current ? "current route ineligible" : "no lease; default tier");
+  return result(turn, turn.current ? "fallback" : "hold", picked.tier, picked.route, newTask || !lease);
+}
+
+function escalateOrHold(turn: Turn, incumbent: Incumbent, picked: Candidate, proposed: RouteRef, fresh: boolean) {
+  const check = switchCheck(turn, incumbent.route, proposed, "upgrade");
+  if (check.allow || !incumbent.usable) {
+    return result(turn, fresh ? "new_task" : "escalate", picked.tier, proposed, fresh);
+  }
+  turn.notes.push(`switch gate: ${check.reason}`);
+  return result(turn, "hold", incumbent.lease.tier, incumbent.route, fresh);
+}
+
+/** Downgrades need a streak of decisive lower decisions, a cold cache, and a cheaper horizon. */
+function decideDowngrade(turn: Turn, incumbent: Incumbent, picked: Candidate, proposed: RouteRef): Decision {
+  const { config, candidates, now } = turn.input;
+  const { lease, route, usable } = incumbent;
+  const streak = lease.lowerStreak + 1;
+  const warm = now - lease.lastMessageAt < config.warmCacheMs;
+  if (streak < config.downgradeStreak || warm) {
+    turn.notes.push(
+      warm
+        ? "downgrade blocked while prompt cache is warm"
+        : `downgrade streak ${String(streak)}/${String(config.downgradeStreak)}`,
+    );
+    const keep = usable ? route : (pickCandidate(candidates, lease.tier)?.route ?? proposed);
+    return result(turn, "downgrade_deferred", lease.tier, keep, true, streak);
+  }
+  const check = switchCheck(turn, route, proposed, "downgrade");
+  if (!check.allow && usable) {
+    turn.notes.push(`switch gate: ${check.reason}`);
+    return result(turn, "downgrade_deferred", lease.tier, route, true, streak);
+  }
+  return result(turn, "downgrade", picked.tier, proposed, true);
+}
+
+function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | undefined): Decision {
+  const { candidates, config, gate } = turn.input;
+  const picked = pickCandidate(candidates, desiredTier);
+  if (!picked) return result(turn, "no_candidate", desiredTier, config.baseline, true);
+  const proposed = withEffort(picked.route, turn.desiredEffort);
+  const hard = gate.action === "new_task" && gate.hardBoundary !== undefined;
+  if (!incumbent || hard) return result(turn, "new_task", picked.tier, proposed, true);
+
+  const { lease, route, usable } = incumbent;
+  if (tierIndex(picked.tier) < tierIndex(lease.tier)) return decideDowngrade(turn, incumbent, picked, proposed);
+  // Same tier: keep the incumbent model when it is still eligible (no needless cache loss).
+  if (picked.tier === lease.tier && usable) {
+    const keep = withEffort(route, turn.desiredEffort);
+    const allowed = switchCheck(turn, route, keep, "lateral").allow;
+    return result(turn, "new_task", lease.tier, allowed ? keep : route, true);
+  }
+  return escalateOrHold(turn, incumbent, picked, proposed, true);
+}
+
+/** Same task: the tier only rises; otherwise stay, or fall back within the tier. */
+function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): Decision {
+  const { candidates, config } = turn.input;
+  const { lease, route, usable } = incumbent;
+  if (tierIndex(desiredTier) > tierIndex(lease.tier)) {
+    const picked = pickCandidate(candidates, desiredTier);
+    if (picked && tierIndex(picked.tier) > tierIndex(lease.tier)) {
+      return escalateOrHold(turn, incumbent, picked, withEffort(picked.route, turn.desiredEffort), false);
+    }
+  }
+  if (usable) return result(turn, "continue", lease.tier, route, false, lease.lowerStreak);
+  const replacement = pickCandidate(candidates, lease.tier);
+  if (!replacement) return result(turn, "no_candidate", lease.tier, config.baseline, false);
+  turn.notes.push("current route ineligible");
+  return result(turn, "fallback", replacement.tier, withEffort(replacement.route, route.effort), false);
+}
+
+/**
+ * The single decision point for user turns. Precedence: pin → no classification (hold) →
+ * new task (free upward, streak-gated downward) → same task (tier only rises). Pure: same input,
+ * same output.
+ */
+export function decide(input: DecideInput): Decision {
+  const turn = prepareTurn(input);
+  if (input.pin?.tier) return decidePinned(turn, input.pin.tier);
+  const newTask = isNewTask(turn);
+  if (!turn.desiredTier) return decideWithoutFeatures(turn, newTask);
+  const incumbent: Incumbent | undefined =
+    input.lease && turn.current ? { lease: input.lease, route: turn.current, usable: turn.currentUsable } : undefined;
+  if (newTask || !incumbent) return decideNewTask(turn, turn.desiredTier, incumbent);
+  return decideSameTask(turn, turn.desiredTier, incumbent);
+}
+
+/** Route for compaction and other out-of-loop requests: cheapest eligible tier. */
+export function decideDirect(candidates: readonly Candidate[], baseline: RouteRef): RouteRef {
+  return pickCandidate(candidates, "micro")?.route ?? baseline;
+}
+
+/**
+ * Next route after a failed request: the next eligible candidate in the lease tier (same model's
+ * other endpoints come first by config order), else the nearest tier.
+ */
+export function decideRetry(
+  candidates: readonly Candidate[],
+  lease: Lease | undefined,
+  failed: RouteRef,
+  baseline: RouteRef,
+): { route: RouteRef; exhausted: boolean } {
+  const tier = lease?.tier ?? "medium";
+  const remaining = candidates.filter(
+    (c) => !(c.route.provider === failed.provider && c.route.modelId === failed.modelId),
+  );
+  const picked = pickCandidate(remaining, tier);
+  if (!picked) return { route: baseline, exhausted: true };
+  const effort = lease && sameRoute(lease.route, failed) ? lease.route.effort : picked.route.effort;
+  return { route: { ...picked.route, effort }, exhausted: false };
+}

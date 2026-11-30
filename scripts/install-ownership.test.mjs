@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const extensions = ["clear", "effort", "markdown-backlinks", "subagents"];
+const extensions = ["clear", "effort", "markdown-backlinks", "router", "subagents"];
 
 async function fixture(context) {
   const directory = await mkdtemp(join(tmpdir(), "pi-installer-ownership-"));

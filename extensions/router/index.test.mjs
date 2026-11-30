@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import routerExtension from "./index.ts";
+
+/** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
+function model(provider, id, extra = {}) {
+  return {
+    provider,
+    id,
+    contextWindow: 200_000,
+    input: ["text", "image"],
+    cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 1.25 },
+    ...extra,
+  };
+}
+
+const CATALOG = [
+  model("openai-codex", "gpt-6.2-sol", { cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } }),
+  model("openai-codex", "gpt-6.1-terra"),
+  model("openai-codex", "gpt-6-luna", { cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.1 } }),
+  model("opencode-go", "kimi-k3.1-pro"),
+  model("opencode-go", "deepseek-v4-pro"),
+  model("opencode-go", "kimi-k3"),
+  model("opencode-go", "glm-5.3"),
+  model("opencode-go", "qwen3.8-flash", { cost: { input: 0.3, output: 1, cacheRead: 0.03, cacheWrite: 0.3 } }),
+  model("opencode-go", "deepseek-v4.1-flash", { cost: { input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0.1 } }),
+];
+
+/** @param {string} choice */
+function answer(choice) {
+  return { type: "choice", choice, probabilities: { [choice]: 0.95 }, confidence: 0.95 };
+}
+
+/**
+ * @param {{ answers?: Record<string, any>, authed?: string[] }} [options]
+ * @returns {any}
+ */
+function harness(options = {}) {
+  const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+  const authed = new Set(options.authed ?? ["openai-codex", "opencode-go", "opencode"]);
+  /** @type {Record<string, Function[]>} */
+  const handlers = {};
+  /** @type {any} */
+  let virtualModel;
+  /** @type {any} */
+  let command;
+  /** @type {any[]} */
+  const entries = [];
+  /** @type {Record<string, string | undefined>} */
+  const status = {};
+  /** @type {string[]} */
+  const notes = [];
+  let classifyCalls = 0;
+  const pi = {
+    registerVirtualModel: (/** @type {any} */ definition) => {
+      virtualModel = definition;
+    },
+    registerCommand: (/** @type {string} */ name, /** @type {any} */ options) => {
+      command = { name, ...options };
+    },
+    on: (/** @type {string} */ event, /** @type {Function} */ handler) => {
+      (handlers[event] ??= []).push(handler);
+    },
+    appendEntry: (/** @type {string} */ customType, /** @type {any} */ data) => {
+      entries.push({ type: "custom", customType, data });
+    },
+  };
+  const ctx = {
+    cwd: agentDir,
+    model: { provider: "router", id: "auto" },
+    getContextUsage: () => ({ tokens: 30_000, contextWindow: 200_000, percent: 15 }),
+    ui: {
+      setStatus: (/** @type {string} */ key, /** @type {string | undefined} */ text) => {
+        status[key] = text;
+      },
+      notify: (/** @type {string} */ message) => notes.push(message),
+    },
+    sessionManager: { getBranch: () => entries },
+    modelRegistry: {
+      find: (/** @type {string} */ provider, /** @type {string} */ id) =>
+        CATALOG.find((m) => m.provider === provider && m.id === id),
+      hasConfiguredAuth: (/** @type {any} */ m) => authed.has(m.provider),
+      getProviderAuthStatus: (/** @type {string} */ provider) => ({ configured: authed.has(provider) }),
+      findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
+        provider,
+        id,
+      }),
+      classify: async () => {
+        classifyCalls++;
+        return { stopReason: "stop", answers: options.answers ?? {} };
+      },
+      streamSimple: () => ({ result: async () => ({ stopReason: "error", errorMessage: "unused", content: [] }) }),
+    },
+  };
+  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: () => 1_000_000_000 });
+  const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
+    for (const handler of handlers[event] ?? []) await handler(payload, ctx);
+  };
+  return {
+    agentDir,
+    ctx,
+    entries,
+    status,
+    notes,
+    fire,
+    get classifyCalls() {
+      return classifyCalls;
+    },
+    virtualModel: () => virtualModel,
+    command: () => command,
+    /** @param {Record<string, any>} request */
+    route: (request) => virtualModel.route({ thinkingLevel: "off", messages: [], ...request }, ctx),
+    /** @param {string} text */
+    user: (text) => [{ role: "user", content: text }],
+  };
+}
+
+const IMPLEMENT = {
+  intent: answer("implement"),
+  horizon: answer("multi_step"),
+  risk: answer("low"),
+  continuity: answer("new"),
+};
+
+describe("router extension", () => {
+  it("registers router/auto and /route", () => {
+    const h = harness();
+    assert.equal(h.virtualModel().provider, "router");
+    assert.equal(h.virtualModel().id, "auto");
+    assert.equal(h.command().name, "route");
+  });
+
+  it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(route.model.id, "gpt-6.2-sol");
+    assert.equal(route.thinkingLevel, "medium");
+    assert.match(h.status.router ?? "", /shadow → would medium:kimi-k3@medium/);
+    assert.equal(route.state.lease.tier, "medium");
+  });
+
+  it("applies decisions in active mode and keeps continuations on the previous model", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    assert.deepEqual(h.entries.at(-1)?.data, { mode: "active", pin: {} });
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/kimi-k3");
+    const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
+    const next = await h.route({ reason: "continuation", previous, state: route.state });
+    assert.equal(next.model, route.model);
+    assert.equal(next.state, undefined);
+  });
+
+  it("restores session settings from the branch", async () => {
+    const h = harness();
+    h.entries.push({
+      type: "custom",
+      customType: "router-settings",
+      data: { mode: "active", pin: { tier: "high", effort: "xhigh" } },
+    });
+    await h.fire("session_start", { reason: "resume" });
+    const route = await h.route({ reason: "user", messages: h.user("hi") });
+    assert.equal(route.model.id, "gpt-6.2-sol");
+    assert.equal(route.thinkingLevel, "xhigh");
+  });
+
+  it("routes compaction requests to the cheapest tier", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "direct" });
+    assert.equal(route.model.id, "deepseek-v4.1-flash");
+  });
+
+  it("holds the whole quota group after a quota error and falls back across providers", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    assert.equal(retry.model.provider, "openai-codex");
+    await h.fire("session_shutdown");
+    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
+    assert.ok(quota.cooldowns["group:opencode-go"]);
+  });
+
+  it("drops candidates without credentials and reports them", async () => {
+    const h = harness({ answers: IMPLEMENT, authed: ["openai-codex"] });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(route.model.provider, "openai-codex");
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/kimi-k3 \(no credentials\)/);
+    assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
+  });
+
+  it("reuses the classification started by the input hook", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("input", { text: "add a retry flag across the client", source: "interactive" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(h.classifyCalls, 1);
+  });
+
+  it("skips the classifier when the rules pre-pass settles the turn", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: first.state },
+    });
+    const calls = h.classifyCalls;
+    await h.fire("input", { text: "go ahead", source: "interactive" });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(h.classifyCalls, calls);
+    assert.equal(next.state.lease.taskId, first.state.lease.taskId);
+  });
+
+  it("writes JSONL route events without prompt text", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("secret prompt text") });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const log = readFileSync(join(h.agentDir, "router", "events.jsonl"), "utf8");
+    assert.match(log, /"kind":"route"/);
+    assert.doesNotMatch(log, /secret prompt text/);
+  });
+
+  it("reads project config from .pi/router.json", async () => {
+    const h = harness();
+    const projectDir = join(h.agentDir, ".pi");
+    (await import("node:fs")).mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(projectDir, "router.json"),
+      JSON.stringify({ mode: "active", baseline: { provider: "openai-codex", modelId: "gpt-6-luna", effort: "low" } }),
+    );
+    await h.fire("session_start", { reason: "startup" });
+    const route = await h.route({ reason: "direct" });
+    assert.equal(route.model.id, "deepseek-v4.1-flash");
+  });
+});
+
+describe("Pi contract canary", () => {
+  it("still exposes the APIs the router relies on", () => {
+    const root = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))));
+    const virtualModels = readFileSync(join(root, "dist/core/virtual-models.d.ts"), "utf8");
+    assert.match(virtualModels, /ModelRouteReason = "user" \| "continuation" \| "retry" \| "direct"/);
+    assert.match(virtualModels, /failed\?:/);
+    const registry = readFileSync(join(root, "dist/core/model-registry.d.ts"), "utf8");
+    assert.match(registry, /classify\(model: ClassifierModel/);
+    assert.match(registry, /findOfType</);
+    assert.match(registry, /getProviderAuthStatus\(provider: string\)/);
+    const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
+    assert.match(types, /registerVirtualModel<TState/);
+    assert.match(types, /on\(event: "after_provider_response"/);
+    assert.match(types, /streamingBehavior\?: "steer" \| "followUp"/);
+  });
+});

@@ -1,5 +1,65 @@
 # Attribution
 
+## Model router (`extensions/router`)
+
+This section supersedes, for the router only, the "router … intentionally not adopted" notes in the subagent context
+mode and npm packaging sections below: a simplified router is now adopted from the sources listed here.
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout) `extensions/router/` and
+  `specs/routing-layer/`
+- Revision reviewed:
+  [`1453faf`](https://github.com/nigel-upstart/pi-buildout/commit/1453fafc11158421bb5ad46e91f1ff33cd662b41)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Copied and modified code: the continuation, discontinuity and same-task-operation regexes and the plan-then-implement
+rule of `deterministicBoundaryGate` (`core/lease.ts`); the provider quota-exhaustion error pattern (`core/fallback.ts`);
+the significant-reusable-cache threshold and the "cache resists a marginal task switch" rule; and the bounded,
+newest-first session synopsis (`core/synopsis.ts`, reduced to goals, outcomes, files and failed tools). Adapted ideas:
+an LLM classifier that only extracts task features while deterministic code maps them to an archetype and route;
+per-task leases with hard boundaries; a fresh-task classifier failure keeping the current route; the reconciliation rule
+that a switch must beat its cache-switch penalty; shadow/active modes with a `/route` command; JSONL telemetry without
+prompt text that drops to shadow on write failure; and a Pi contract canary test. Not adopted: the twenty-field feature
+schema and twelve archetypes (reduced to seven features and six archetypes), code-defined model policies and
+evidence/telemetry-learned ranking, secondary cross-vendor classifier reconciliation, reviewer sessions, plan
+validators, the safety-policy layer, prompt profiles and system-prompt compilation, xstate, OpenTelemetry spans,
+endpoint health probes, the `off` mode, and private packaging.
+
+- Source: [`alexei-led/pi-model-router`](https://github.com/alexei-led/pi-model-router)
+- Revision reviewed:
+  [`04a24b0`](https://github.com/alexei-led/pi-model-router/commit/04a24b09c3041d35cc805ecf819a06843b6c120f)
+- License: MIT
+
+Conceptual inspiration only, no code copied: explicit capability tiers bound to ordered fallback lists; the switch-cost
+horizon comparison (stay warm versus one cold request plus warm requests on the target); effort-only changes keeping the
+prompt cache; quota-group holds driven by `retry-after`; repeated-failure escalation keyed by a normalized error
+signature after an intervening edit. Not adopted: the custom provider wrapper, the tier × activity × phase matrix,
+advisor probability-mass selection, per-request background advice, session budget caps and inline prompt keywords.
+
+- Source: [`mraghakhani/pi-triage-router`](https://github.com/mraghakhani/pi-triage-router)
+- Revision reviewed:
+  [`7e93e36`](https://github.com/mraghakhani/pi-triage-router/commit/7e93e36af34bf1e5414a32a2aac8d053307cf976)
+- License: MIT
+
+Conceptual inspiration only, no code copied: routing through Pi's virtual-model `route()` hook, one pure decision
+function returning a reason code, sending `direct` (compaction) requests to the cheapest model, and context-window
+eligibility. Not adopted: the local ONNX classifier, benchmark/price scoring, OpenRouter price caches and the dashboard.
+
+- Source: [`green-dalii/pi-shift-router`](https://github.com/green-dalii/pi-shift-router)
+- Revision reviewed:
+  [`ee8b627`](https://github.com/green-dalii/pi-shift-router/commit/ee8b627eafb045e080814a04e068c97ab52b240a)
+- License: MIT
+
+Conceptual inspiration only, no code copied: the expected-value escalation threshold θ = 1/R; treating low-confidence or
+missing classifier answers as a hold; asymmetric stickiness (up immediately, down only after consecutive decisive lower
+decisions); blocking downgrades while the prompt cache is warm; and exponential cooldowns (×4) cleared by a successful
+response, starting 4xx failures further up the ladder. Changed here: the cap is one week instead of six hours, because
+providers enforce weekly limits. Not adopted: the eco/default/sport presets (R is fixed at 3), event-driven `setModel`
+switching, the two-tier fast/smart model, orchestration mode, acceptance audits, savings reports and session profiles.
+
+- Pi virtual models and classifiers: `@earendil-works/pi-coding-agent` 1.6.0 `docs/virtual-models.md` and
+  `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
+- OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
+
 ## Published-package skills smoke tests
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)

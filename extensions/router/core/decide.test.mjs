@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { DEFAULT_CONFIG } from "./config.ts";
+import { decide, decideDirect, decideRetry, pickCandidate, targetTier } from "./decide.ts";
+
+/** Catalog price per tier: higher tiers cost more. */
+const PRICE = {
+  micro: { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125 },
+  low: { input: 0.5, cacheRead: 0.05, cacheWrite: 0.625 },
+  medium: { input: 1, cacheRead: 0.1, cacheWrite: 1.25 },
+  high: { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
+};
+
+/**
+ * Two candidates per tier; provider "a" models are listed first.
+ * @param {Record<string, any>} [overrides]
+ * @returns {any[]}
+ */
+function candidates(overrides = {}) {
+  const tiers = ["micro", "low", "medium", "high"];
+  return tiers.flatMap((tier) =>
+    ["a", "b"].map((provider, index) => {
+      const key = `${provider}/${tier}`;
+      return {
+        route: { provider, modelId: tier, effort: "medium" },
+        tier,
+        index,
+        eligible: true,
+        multiplier: 1,
+        price: /** @type {Record<string, any>} */ (PRICE)[tier],
+        ...overrides[key],
+      };
+    }),
+  );
+}
+
+/** @param {string} intent @param {string} horizon @param {Record<string, any>} [extra] @returns {any} */
+function features(intent, horizon, extra = {}) {
+  return {
+    intent,
+    horizon,
+    risk: "low",
+    contextShape: "repo_local",
+    toolDependence: "light",
+    continuity: "uncertain",
+    confidence: 0.9,
+    source: "classifier",
+    ...extra,
+  };
+}
+
+/** @param {string} tier @param {Record<string, any>} [extra] @returns {any} */
+function lease(tier, extra = {}) {
+  return {
+    version: 1,
+    taskId: "t1",
+    startedAt: 0,
+    archetype: "standard",
+    intent: "implement",
+    tier,
+    route: { provider: "a", modelId: tier, effort: "medium" },
+    lowerStreak: 0,
+    failureSignatures: [],
+    lastMessageAt: 0,
+    ...extra,
+  };
+}
+
+/** @param {Record<string, any>} input */
+function run(input) {
+  return decide({
+    config: DEFAULT_CONFIG,
+    now: 1_000_000_000,
+    lease: undefined,
+    gate: { action: "new_task", reason: "test" },
+    features: undefined,
+    candidates: candidates(),
+    context: { tokens: 10_000, cachedShare: 0.8 },
+    newTaskId: "t2",
+    ...input,
+  });
+}
+
+describe("targetTier", () => {
+  it("is micro for a confident one-reply answer", () => {
+    assert.equal(targetTier(features("answer", "one_reply"), DEFAULT_CONFIG).tier, "micro");
+  });
+
+  it("escalates when P(higher) clears 1/R even if it is not the argmax", () => {
+    const f = features("answer", "one_reply", {
+      distributions: { intent: { answer: 0.6, plan: 0.4 }, horizon: { one_reply: 0.6, large: 0.4 } },
+    });
+    // P(high) = 1 - 0.6*0.6 = 0.64 ≥ 1/3
+    assert.equal(targetTier(f, DEFAULT_CONFIG).tier, "high");
+    // P(high) = 0.2 stays below θ = 1/3
+    const g = features("answer", "one_reply", { distributions: { horizon: { one_reply: 0.8, large: 0.2 } } });
+    assert.equal(targetTier(g, DEFAULT_CONFIG).tier, "micro");
+  });
+});
+
+describe("decide", () => {
+  it("starts a new task on the target tier's first candidate with the archetype effort", () => {
+    const d = run({ features: features("implement", "multi_step") });
+    assert.equal(d.reason, "new_task");
+    assert.deepEqual(d.route, { provider: "a", modelId: "medium", effort: "medium" });
+    assert.equal(d.lease.taskId, "t2");
+    assert.equal(d.archetype, "standard");
+  });
+
+  it("is deterministic for identical input", () => {
+    const input = { features: features("review", "short") };
+    assert.deepEqual(run(input), run(input));
+  });
+
+  it("pins tier and effort over any classification", () => {
+    const d = run({ features: features("answer", "one_reply"), pin: { tier: "high", effort: "max" } });
+    assert.equal(d.reason, "pinned");
+    assert.deepEqual(d.route, { provider: "a", modelId: "high", effort: "max" });
+  });
+
+  it("holds the current route when the classifier gives nothing", () => {
+    const d = run({ lease: lease("medium"), gate: { action: "classify", reason: "x" } });
+    assert.equal(d.reason, "hold");
+    assert.equal(d.route.modelId, "medium");
+  });
+
+  it("treats low-confidence answers as a hold, never a downgrade", () => {
+    const d = run({
+      lease: lease("high"),
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply", { confidence: 0.2, continuity: "new" }),
+    });
+    assert.equal(d.reason, "hold");
+    assert.equal(d.tier, "high");
+  });
+
+  it("never lowers the tier within the same task", () => {
+    const d = run({
+      lease: lease("high"),
+      gate: { action: "continue", reason: "x" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(d.reason, "continue");
+    assert.equal(d.tier, "high");
+  });
+
+  it("escalates within a task when the cold-cache penalty is worth it", () => {
+    const d = run({
+      lease: lease("low"),
+      gate: { action: "continue", reason: "x" },
+      features: features("plan", "large"),
+    });
+    assert.equal(d.reason, "escalate");
+    assert.equal(d.tier, "high");
+    assert.equal(d.lease.taskId, "t1");
+  });
+
+  it("holds an escalation when the switch penalty outweighs the rework risk", () => {
+    const expensive = candidates({ "a/high": { price: { input: 1000, cacheRead: 100, cacheWrite: 1000 } } });
+    const d = run({
+      lease: lease("low"),
+      gate: { action: "continue", reason: "x" },
+      features: features("answer", "large", {
+        distributions: { horizon: { large: 0.34, short: 0.66 }, intent: { answer: 1 } },
+      }),
+      candidates: expensive,
+      context: { tokens: 200_000, cachedShare: 0.99 },
+    });
+    assert.equal(d.reason, "hold");
+    assert.equal(d.tier, "low");
+  });
+
+  it("defers a downgrade until the streak is met and the cache is cold", () => {
+    const now = 1_000_000_000;
+    const first = run({
+      now,
+      lease: lease("high", { lastMessageAt: now - 10 * 60_000 }),
+      gate: { action: "new_task", reason: "x" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(first.reason, "downgrade_deferred");
+    assert.equal(first.lease.lowerStreak, 1);
+    const second = run({
+      now,
+      lease: { ...first.lease, lastMessageAt: now - 10 * 60_000 },
+      gate: { action: "new_task", reason: "x" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(second.reason, "downgrade");
+    assert.equal(second.tier, "micro");
+  });
+
+  it("resets the downgrade streak when the classifier holds", () => {
+    const d = run({ lease: lease("high", { lowerStreak: 1 }), gate: { action: "new_task", reason: "x" } });
+    assert.equal(d.reason, "hold");
+    assert.equal(d.lease.lowerStreak, 0);
+  });
+
+  it("blocks a downgrade while the prompt cache is warm", () => {
+    const now = 1_000_000_000;
+    const d = run({
+      now,
+      lease: lease("high", { lowerStreak: 5, lastMessageAt: now - 1_000 }),
+      gate: { action: "new_task", reason: "x" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(d.reason, "downgrade_deferred");
+    assert.ok(d.notes.some((note) => note.includes("warm")));
+  });
+
+  it("routes freely on a hard boundary", () => {
+    const d = run({
+      lease: lease("high", { lastMessageAt: 1_000_000_000 }),
+      gate: { action: "new_task", reason: "x", hardBoundary: "post_compaction" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(d.reason, "new_task");
+    assert.equal(d.tier, "micro");
+  });
+
+  it("keeps the incumbent model for a new task in the same tier", () => {
+    const d = run({
+      lease: lease("medium", { route: { provider: "b", modelId: "medium", effort: "medium" } }),
+      gate: { action: "new_task", reason: "x" },
+      features: features("implement", "multi_step"),
+    });
+    assert.equal(d.route.provider, "b");
+  });
+
+  it("honours a repeated-failure floor", () => {
+    const d = run({
+      lease: lease("low", { failureFloor: "medium" }),
+      gate: { action: "continue", reason: "x" },
+      features: features("implement", "short"),
+    });
+    assert.equal(d.tier, "medium");
+  });
+
+  it("falls back within the tier when the current route is ineligible", () => {
+    const d = run({
+      lease: lease("medium"),
+      gate: { action: "continue", reason: "x" },
+      features: features("implement", "short"),
+      candidates: candidates({ "a/medium": { eligible: false } }),
+    });
+    assert.equal(d.reason, "fallback");
+    assert.equal(d.route.provider, "b");
+  });
+
+  it("resists a marginal task switch when reusable cache is significant", () => {
+    const d = run({
+      lease: lease("high"),
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply", { continuity: "new", confidence: 0.7 }),
+      context: { tokens: 100_000, cachedShare: 0.9 },
+    });
+    assert.equal(d.reason, "continue");
+  });
+});
+
+describe("candidate ranking", () => {
+  it("lets quota tipping reorder within a tier", () => {
+    // The first candidate at 0.33 (80 % used) loses to the second at 1 / 2 = 0.5.
+    const c = candidates({ "a/medium": { multiplier: 0.33 } });
+    assert.equal(pickCandidate(c, "medium")?.route.provider, "b");
+  });
+
+  it("moves to the nearest higher tier when a tier is empty", () => {
+    const c = candidates({ "a/low": { eligible: false }, "b/low": { eligible: false } });
+    assert.equal(pickCandidate(c, "low")?.tier, "medium");
+  });
+
+  it("routes direct requests to the cheapest tier", () => {
+    assert.equal(decideDirect(candidates(), DEFAULT_CONFIG.baseline).modelId, "micro");
+  });
+
+  it("retries on the next candidate and reports exhaustion", () => {
+    /** @type {import("./types.ts").RouteRef} */
+    const failed = { provider: "a", modelId: "medium", effort: "high" };
+    const next = decideRetry(candidates(), lease("medium", { route: failed }), failed, DEFAULT_CONFIG.baseline);
+    assert.deepEqual(next, { route: { provider: "b", modelId: "medium", effort: "high" }, exhausted: false });
+    const none = decideRetry([], lease("medium"), failed, DEFAULT_CONFIG.baseline);
+    assert.equal(none.exhausted, true);
+  });
+});
