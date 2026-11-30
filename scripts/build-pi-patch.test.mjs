@@ -143,6 +143,9 @@ test("patch generation ignores global hooks and keeps canonical diff prefixes", 
   Object.assign(env, { HOME: home, XDG_CONFIG_HOME: home });
   execFileSync("git", ["config", "--file", config, "core.hooksPath", hooks], { env });
   execFileSync("git", ["config", "--file", config, "diff.noPrefix", "true"], { env });
+  // Newer Git also runs hooks registered directly in configuration, independent of core.hooksPath.
+  execFileSync("git", ["config", "--file", config, "hook.fixture.event", "prepare-commit-msg"], { env });
+  execFileSync("git", ["config", "--file", config, "hook.fixture.command", "exit 9"], { env });
   assert.equal(
     execFileSync("git", ["config", "--global", "--get", "core.hooksPath"], { env, encoding: "utf8" }).trim(),
     hooks,
