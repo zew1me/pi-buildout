@@ -2939,6 +2939,41 @@ test("session paths listed by active can be pasted into remove without expansion
   assert.deepEqual(calls.errors, []);
 });
 
+test("persisted absolute paths with whitespace are listed as operands that remove the same entry", async () => {
+  const [spaced, literal, plain] = ["/opt/team skills/review", "/opt/$UNSET/review notes", "/opt/plain/review"];
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      [spaced]: "",
+      [literal]: "",
+      [plain]: "",
+      "/agent/skills.json": JSON.stringify({ enabled: [spaced, plain] }),
+      "/agent/directory-skills.json": JSON.stringify({ "/work": { enabled: [literal] } }),
+    },
+  });
+  const resolvePath = env.resolvePath;
+  env.resolvePath = (input, cwd, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : resolvePath(input, cwd, options);
+  const cli = await runSkillsCommand(env, ["active"], { cwd: "/work", agentDir: "/agent" });
+  assert.deepEqual(cli.lines.slice(1), [`  global: ${spaced}`, `  global: ${plain}`, `  directory: ${literal}`]);
+
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  const lines = calls.output[0]?.split("\n").slice(1) ?? [];
+  assert.deepEqual(lines, [
+    "  global: file:///opt/team%20skills/review",
+    `  global: ${plain}`,
+    "  directory: file:///opt/%24UNSET/review%20notes",
+  ]);
+  for (const line of [lines[0], lines[2]]) {
+    const [scope, operand] = (line ?? "").trim().split(": ");
+    await handleSkillsInteractive(env, `/skills remove ${operand} --${scope}`, context);
+  }
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, "/agent/skills.json").enabled, [plain]);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {});
+});
+
 test("/skills add --session activates for the session and reloads", async () => {
   const { env } = withCatalog([{ name: "alpha", description: "First", filePath: "/pkg/alpha/SKILL.md" }]);
   /** @type {string[]} */

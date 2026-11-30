@@ -1121,11 +1121,37 @@ function runActiveCommand(
     { ...options, strict: true, onWarn: (message) => warnings.push(message) },
     false,
   );
-  const operand = ({ source, scope }: ActiveSkillEntry): string => {
-    if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) return source;
+  const baseOf = (scope: SkillScope): string | undefined =>
+    scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
+  /**
+   * A single-token `file://` operand for the stored entry, or undefined. It is offered only when `remove`
+   * would resolve it to the same entry key, so variable expansion and invalid or unresolvable entries keep
+   * their stored spelling. `$` is encoded because the slash command expands variables before decoding URLs.
+   */
+  const fileUrlOperand = ({ source, scope }: ActiveSkillEntry): string | undefined => {
+    const root = baseOf(scope);
+    if (!looksLikePath(source) || isFileUrl(source.trim()) || (scope !== "global" && root === undefined)) {
+      return undefined;
+    }
+    const context: EntryContext = { cwd: options.cwd, scope, root };
+    const key = normalizePersistedSource(env, source, context, "stored");
+    if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;
+    const url = env.toFileUrl(key).replaceAll("$", "%24");
+    return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
+  };
+  // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
+  const splitsInSession = (text: string): boolean => options.allowSession === true && /\s/.test(text);
+  const stored = (entry: ActiveSkillEntry): string =>
+    splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
+
+  const operand = (entry: ActiveSkillEntry): string => {
+    const { source, scope } = entry;
+    if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
+      return stored(entry);
+    }
     const value = expandEnvironmentVariables(env, source).value.trim();
-    if (value === "" || isAnchoredPath(env, value)) return source;
-    const root = scope === "directory" ? directoryKey : repoRoot;
+    if (value === "" || isAnchoredPath(env, value)) return stored(entry);
+    const root = baseOf(scope);
     if (root === undefined) return source;
 
     // `remove` resolves an operand against cwd, not the base of a stored entry. Show a path that names
