@@ -779,9 +779,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         await Promise.all(waits);
       }
       if (!current()) return false;
-      const { state, pendingMessages } = child.snapshot();
-      if (state === "stopped") return false;
-      if (state === "failed" || (state === "idle" && pendingMessages === 0)) return true;
+      if (child.snapshot().state === "stopped") return false;
+      // Same predicate as wait: an idle child still owing a descendant result has only an interim answer.
+      if (child.settled()) return true;
       // Queued or restarted work still belongs to this operation; keep watching instead of dropping it.
     }
   };

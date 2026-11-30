@@ -736,6 +736,22 @@ test("a wait that sees new work at refresh neither reports settled nor consumes 
   await lifecycle.session_shutdown?.({}, ctx);
 });
 
+test("the watcher does not push an interim answer while a descendant result is owed", async (t) => {
+  const { execute, sentMessages, ctx, lifecycle } = await harness(t, true);
+  await lifecycle.session_start?.({}, ctx);
+  let watcherWaits = 0;
+  // waitForIdle reports idle once (the race this guards), then stays pending like a still-owing child.
+  fixture.wait = (timeoutMs) =>
+    timeoutMs >= 3_600_000 && ++watcherWaits === 1 ? Promise.resolve(true) : new Promise(() => {});
+  await execute({ action: "create", task: "Task", model: "test/model", effort: "high", contextMode: "none" });
+  fixture.snapshot = { state: "idle", activeDescendants: 1, finalAssistantText: "interim" };
+  await settleTicks();
+  assert.equal(sentMessages.length, 0);
+  assert.equal(watcherWaits, 2, "the watcher resumes waiting");
+
+  await lifecycle.session_shutdown?.({}, ctx);
+});
+
 test("a wait that times out does not swallow the background push", async (t) => {
   const { execute, sentMessages, ctx, lifecycle } = await harness(t, true);
   await lifecycle.session_start?.({}, ctx);
