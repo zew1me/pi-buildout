@@ -36,6 +36,19 @@ Adapted the fork's empty hook directory and explicit `a/` and `b/` diff prefixes
 regression test reuses the fork's Git-serialized hook path containing `#`, with a separate fixture process. The fork's
 patch artifacts, version selection, and release tooling were not adopted.
 
+## Generic subagent signaling
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), revision
+  [`78234ea69545cb690098de05271904ca7e2817bc`](https://github.com/nigel-upstart/pi-buildout/pull/142) (#142), MIT
+  (Copyright 2026 Nigel Stuke; notice preserved in `LICENSE`).
+- Protocol reference: [`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents), MIT, v0.22.0
+  (`85a704cb8f35c96c0cabfa665b572bab296942e5`) and snapshot `ca93a5247e72e7053fcd10bea7125d6c4205f949`.
+
+Copied and adapted the fork's compatible protocol-2 ping/spawn/consume/stop handlers, isolated launch and bundled model
+validation, cancellation and terminal publication, docs, and tests. This is protocol compatibility, not copied tintinweb
+code. Pi's CLI, event bus, and bundled model catalog were API references only. Preserved the local pinned real-Pi
+fixture; no router consumer, profile or workflow management, scheduling, or worktree code was imported.
+
 ## Subagent wait results
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), revision
