@@ -260,7 +260,12 @@ describe("router extension", () => {
     await h.fire("session_start", { reason: "startup" });
     await h.route({ reason: "user", messages: h.user("secret prompt") });
     const path = join(h.agentDir, "router", "events.jsonl");
-    for (let attempt = 0; attempt < 100 && !existsSync(path); attempt++) {
+    // appendFile can create the file before the line lands: wait for the line itself.
+    for (
+      let attempt = 0;
+      attempt < 100 && !(existsSync(path) && readFileSync(path, "utf8").includes('"kind":"route"'));
+      attempt++
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     const log = readFileSync(path, "utf8");
