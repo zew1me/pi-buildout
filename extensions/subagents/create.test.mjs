@@ -81,8 +81,8 @@ const mocks = {
         return state === 'failed' || state === 'stopped' ||
           (state === 'idle' && pendingMessages === 0 && activeDescendants === 0);
       }
-      async steer(task) {}
-      async followUp(task) {}
+      async steer(task) { return true; }
+      async followUp(task) { return true; }
       async interrupt() {}
       waitForIdle(timeoutMs, signal) {
         if (f.wait) return f.wait(timeoutMs, signal);
