@@ -609,6 +609,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
       publishDescendants();
     });
   });
+  // Backstop: an abort or queue reset can drop a queued result without a message_start. Pi settles only after its
+  // queues drain, so anything still counted at settlement will never start a turn.
+  pi.on("agent_settled", () => {
+    if (deliveredBeforeTurn === 0) return;
+    setImmediate(() => {
+      deliveredBeforeTurn = 0;
+      publishDescendants();
+    });
+  });
 
   const assertCreationActive = () => {
     if (shuttingDown) throw new Error("Session shutdown interrupted subagent creation.");

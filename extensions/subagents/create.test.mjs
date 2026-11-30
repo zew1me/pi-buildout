@@ -1034,6 +1034,25 @@ test("a nested child extends its lineage and owes its parent each delegated resu
   });
 });
 
+test("a delivered result dropped from the queue stops being owed once the session settles", async (t) => {
+  await asNestedChild(["rootchild"], async () => {
+    const { execute, sentMessages, statuses, ctx, lifecycle } = await harness(t, true);
+    await lifecycle.session_start?.({}, ctx);
+    const resolvers = queuedWaits();
+    await execute({ action: "create", task: "Grandchild", model: "test/model", effort: "high", contextMode: "none" });
+    fixture.snapshot = { state: "idle", finalAssistantText: "Grandchild answer" };
+    resolvers[0]?.(true);
+    await settleTicks(() => sentMessages.length > 0);
+    assert.equal(statuses.length, 1);
+
+    // An abort cleared the queued follow-up, so its message_start never comes.
+    lifecycle.agent_settled?.({}, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: undefined });
+    await lifecycle.session_shutdown?.({}, ctx);
+  });
+});
+
 test("a delegated result consumed by wait stops being owed without a turn", async (t) => {
   await asNestedChild(["rootchild"], async () => {
     const { execute, statuses, ctx, lifecycle } = await harness(t, true);
