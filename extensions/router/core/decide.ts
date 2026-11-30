@@ -183,8 +183,7 @@ function prepareTurn(input: DecideInput): Turn {
   const archetype = features ? deriveArchetype(features.intent, features.horizon, features.risk) : undefined;
   const policy = archetype ? config.archetypes[archetype] : undefined;
   const target = features ? targetTier(features, config) : undefined;
-  let desiredTier = target ? maxTier(target.tier, policy?.tier ?? "micro") : undefined;
-  if (desiredTier && lease?.failureFloor) desiredTier = maxTier(desiredTier, lease.failureFloor);
+  const desiredTier = target ? maxTier(target.tier, policy?.tier ?? "micro") : undefined;
   const current = lease?.route;
   return {
     input,
@@ -254,8 +253,9 @@ function decideDowngrade(turn: Turn, incumbent: Incumbent, picked: Candidate, pr
         ? "downgrade blocked while prompt cache is warm"
         : `downgrade streak ${String(streak)}/${String(config.downgradeStreak)}`,
     );
-    const keep = usable ? route : (pickCandidate(candidates, lease.tier)?.route ?? proposed);
-    return result(turn, "downgrade_deferred", lease.tier, keep, true, streak);
+    if (usable) return result(turn, "downgrade_deferred", lease.tier, route, true, streak);
+    const replacement = pickCandidate(candidates, lease.tier) ?? picked;
+    return result(turn, "downgrade_deferred", replacement.tier, replacement.route, true, streak);
   }
   const check = switchCheck(turn, route, proposed, "downgrade");
   if (!check.allow && usable) {
@@ -314,7 +314,9 @@ export function decide(input: DecideInput): Decision {
   const incumbent: Incumbent | undefined =
     input.lease && turn.current ? { lease: input.lease, route: turn.current, usable: turn.currentUsable } : undefined;
   if (newTask || !incumbent) return decideNewTask(turn, turn.desiredTier, incumbent);
-  return decideSameTask(turn, turn.desiredTier, incumbent);
+  // A repeated-failure floor applies only while the same task continues.
+  const floor = incumbent.lease.failureFloor;
+  return decideSameTask(turn, floor ? maxTier(turn.desiredTier, floor) : turn.desiredTier, incumbent);
 }
 
 /** Route for compaction and other out-of-loop requests: cheapest eligible tier. */

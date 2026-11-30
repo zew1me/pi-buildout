@@ -170,12 +170,25 @@ function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void
   }
 }
 
-function parseBudgets(value: unknown): Partial<Record<QuotaWindow, number>> {
+/** Parses budgets; an invalid window keeps the previous budget for it and warns. */
+function parseBudgets(
+  value: unknown,
+  previous: Partial<Record<QuotaWindow, number>>,
+  where: string,
+  warn: Warn,
+): Partial<Record<QuotaWindow, number>> {
   const budgets: Partial<Record<QuotaWindow, number>> = {};
-  if (!isObject(value)) return budgets;
+  if (value !== undefined && !isObject(value)) warn(`${where}.budgets must be an object`);
+  const source = isObject(value) ? value : {};
   for (const window of QUOTA_WINDOWS) {
-    const budget = positiveNumber(value[window]);
+    const raw = source[window];
+    const budget = positiveNumber(raw);
+    const kept = previous[window];
     if (budget !== undefined) budgets[window] = budget;
+    else {
+      if (raw !== undefined) warn(`${where}.budgets.${window} must be a positive number`);
+      if (raw !== undefined && kept !== undefined) budgets[window] = kept;
+    }
   }
   return budgets;
 }
@@ -191,7 +204,17 @@ function applyQuotaGroups(config: RouterConfig, value: unknown, warn: Warn): voi
       warn(`quota group ${name} needs a providers string array`);
       continue;
     }
-    config.quotaGroups[name] = { providers: providers, budgets: parseBudgets(group.budgets) };
+    const members = providers;
+    // A configured group claims its providers from every other group, so its budgets apply.
+    for (const [other, existing] of Object.entries(config.quotaGroups)) {
+      if (other === name) continue;
+      config.quotaGroups[other] = { ...existing, providers: existing.providers.filter((p) => !members.includes(p)) };
+    }
+    const previous = config.quotaGroups[name]?.budgets ?? {};
+    config.quotaGroups[name] = {
+      providers: members,
+      budgets: parseBudgets(group.budgets, previous, `quotaGroups.${name}`, warn),
+    };
   }
 }
 

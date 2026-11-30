@@ -154,7 +154,11 @@ export function applyCooldown(
   const wait = Math.min(COOLDOWN_CAP_MS, Math.max(backoffMs(streak), options.retryAfterMs ?? 0));
   return {
     ...state,
-    cooldowns: { ...state.cooldowns, [key]: { until: options.now + wait, streak, reason: options.reason } },
+    cooldowns: {
+      ...state.cooldowns,
+      // Never shorten a longer hold already in place (e.g. a retry-after or weekly limit).
+      [key]: { until: Math.max(previous?.until ?? 0, options.now + wait), streak, reason: options.reason },
+    },
   };
 }
 

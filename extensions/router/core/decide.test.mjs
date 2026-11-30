@@ -236,6 +236,30 @@ describe("decide", () => {
     assert.equal(d.tier, "medium");
   });
 
+  it("drops the failure floor across a hard boundary", () => {
+    const d = run({
+      lease: lease("low", { failureFloor: "high" }),
+      gate: { action: "new_task", reason: "x", hardBoundary: "post_compaction" },
+      features: features("implement", "short"),
+    });
+    assert.equal(d.tier, "low");
+    assert.equal(d.lease.failureFloor, undefined);
+  });
+
+  it("records the replacement's own tier when a deferred downgrade cannot keep the incumbent", () => {
+    const now = 1_000_000_000;
+    const d = run({
+      now,
+      lease: lease("high", { lastMessageAt: now }),
+      gate: { action: "new_task", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } }),
+    });
+    assert.equal(d.reason, "downgrade_deferred");
+    assert.equal(d.tier, "medium");
+    assert.equal(d.route.modelId, "medium");
+  });
+
   it("falls back within the tier when the current route is ineligible", () => {
     const d = run({
       lease: lease("medium"),

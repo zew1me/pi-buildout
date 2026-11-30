@@ -24,7 +24,14 @@ export class JsonlTelemetry {
   async append(event: RouterEvent): Promise<boolean> {
     if (!this.path) return true;
     const write = async () => {
-      this.ready ??= mkdir(dirname(this.path), { recursive: true }).then(() => undefined);
+      this.ready ??= mkdir(dirname(this.path), { recursive: true }).then(
+        () => undefined,
+        (error: unknown) => {
+          // Let a later append retry directory creation.
+          this.ready = undefined;
+          throw error;
+        },
+      );
       await this.ready;
       await appendFile(this.path, `${JSON.stringify(event)}\n`, "utf8");
       return true;

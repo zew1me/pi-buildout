@@ -7,7 +7,7 @@ import { deriveArchetype, probabilityAtLeast } from "./archetype.ts";
 import { DEFAULT_CONFIG, loadConfig, mergeConfigLayer, quotaGroupFor } from "./config.ts";
 import { classifyFailure, failureSignature } from "./fallback.ts";
 import { rulesFeatures } from "./features.ts";
-import { boundaryGate } from "./lease.ts";
+import { boundaryGate, normalizeRouterState } from "./lease.ts";
 import { evaluateSwitch } from "./switch-cost.ts";
 
 describe("archetypes", () => {
@@ -81,9 +81,31 @@ describe("config", () => {
     assert.equal(warnings.length, 1);
   });
 
+  it("lets a configured quota group claim providers and keeps budgets on invalid values", () => {
+    const first = mergeConfigLayer(
+      DEFAULT_CONFIG,
+      { quotaGroups: { go: { providers: ["opencode-go"], budgets: { week: 100 } } } },
+      "a",
+    ).config;
+    assert.equal(quotaGroupFor(first, "opencode-go"), "go");
+    const { config, warnings } = mergeConfigLayer(
+      first,
+      { quotaGroups: { go: { providers: ["opencode-go"], budgets: { week: "ten", fiveHour: 5 } } } },
+      "b",
+    );
+    assert.deepEqual(config.quotaGroups.go?.budgets, { week: 100, fiveHour: 5 });
+    assert.match(warnings[0] ?? "", /b: quotaGroups\.go\.budgets\.week/);
+  });
+
   it("resolves quota groups by provider", () => {
     assert.equal(quotaGroupFor(DEFAULT_CONFIG, "openai"), "openai-api");
     assert.equal(quotaGroupFor(DEFAULT_CONFIG, "unknown"), "unknown");
+  });
+});
+
+describe("router state", () => {
+  it("treats a null lease as no lease", () => {
+    assert.deepEqual(normalizeRouterState({ version: 1, lease: null }), { version: 1 });
   });
 });
 

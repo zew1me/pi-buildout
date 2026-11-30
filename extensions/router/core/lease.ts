@@ -31,10 +31,11 @@ export type HardBoundary =
 export function normalizeRouterState(value: unknown): RouterState {
   if (typeof value !== "object" || value === null) return { version: 1 };
   const state = value as { version?: unknown; lease?: unknown };
-  const lease = state.lease as Partial<Lease> | undefined;
+  const lease = state.lease as Partial<Lease> | null | undefined;
   const valid =
     state.version === 1 &&
     typeof lease === "object" &&
+    lease !== null &&
     lease.version === 1 &&
     typeof lease.taskId === "string" &&
     typeof lease.route === "object";

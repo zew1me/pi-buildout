@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -237,8 +237,15 @@ describe("router extension", () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
     await h.route({ reason: "user", messages: h.user("secret prompt text") });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const log = readFileSync(join(h.agentDir, "router", "events.jsonl"), "utf8");
+    const path = join(h.agentDir, "router", "events.jsonl");
+    for (
+      let attempt = 0;
+      attempt < 100 && !(existsSync(path) && readFileSync(path, "utf8").includes('"kind":"route"'));
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const log = readFileSync(path, "utf8");
     assert.match(log, /"kind":"route"/);
     assert.doesNotMatch(log, /secret prompt text/);
   });

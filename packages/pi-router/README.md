@@ -8,4 +8,5 @@ Install with:
 pi install npm:@zew1me/pi-router@alpha
 ```
 
-See [`extensions/router/README.md`](../../extensions/router/README.md) for configuration.
+See [`extensions/router/README.md`](https://github.com/zew1me/pi-buildout/blob/main/extensions/router/README.md) for
+configuration.

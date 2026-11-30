@@ -390,7 +390,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
     recordFailure(failedRoute, errorMessage, failed.message.timestamp, ctx);
     if (mode() !== "active") return { model: failed.model, thinkingLevel: failed.thinkingLevel ?? "medium" };
-    const next = decideRetry(candidatesFor(ctx, false), state.lease, failedRoute, config.baseline);
+    const needsImage = lastUser(request.messages).image;
+    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline);
     const resolved = resolve(ctx, next.route, {
       model: failed.model,
       ...(failed.thinkingLevel ? { thinkingLevel: failed.thinkingLevel } : {}),

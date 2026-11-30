@@ -93,6 +93,12 @@ describe("cooldowns", () => {
     assert.equal(state.cooldowns["a/m"]?.until, 10 * HOUR);
   });
 
+  it("never shortens a longer hold already in place", () => {
+    let state = applyCooldown(emptyQuotaState(), "k", { now: 0, reason: "quota", retryAfterMs: 10 * HOUR });
+    state = applyCooldown(state, "k", { now: 1_000, reason: "x" });
+    assert.equal(state.cooldowns.k?.until, 10 * HOUR);
+  });
+
   it("starts client errors further up the ladder", () => {
     const state = applyCooldown(emptyQuotaState(), "k", { now: 0, reason: "x", initialStep: 2 });
     assert.equal(state.cooldowns.k?.until, 16 * 60_000);
