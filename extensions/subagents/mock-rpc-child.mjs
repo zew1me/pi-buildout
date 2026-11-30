@@ -17,6 +17,8 @@ let heldAbort;
 let nextQueueDisposition;
 /** Delays get_state replies so a test can hold open the gap before a confirmation arrives. */
 let stateReplyDelayMs = 0;
+/** Rejects the next get_state request once, as a timed-out or failed confirmation would. */
+let failNextState = false;
 /** Writes the next get_state reply and the run's completion in one stdout chunk. */
 let settleWithStateReply = false;
 
@@ -188,6 +190,11 @@ function handleGetState(command) {
     process.stdout.write(lines.map((line) => JSON.stringify(line) + "\n").join(""));
     return;
   }
+  if (failNextState) {
+    failNextState = false;
+    send({ id: command.id, type: "response", command: "get_state", success: false, error: "mock state failure" });
+    return;
+  }
   const reply = () =>
     send({
       id: command.id,
@@ -323,6 +330,7 @@ input.on("line", (line) => {
             streaming = true;
             // Hold the confirmation past the resumed turn: only the parent's wait for it bridges the gap.
             stateReplyDelayMs = 300;
+            failNextState = String(command.message).includes("OWE_DESCENDANT_STATE_FAIL");
             owe(undefined);
             setTimeout(() => {
               send({ type: "agent_start" });

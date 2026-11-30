@@ -430,10 +430,17 @@ export class ManagedSubagent {
   }
 
   refresh(): Promise<void> {
+    return this.refreshState().then(() => undefined);
+  }
+
+  /** Resolves true once a get_state reply arrived: that reply is ordered after every event Pi wrote before it. */
+  private refreshState(): Promise<boolean> {
     return this.serializeControl(async () => {
-      if (this.state === "stopped" || this.state === "failed") return;
+      if (this.state === "stopped" || this.state === "failed") return true;
+      let confirmed = false;
       try {
         this.applyStateReply(await this.request({ type: "get_state" }, 3_000));
+        confirmed = true;
       } catch {
         // Cached state remains useful if a refresh races process shutdown.
       }
@@ -445,7 +452,15 @@ export class ManagedSubagent {
         // Older/custom RPC implementations may not expose stats.
       }
       this.touch();
+      return confirmed;
     });
+  }
+
+  // Hold the descendant guard until a get_state reply confirms ordering; a failed request proves nothing.
+  private async confirmDescendantClear(): Promise<void> {
+    for (let attempt = 0; !(await this.refreshState()); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, 50 * 2 ** attempt)));
+    }
   }
 
   private applyStateReply(response: Record<string, unknown>): void {
@@ -577,7 +592,7 @@ export class ManagedSubagent {
       // Pi runs extension handlers before writing the event, so the clear can precede the agent_start of the turn a
       // grandchild result just triggered. A get_state round trip is ordered after that turn's start.
       this.descendantConfirmations++;
-      void this.refresh().finally(() => {
+      void this.confirmDescendantClear().finally(() => {
         this.descendantConfirmations--;
         this.touch();
       });

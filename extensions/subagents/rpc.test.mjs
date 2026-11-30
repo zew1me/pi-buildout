@@ -994,6 +994,14 @@ test("a failed child settles even while it still reports owed descendants", asyn
   assert.equal(child.snapshot().state, "failed");
 });
 
+test("a failed descendant confirmation keeps the hold until a reply confirms ordering", async (t) => {
+  const child = owingChild("OWE_DESCENDANT_STATE_FAIL");
+  t.after(async () => child.stop());
+  await child.start();
+  assert.equal(await child.waitForIdle(2_000), true);
+  assert.equal(child.snapshot().finalAssistantText, "real-answer");
+});
+
 test("a get_state reply does not overwrite a settle parsed later in the same chunk", async (t) => {
   const child = owingChild("SETTLE_WITH_STATE");
   t.after(async () => child.stop());
