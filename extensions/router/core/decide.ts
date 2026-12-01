@@ -350,13 +350,14 @@ export function decideRetry(
   lease: Lease | undefined,
   failed: RouteRef,
   baseline: RouteRef,
-): { route: RouteRef; exhausted: boolean } {
+): { route: RouteRef; tier: Tier; exhausted: boolean } {
   const tier = lease?.tier ?? "medium";
   const remaining = candidates.filter(
     (c) => !(c.route.provider === failed.provider && c.route.modelId === failed.modelId),
   );
   const picked = pickCandidate(remaining, tier);
-  if (!picked) return { route: baseline, exhausted: true };
+  if (!picked) return { route: baseline, tier, exhausted: true };
   const effort = lease && sameRoute(lease.route, failed) ? lease.route.effort : picked.route.effort;
-  return { route: { ...picked.route, effort }, exhausted: false };
+  // Within a task the tier only rises: keep an escalation, but a fallback to a lower tier keeps the task's tier.
+  return { route: { ...picked.route, effort }, tier: maxTier(tier, picked.tier), exhausted: false };
 }

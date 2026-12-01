@@ -316,8 +316,24 @@ describe("candidate ranking", () => {
     /** @type {import("./types.ts").RouteRef} */
     const failed = { provider: "a", modelId: "medium", effort: "high" };
     const next = decideRetry(candidates(), lease("medium", { route: failed }), failed, DEFAULT_CONFIG.baseline);
-    assert.deepEqual(next, { route: { provider: "b", modelId: "medium", effort: "high" }, exhausted: false });
+    assert.deepEqual(next, {
+      route: { provider: "b", modelId: "medium", effort: "high" },
+      tier: "medium",
+      exhausted: false,
+    });
     const none = decideRetry([], lease("medium"), failed, DEFAULT_CONFIG.baseline);
     assert.equal(none.exhausted, true);
+  });
+
+  it("keeps a retry escalation in the lease tier, but never lowers it", () => {
+    /** @type {import("./types.ts").RouteRef} */
+    const failed = { provider: "a", modelId: "medium", effort: "medium" };
+    const up = decideRetry(candidates({ "b/medium": { eligible: false } }), lease("medium"), failed, failed);
+    assert.equal(up.route.modelId, "high");
+    assert.equal(up.tier, "high");
+    const highOnly = candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } });
+    const down = decideRetry(highOnly, lease("high", { route: { ...failed, modelId: "high" } }), failed, failed);
+    assert.equal(down.route.modelId, "medium");
+    assert.equal(down.tier, "high");
   });
 });

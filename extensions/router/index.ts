@@ -413,7 +413,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       { kind: "outcome", outcome: "fallback", failed: failedRoute, next: resolved.route, exhausted: next.exhausted },
       ctx,
     );
-    const lease = state.lease ? { ...state.lease, route: resolved.route } : undefined;
+    const lease = state.lease ? { ...state.lease, tier: next.tier, route: resolved.route } : undefined;
     return {
       model: resolved.model,
       thinkingLevel: resolved.thinkingLevel,
