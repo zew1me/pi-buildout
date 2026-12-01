@@ -356,6 +356,26 @@ export class ManagedSubagent {
     return (response.data as Record<string, unknown> | undefined)?.disposition !== "handled";
   }
 
+  /**
+   * Prompts an idle child. The previous answer is cleared before the prompt so work that starts before the
+   * acknowledgment owns the slot, and restored when an input handler consumed the prompt without starting a run.
+   */
+  private async promptIdle(message: string): Promise<boolean> {
+    const previousAnswer = this.finalAssistantText;
+    const previousInterrupted = this.interruptedOperation;
+    const sequence = this.lifecycleSequence;
+    this.finalAssistantText = undefined;
+    this.interruptedOperation = false;
+    this.clearQueuedRecovery();
+    const accepted = await this.prompt(message);
+    if (accepted) this.state = "running";
+    else if (this.lifecycleSequence === sequence) {
+      this.finalAssistantText = previousAnswer;
+      this.interruptedOperation = previousInterrupted;
+    }
+    return accepted;
+  }
+
   /** Resolves false when an input handler consumed the message, so it started or queued no work. */
   steer(message: string): Promise<boolean> {
     return this.serializeControl(async () => {
@@ -364,11 +384,7 @@ export class ManagedSubagent {
       if (this.state === "running" || this.state === "interrupting") {
         accepted = await this.queueMessage("steer", message);
       } else {
-        this.finalAssistantText = undefined;
-        this.interruptedOperation = false;
-        this.clearQueuedRecovery();
-        accepted = await this.prompt(message);
-        if (accepted) this.state = "running";
+        accepted = await this.promptIdle(message);
       }
       this.touch();
       return accepted;
@@ -383,11 +399,7 @@ export class ManagedSubagent {
       if (this.state === "running" || this.state === "interrupting") {
         accepted = await this.queueMessage("follow_up", message);
       } else {
-        this.finalAssistantText = undefined;
-        this.interruptedOperation = false;
-        this.clearQueuedRecovery();
-        accepted = await this.prompt(message);
-        if (accepted) this.state = "running";
+        accepted = await this.promptIdle(message);
       }
       this.touch();
       return accepted;

@@ -949,6 +949,20 @@ test("a kickoff an input handler consumed leaves the child idle and settled", as
   assert.equal(await child.waitForIdle(200), true);
 });
 
+for (const action of /** @type {const} */ (["steer", "followUp"])) {
+  test(`an idle ${action} an input handler consumed keeps the previous answer`, async (t) => {
+    const child = owingChild("plain task");
+    t.after(async () => child.stop());
+    await child.start();
+    assert.equal(await child.waitForIdle(500), true);
+    assert.equal(child.snapshot().finalAssistantText, "answer-1");
+    assert.equal(await child[action]("HANDLED_PROMPT"), false);
+    const snapshot = child.snapshot();
+    assert.equal(snapshot.state, "idle");
+    assert.equal(snapshot.finalAssistantText, "answer-1");
+  });
+}
+
 /** @param {string} task */
 function owingChild(task) {
   return new ManagedSubagent({
