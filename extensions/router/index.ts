@@ -138,6 +138,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const mode = (): RouterMode => settings.mode ?? config.mode;
 
   function loadQuota(): void {
+    // Write a pending debounced save first, so a reload never discards unsaved usage or cooldowns.
+    if (saveTimer) saveQuotaNow();
     try {
       quota = existsSync(quotaPath)
         ? normalizeQuotaState(JSON.parse(readFileSync(quotaPath, "utf8")))

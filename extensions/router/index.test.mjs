@@ -198,6 +198,25 @@ describe("router extension", () => {
     assert.ok(quota.cooldowns["group:opencode-go"]);
   });
 
+  it("keeps an unsaved cooldown when a new session starts within the save delay", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    await h.fire("session_start", { reason: "new" });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
+  });
+
   it("drops candidates without credentials and reports them", async () => {
     const h = harness({ answers: IMPLEMENT, authed: ["openai-codex"] });
     await h.fire("session_start", { reason: "startup" });
