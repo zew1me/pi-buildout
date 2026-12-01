@@ -95,6 +95,17 @@ describe("runClassifierChain", () => {
     const result = await runClassifierChain(STAGES, INPUT, d, { stageTimeoutMs: 20, totalTimeoutMs: 1_000 });
     assert.equal(result.attempts[0]?.outcome, "timeout");
     assert.equal(result.features?.intent, "review");
+    // A stage that used its whole deadline cools down like any other failure.
+    assert.deepEqual(d.failures, ["opencode", "openai"]);
+  });
+
+  it("does not cool down a stage cut short by the chain budget or by cancellation", async () => {
+    const d = deps({ classify: () => new Promise(() => {}) });
+    await runClassifierChain(STAGES.slice(0, 1), INPUT, d, { stageTimeoutMs: 1_000, totalTimeoutMs: 20 });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 10);
+    await runClassifierChain(STAGES.slice(0, 1), INPUT, d, { ...OPTIONS, signal: controller.signal });
+    assert.deepEqual(d.failures, []);
   });
 
   it("returns a hold when every stage fails, and does not cache outages", async () => {

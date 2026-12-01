@@ -254,12 +254,12 @@ async function attemptStage(
   stage: ClassifierStage,
   state: JsonObject,
   deps: ClassifierDeps,
-  timeoutMs: number,
+  timeout: { ms: number; full: boolean },
   signal: AbortSignal | undefined,
 ): Promise<{ attempt: StageAttempt; answered: boolean; features?: TaskFeatures }> {
   const name = stageName(stage);
   const t0 = deps.now();
-  const timer = deadline(timeoutMs, signal);
+  const timer = deadline(timeout.ms, signal);
   try {
     const result = await runStage(stage, state, deps, timer.signal);
     if ("error" in result) {
@@ -278,7 +278,10 @@ async function attemptStage(
   } catch (error) {
     const timedOut = timer.signal.aborted;
     const detail = error instanceof Error ? error.message : String(error);
-    if (!timedOut) deps.onFailure(stage.provider, stage.modelId, detail);
+    // Cool down a stage that errored or used its whole own deadline; a caller cancellation or a
+    // deadline cut short by the chain budget says nothing about the stage.
+    const cancelled = signal?.aborted === true;
+    if (!timedOut || (!cancelled && timeout.full)) deps.onFailure(stage.provider, stage.modelId, detail);
     return {
       attempt: { stage: name, outcome: timedOut ? "timeout" : "error", ms: deps.now() - t0, detail },
       answered: false,
@@ -313,7 +316,8 @@ export async function runClassifierChain(
       attempts.push({ stage: stageName(stage), outcome: "skipped", ms: 0, detail: skip });
       continue;
     }
-    const outcome = await attemptStage(stage, state, deps, Math.min(options.stageTimeoutMs, remaining), options.signal);
+    const timeout = { ms: Math.min(options.stageTimeoutMs, remaining), full: options.stageTimeoutMs <= remaining };
+    const outcome = await attemptStage(stage, state, deps, timeout, options.signal);
     attempts.push(outcome.attempt);
     if (outcome.answered) {
       options.cache?.set(key, outcome.features);
