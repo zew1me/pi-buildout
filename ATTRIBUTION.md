@@ -48,8 +48,8 @@ patch artifacts, version selection, and release tooling were not adopted.
 Copied and adapted the fork's background result watchers, notification and consumption behavior, lineage and
 subtree-idle tracking, docs, and tests. No Pi durable code, persistence, replay, router integration, or fork-specific
 release settings were imported. Later local fixes are not from the fork: settlement rechecked after refresh, handled
-prompt dispositions, retried descendant confirmation, and releasing a delivered result on its own `message_start` or at
-`agent_settled`.
+prompt dispositions (an idle handled prompt keeps the previous answer), retried descendant confirmation, and releasing a
+delivered result on its own `message_start` or, if it was dropped before settlement, at `agent_settled`.
 
 ## Generic subagent signaling
 
