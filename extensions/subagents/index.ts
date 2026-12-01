@@ -571,6 +571,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   let owedDescendants = 0;
   // Results already pushed into this session whose triggered turn has not started; they still owe this child's parent.
   let deliveredBeforeTurn = 0;
+  // Delivered results whose message_start has fired but whose deferred release has not run yet.
+  let startsPendingRelease = 0;
   let reportedDescendants = 0;
   let statusUi: ExtensionContext["ui"] | undefined;
   const publishDescendants = () => {
@@ -602,19 +604,23 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("message_start", (event) => {
     const message = event.message as { role?: string; customType?: string };
     if (message.role !== "custom" || message.customType !== SUBAGENT_NOTIFICATION_TYPE) return;
-    if (deliveredBeforeTurn === 0) return;
+    if (deliveredBeforeTurn - startsPendingRelease <= 0) return;
+    startsPendingRelease++;
     // Pi runs extension handlers before it writes the event, so clear only after it reaches the parent.
     setImmediate(() => {
+      startsPendingRelease--;
       if (deliveredBeforeTurn > 0) deliveredBeforeTurn--;
       publishDescendants();
     });
   });
   // Backstop: an abort or queue reset can drop a queued result without a message_start. Pi settles only after its
-  // queues drain, so anything still counted at settlement will never start a turn.
+  // queues drain, so anything still counted at settlement that has not started will never start a turn. Release only
+  // those: a result delivered after settlement, before this deferred release runs, stays owed until its own turn.
   pi.on("agent_settled", () => {
-    if (deliveredBeforeTurn === 0) return;
+    const dropped = deliveredBeforeTurn - startsPendingRelease;
+    if (dropped <= 0) return;
     setImmediate(() => {
-      deliveredBeforeTurn = 0;
+      deliveredBeforeTurn = Math.max(0, deliveredBeforeTurn - dropped);
       publishDescendants();
     });
   });

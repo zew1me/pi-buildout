@@ -73,6 +73,7 @@ const mocks = {
     export const DESCENDANT_STATUS_KEY = "pi-simple-subagent:descendants";
     export class ManagedSubagent {
       constructor(options) { this.options = options; f.launches.push(options); }
+      get id() { return this.options.id; }
       async start() { await f.start?.(); return f.started ?? true; }
       async stop() { f.stops++; }
       async refresh() { f.refresh?.(); }
@@ -1047,6 +1048,43 @@ test("a delivered result dropped from the queue stops being owed once the sessio
 
     // An abort cleared the queued follow-up, so its message_start never comes.
     lifecycle.agent_settled?.({}, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: undefined });
+    await lifecycle.session_shutdown?.({}, ctx);
+  });
+});
+
+test("a result delivered after the session settles stays owed past the dropped-result release", async (t) => {
+  await asNestedChild(["rootchild"], async () => {
+    const { execute, sentMessages, statuses, ctx, lifecycle } = await harness(t, true);
+    await lifecycle.session_start?.({}, ctx);
+    const resolvers = queuedWaits();
+    await execute({ action: "create", task: "Grandchild A", model: "test/model", effort: "high", contextMode: "none" });
+    await execute({ action: "create", task: "Grandchild B", model: "test/model", effort: "high", contextMode: "none" });
+    assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: "2" });
+    fixture.snapshot = { state: "idle", finalAssistantText: "Grandchild answer" };
+    resolvers[0]?.(true);
+    await settleTicks(() => sentMessages.length > 0);
+
+    // A's queued follow-up was dropped; B delivers between agent_settled and its deferred release.
+    /** @type {(() => void)[]} */
+    const deferred = [];
+    const realSetImmediate = globalThis.setImmediate;
+    // @ts-expect-error -- capture the deferred release so B can deliver before it runs
+    globalThis.setImmediate = (callback) => deferred.push(callback);
+    try {
+      lifecycle.agent_settled?.({}, ctx);
+    } finally {
+      globalThis.setImmediate = realSetImmediate;
+    }
+    assert.equal(deferred.length, 1);
+    resolvers[1]?.(true);
+    await settleTicks(() => sentMessages.length > 1);
+    assert.equal(sentMessages.length, 2);
+    for (const callback of deferred) callback();
+    assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: "1" });
+
+    lifecycle.message_start?.({ message: { role: "custom", ...sentMessages[1]?.msg } }, ctx);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: undefined });
     await lifecycle.session_shutdown?.({}, ctx);
