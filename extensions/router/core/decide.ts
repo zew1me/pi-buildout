@@ -292,14 +292,24 @@ function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | und
   return escalateOrHold(turn, incumbent, picked, proposed, true);
 }
 
-/** Same task: the tier only rises; otherwise stay, or fall back within the tier. */
+/**
+ * Same task: the tier only rises; otherwise stay, or fall back within the tier. A repeated-failure
+ * floor above the leased tier is binding: the switch gate cannot hold the route below it, and since
+ * that switch pays the cold-cache penalty anyway, the desired tier above the floor goes ungated too.
+ */
 function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): Decision {
   const { candidates, config } = turn.input;
   const { lease, route, usable } = incumbent;
   if (tierIndex(desiredTier) > tierIndex(lease.tier)) {
     const picked = pickCandidate(candidates, desiredTier);
     if (picked && tierIndex(picked.tier) > tierIndex(lease.tier)) {
-      return escalateOrHold(turn, incumbent, picked, withEffort(picked.route, turn.desiredEffort), false);
+      const proposed = withEffort(picked.route, turn.desiredEffort);
+      const floor = lease.failureFloor;
+      if (floor && tierIndex(floor) > tierIndex(lease.tier)) {
+        turn.notes.push(`repeated failures raised the floor to ${floor}`);
+        return result(turn, "escalate", picked.tier, proposed, false);
+      }
+      return escalateOrHold(turn, incumbent, picked, proposed, false);
     }
   }
   if (usable) return result(turn, "continue", lease.tier, route, false, lease.lowerStreak);

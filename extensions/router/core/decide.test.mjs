@@ -236,6 +236,20 @@ describe("decide", () => {
     assert.equal(d.tier, "medium");
   });
 
+  it("keeps a repeated-failure floor binding when the switch gate would hold", () => {
+    // With P(medium) = 0.4 and a warm cache, an ordinary upgrade does not pass the switch gate.
+    const input = {
+      lease: lease("low"),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "short", { distributions: { horizon: { short: 0.6, multi_step: 0.4 } } }),
+      context: { tokens: 400_000, cachedShare: 0.99 },
+    };
+    assert.equal(run(input).reason, "hold");
+    const d = run({ ...input, lease: lease("low", { failureFloor: "medium" }) });
+    assert.equal(d.reason, "escalate");
+    assert.equal(d.tier, "medium");
+  });
+
   it("applies an effort pin on held and continued routes", () => {
     const held = run({ lease: lease("medium"), gate: { action: "continue", reason: "x" }, pin: { effort: "max" } });
     assert.equal(held.route.effort, "max");
