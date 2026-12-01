@@ -115,3 +115,31 @@ test("native usage supersedes local estimates without discarding a stronger live
   const withHeaders = recordObservedFraction(local, "opencode-go", 0.9, NOW);
   assert.equal(usedFraction(withHeaders, config, "opencode-go", NOW, 0.8), 0.9);
 });
+
+test("drops a sample when the credential changes, even if the new key's poll fails", async () => {
+  let now = NOW;
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async (_url, options) =>
+      new Headers(options?.headers).get("Authorization") === "Bearer key-a"
+        ? Response.json(usage(now, 100))
+        : new Response("unavailable", { status: 500 }),
+  });
+  await poll.refresh(INTERVAL, async () => "key-a");
+  assert.equal(poll.fraction(), 1);
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, async () => "key-b");
+  assert.equal(poll.fraction(), undefined);
+});
+
+test("keeps the sample through a transient failure with the same credential", async () => {
+  let now = NOW;
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async () => (now === NOW ? Response.json(usage(now)) : new Response("unavailable", { status: 500 })),
+  });
+  await poll.refresh(INTERVAL, getKey);
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, getKey);
+  assert.equal(poll.fraction(), 0.84);
+});

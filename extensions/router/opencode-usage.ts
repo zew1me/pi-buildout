@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 const USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 const WINDOWS = ["rolling", "weekly", "monthly"] as const;
 const TIMEOUT_MS = 4_000;
@@ -43,6 +45,8 @@ function parseUsage(value: unknown, now: number): Snapshot | undefined {
 /** Prompt-driven refresh: routing never waits, idle sessions never poll, and data stays in this runtime. */
 export class OpenCodeUsage {
   private snapshot: (Snapshot & { validUntil: number }) | undefined;
+  /** Digest of the credential the snapshot belongs to; the key itself is never kept. */
+  private keyId: string | undefined;
   private request: AbortController | undefined;
   private nextPollAt = -Infinity;
 
@@ -61,6 +65,7 @@ export class OpenCodeUsage {
     this.request?.abort();
     this.request = undefined;
     this.snapshot = undefined;
+    this.keyId = undefined;
     this.nextPollAt = -Infinity;
   }
 
@@ -76,7 +81,15 @@ export class OpenCodeUsage {
       signal.throwIfAborted();
       if (!key) {
         this.snapshot = undefined;
+        this.keyId = undefined;
         return;
+      }
+      // A sample belongs to one account: drop it before polling with a different credential, so a
+      // failed poll can never leave another key's allowance in place.
+      const keyId = createHash("sha256").update(key).digest("hex");
+      if (keyId !== this.keyId) {
+        this.snapshot = undefined;
+        this.keyId = keyId;
       }
       const response = await this.options.fetch(USAGE_URL, {
         headers: { Authorization: `Bearer ${key}`, "User-Agent": "pi-router/1.0" },
