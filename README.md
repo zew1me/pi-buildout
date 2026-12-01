@@ -127,7 +127,7 @@ Run all extension helper tests:
 
 ```bash
 status=0
-for test in extensions/*/*.test.mjs; do node --test "$test" || status=$?; done
+for test in extensions/*/*.test.mjs extensions/*/*/*.test.mjs; do node --test "$test" || status=$?; done
 exit "$status"
 ```
 
