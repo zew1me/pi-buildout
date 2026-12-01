@@ -223,7 +223,7 @@ describe("router extension", () => {
     await h.command().handler("active", h.ctx);
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.provider, "openai-codex");
-    await h.command().handler("status", h.ctx);
+    await h.command().handler("", h.ctx);
     assert.match(h.notes.at(-1) ?? "", /opencode-go\/kimi-k3 \(no credentials\)/);
     assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
   });

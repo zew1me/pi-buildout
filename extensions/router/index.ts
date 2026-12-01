@@ -661,7 +661,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     getArgumentCompletions: (prefix) =>
       SUBCOMMANDS.filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name })),
     handler: async (args, ctx) => {
-      const [command = "status", value] = args.trim().split(/\s+/);
+      // "".split(/\s+/) is [""], so a bare /route needs an explicit default.
+      const [token = "", value] = args.trim().split(/\s+/);
+      const command = token === "" ? "status" : token;
       switch (command) {
         case "status":
           ctx.ui.notify(statusText(), "info");
