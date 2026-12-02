@@ -83,12 +83,4 @@ export default tseslint.config(
       "sonarjs/no-duplicate-string": "off",
     },
   },
-  {
-    // The overlay compiles into the checksum-pinned Pi patches and their upgrade states, so a rule ESLint 10 added
-    // does not justify regenerating them. Attach `cause` the next time the overlay changes for another reason.
-    files: ["pi-overlay/*.ts"],
-    rules: {
-      "preserve-caught-error": "off",
-    },
-  },
 );

@@ -68,10 +68,10 @@ index 379db9e..7fb431e 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..dc70fae
+index 0000000..6f3c5e1
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,749 @@
+@@ -0,0 +1,751 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -93,7 +93,9 @@ index 0000000..dc70fae
 +        return value;
 +    }
 +    catch (error) {
-+        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
++        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`, {
++            cause: error,
++        });
 +    }
 +}
 +function writeJson(env, path, value) {
