@@ -13,7 +13,28 @@ type Snapshot = { fraction: number; resetAt: number };
 type UsagePollOptions = {
   now: () => number;
   fetch: typeof fetch;
+  /** Shared budget for resolving the credential and fetching; defaults to TIMEOUT_MS. */
+  timeoutMs?: number;
 };
+
+/** Rejects with the abort reason as an Error, including when the signal is already aborted. */
+function abortReason(signal: AbortSignal): Promise<never> {
+  const reason = (): Error => {
+    const value: unknown = signal.reason;
+    return value instanceof Error ? value : new Error("OpenCode usage refresh aborted", { cause: value });
+  };
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(reason());
+    else
+      signal.addEventListener(
+        "abort",
+        () => {
+          reject(reason());
+        },
+        { once: true },
+      );
+  });
+}
 
 function object(value: unknown): Record<string, unknown> {
   return value != null && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -75,9 +96,12 @@ export class OpenCodeUsage {
     const request = new AbortController();
     this.request = request;
     this.nextPollAt = now + intervalMs;
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(this.options.timeoutMs ?? TIMEOUT_MS)]);
     try {
-      const key = await getKey();
+      // Pi's `models.json` `!command` keys resolve synchronously with their own 10s timeout, but other
+      // resolvers are not bounded. Race the lookup: a resolver that never settles must end this poll,
+      // not leave `request` set and disable every later one.
+      const key = await Promise.race([getKey(), abortReason(signal)]);
       signal.throwIfAborted();
       if (!key) {
         this.snapshot = undefined;

@@ -143,3 +143,25 @@ test("keeps the sample through a transient failure with the same credential", as
   await poll.refresh(INTERVAL, getKey);
   assert.equal(poll.fraction(), 0.84);
 });
+
+test(
+  "a credential lookup that never settles times out and leaves polling usable",
+  // Without the lookup race this test fails by timeout instead of hanging the suite.
+  { timeout: 2_000 },
+  async () => {
+    let now = NOW;
+    let calls = 0;
+    const poll = new OpenCodeUsage({
+      now: () => now,
+      fetch: async () => (calls++, Response.json(usage(now))),
+      timeoutMs: 25,
+    });
+    await poll.refresh(INTERVAL, () => new Promise(() => {}));
+    assert.equal(calls, 0);
+    assert.equal(poll.fraction(), undefined);
+    now += INTERVAL;
+    await poll.refresh(INTERVAL, getKey);
+    assert.equal(calls, 1);
+    assert.equal(poll.fraction(), 0.84);
+  },
+);

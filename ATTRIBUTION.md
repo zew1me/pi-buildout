@@ -67,8 +67,10 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   contract. The Console MCP `get_usage` schema was reviewed but not adopted because it reports spend rather than Go
   allowance. No OpenCode code or documentation text was copied.
 - Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
-  poller uses Pi's existing model credential resolver and extension lifecycle hooks. No Pi code was copied, and no
-  second credential store or MCP client was introduced.
+  poller uses Pi's existing model credential resolver and extension lifecycle hooks. `dist/core/resolve-config-value.js`
+  was reviewed to answer the review question about credential-resolution bounds: `!command` values run synchronously
+  with a 10-second timeout and are cached for the process lifetime, so the poller bounds the remaining asynchronous case
+  itself. No Pi code was copied, and no second credential store or MCP client was introduced.
 
 ## Published-package skills smoke tests
 
