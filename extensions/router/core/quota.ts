@@ -57,12 +57,13 @@ export function normalizeQuotaState(value: unknown): QuotaState {
     version: 1,
     records: candidate.records.filter(isUsageRecord),
     cooldowns: Object.fromEntries(
-      Object.entries(plainObject<Cooldown>(candidate.cooldowns)).filter(
-        ([, cooldown]) =>
-          typeof cooldown === "object" &&
-          Number.isFinite(cooldown.until) &&
-          Math.abs(cooldown.until) <= MAX_DATE_MS &&
-          Number.isFinite(cooldown.streak),
+      Object.entries(plainObject<Cooldown | null>(candidate.cooldowns)).filter(
+        (entry): entry is [string, Cooldown] =>
+          typeof entry[1] === "object" &&
+          entry[1] !== null &&
+          Number.isFinite(entry[1].until) &&
+          Math.abs(entry[1].until) <= MAX_DATE_MS &&
+          Number.isFinite(entry[1].streak),
       ),
     ),
     observed: plainObject<{ usedFraction: number; at: number }>(candidate.observed),

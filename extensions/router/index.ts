@@ -141,6 +141,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const mode = (): RouterMode => settings.mode ?? config.mode;
 
   function loadQuota(): void {
+    // Write a pending debounced save first, so a reload never discards unsaved usage or cooldowns.
+    if (saveTimer) saveQuotaNow();
     try {
       quota = existsSync(quotaPath)
         ? normalizeQuotaState(JSON.parse(readFileSync(quotaPath, "utf8")))
@@ -434,7 +436,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       { kind: "outcome", outcome: "fallback", failed: failedRoute, next: resolved.route, exhausted: next.exhausted },
       ctx,
     );
-    const lease = state.lease ? { ...state.lease, route: resolved.route } : undefined;
+    const lease = state.lease ? { ...state.lease, tier: next.tier, route: resolved.route } : undefined;
     return {
       model: resolved.model,
       thinkingLevel: resolved.thinkingLevel,
@@ -687,7 +689,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     getArgumentCompletions: (prefix) =>
       SUBCOMMANDS.filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name })),
     handler: async (args, ctx) => {
-      const [command = "status", value] = args.trim().split(/\s+/);
+      // "".split(/\s+/) is [""], so a bare /route needs an explicit default.
+      const [token = "", value] = args.trim().split(/\s+/);
+      const command = token === "" ? "status" : token;
       switch (command) {
         case "status":
           ctx.ui.notify(statusText(), "info");

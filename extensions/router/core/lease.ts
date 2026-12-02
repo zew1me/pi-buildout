@@ -32,13 +32,17 @@ export function normalizeRouterState(value: unknown): RouterState {
   if (typeof value !== "object" || value === null) return { version: 1 };
   const state = value as { version?: unknown; lease?: unknown };
   const lease = state.lease as Partial<Lease> | null | undefined;
+  const route = lease?.route as Partial<Lease["route"]> | null | undefined;
   const valid =
     state.version === 1 &&
     typeof lease === "object" &&
     lease !== null &&
     lease.version === 1 &&
     typeof lease.taskId === "string" &&
-    typeof lease.route === "object";
+    typeof route === "object" &&
+    route !== null &&
+    typeof route.provider === "string" &&
+    typeof route.modelId === "string";
   return valid ? { version: 1, lease: lease as Lease } : { version: 1 };
 }
 

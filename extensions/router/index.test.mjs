@@ -231,13 +231,32 @@ describe("router extension", () => {
     assert.ok(quota.cooldowns["group:opencode-go"]);
   });
 
+  it("keeps an unsaved cooldown when a new session starts within the save delay", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    await h.fire("session_start", { reason: "new" });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
+  });
+
   it("drops candidates without credentials and reports them", async () => {
     const h = harness({ answers: IMPLEMENT, authed: ["openai-codex"] });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.provider, "openai-codex");
-    await h.command().handler("status", h.ctx);
+    await h.command().handler("", h.ctx);
     assert.match(h.notes.at(-1) ?? "", /opencode-go\/kimi-k3 \(no credentials\)/);
     assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
   });
@@ -293,7 +312,12 @@ describe("router extension", () => {
     await h.fire("session_start", { reason: "startup" });
     await h.route({ reason: "user", messages: h.user("secret prompt") });
     const path = join(h.agentDir, "router", "events.jsonl");
-    for (let attempt = 0; attempt < 100 && !existsSync(path); attempt++) {
+    // appendFile can create the file before the line lands: wait for the line itself.
+    for (
+      let attempt = 0;
+      attempt < 100 && !(existsSync(path) && readFileSync(path, "utf8").includes('"kind":"route"'));
+      attempt++
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     const log = readFileSync(path, "utf8");

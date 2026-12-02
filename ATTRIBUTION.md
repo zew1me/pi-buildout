@@ -70,17 +70,6 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   poller uses Pi's existing model credential resolver and extension lifecycle hooks. No Pi code was copied, and no
   second credential store or MCP client was introduced.
 
-## Local OpenCode Console classifier catalog repair
-
-- Source: [OpenCode Console](https://opencode.ai/console), installed CLI 0.1.16. License not verified. The local-only
-  patch to `~/.local/share/opencode-console/cli/pi-extension.js` reads `decision` entries with a `systemone` endpoint
-  from Console's existing workspace catalog. It retains the adapter's provider IDs, authentication and policy checks; it
-  does not restore models absent from that catalog or change chat conversion. No Console code was copied into this
-  repository. A Console update can overwrite the installed patch.
-- Source: [Pi 1.7.0](https://github.com/earendil-works/pi/tree/fb0fe823539f6d04850f6e34748c01f01f212e1f) (MIT). The
-  patch uses Pi's mixed-operation provider registration and delegates classifier calls to Pi's built-in OpenCode System
-  One transport. It does not copy Pi code, use Pi's stock model list, or take over Console authentication.
-
 ## Published-package skills smoke tests
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)

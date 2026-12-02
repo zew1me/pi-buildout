@@ -107,6 +107,14 @@ describe("router state", () => {
   it("treats a null lease as no lease", () => {
     assert.deepEqual(normalizeRouterState({ version: 1, lease: null }), { version: 1 });
   });
+
+  it("drops a lease whose route is missing or malformed", () => {
+    for (const route of [null, {}, { provider: "openai-codex" }]) {
+      assert.deepEqual(normalizeRouterState({ version: 1, lease: { version: 1, taskId: "t", route } }), { version: 1 });
+    }
+    const lease = { version: 1, taskId: "t", route: { provider: "p", modelId: "m", effort: "low" } };
+    assert.deepEqual(normalizeRouterState({ version: 1, lease }), { version: 1, lease });
+  });
 });
 
 describe("boundary gate", () => {

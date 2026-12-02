@@ -236,6 +236,20 @@ describe("decide", () => {
     assert.equal(d.tier, "medium");
   });
 
+  it("keeps a repeated-failure floor binding when the switch gate would hold", () => {
+    // With P(medium) = 0.4 and a warm cache, an ordinary upgrade does not pass the switch gate.
+    const input = {
+      lease: lease("low"),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "short", { distributions: { horizon: { short: 0.6, multi_step: 0.4 } } }),
+      context: { tokens: 400_000, cachedShare: 0.99 },
+    };
+    assert.equal(run(input).reason, "hold");
+    const d = run({ ...input, lease: lease("low", { failureFloor: "medium" }) });
+    assert.equal(d.reason, "escalate");
+    assert.equal(d.tier, "medium");
+  });
+
   it("applies an effort pin on held and continued routes", () => {
     const held = run({ lease: lease("medium"), gate: { action: "continue", reason: "x" }, pin: { effort: "max" } });
     assert.equal(held.route.effort, "max");
@@ -316,8 +330,24 @@ describe("candidate ranking", () => {
     /** @type {import("./types.ts").RouteRef} */
     const failed = { provider: "a", modelId: "medium", effort: "high" };
     const next = decideRetry(candidates(), lease("medium", { route: failed }), failed, DEFAULT_CONFIG.baseline);
-    assert.deepEqual(next, { route: { provider: "b", modelId: "medium", effort: "high" }, exhausted: false });
+    assert.deepEqual(next, {
+      route: { provider: "b", modelId: "medium", effort: "high" },
+      tier: "medium",
+      exhausted: false,
+    });
     const none = decideRetry([], lease("medium"), failed, DEFAULT_CONFIG.baseline);
     assert.equal(none.exhausted, true);
+  });
+
+  it("keeps a retry escalation in the lease tier, but never lowers it", () => {
+    /** @type {import("./types.ts").RouteRef} */
+    const failed = { provider: "a", modelId: "medium", effort: "medium" };
+    const up = decideRetry(candidates({ "b/medium": { eligible: false } }), lease("medium"), failed, failed);
+    assert.equal(up.route.modelId, "high");
+    assert.equal(up.tier, "high");
+    const highOnly = candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } });
+    const down = decideRetry(highOnly, lease("high", { route: { ...failed, modelId: "high" } }), failed, failed);
+    assert.equal(down.route.modelId, "medium");
+    assert.equal(down.tier, "high");
   });
 });
