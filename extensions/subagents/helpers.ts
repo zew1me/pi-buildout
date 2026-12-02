@@ -27,7 +27,7 @@ export type ModelLike = {
     cacheRead?: number;
     cacheWrite?: number;
   };
-  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null | undefined>>;
 };
 
 /** Keep both the beginning and the newest context when a utility prompt needs a hard bound. */

@@ -9,7 +9,7 @@ import { parseChecksumManifest } from "./build-pi-patch.mjs";
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 
 // An explicit fixture uses the same npm layout as the pinned development dependency.
-export const version = process.env.PI_SKILLS_TEST_VERSION ?? "1.0.3";
+export const version = process.env.PI_SKILLS_TEST_VERSION ?? "1.6.0";
 export const patchDirectory = join(repositoryRoot, "patches", `pi-${version}`);
 export const packageRoot =
   process.env.PI_SKILLS_TEST_PACKAGE_DIR ?? join(repositoryRoot, "node_modules", "@earendil-works", "pi-coding-agent");

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { completeSimple, StringEnum } from "@earendil-works/pi-ai/compat";
+import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import {
@@ -52,6 +52,12 @@ const AUTH_KEY_ENV = "PI_SIMPLE_SUBAGENT_API_KEY";
 const AUTH_HEADERS_ENV = "PI_SIMPLE_SUBAGENT_AUTH_HEADERS";
 const SELF_EXTENSION_PATH = fileURLToPath(import.meta.url);
 const AUTH_BRIDGE_PATH = join(dirname(SELF_EXTENSION_PATH), "auth-bridge.ts");
+
+// Pi 1.6.0's StringEnum returns a pi-schema Schema, which TypeBox's Type.Object cannot infer. This emits the same
+// provider-safe `{ type: "string", enum }` shape as a TypeBox schema.
+function StringEnum<T extends readonly string[]>(values: T, options: { description: string }) {
+  return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options });
+}
 
 const SubagentParameters = Type.Object({
   action: StringEnum(["create", "list", "status", "wait", "steer", "follow_up", "interrupt", "stop"] as const, {
