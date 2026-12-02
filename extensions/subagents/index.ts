@@ -150,6 +150,8 @@ function modelRuntimeFromContext(ctx: ExtensionContext): ModelRuntime {
   // createAgentSession accepts its underlying canonical ModelRuntime.
   const runtime = Reflect.get(ctx.modelRegistry, "runtime") as unknown;
   if (!runtime) throw new Error("Pi did not expose the active model runtime.");
+  // The reflected field is Pi's own ModelRuntime instance; the type is only lost through Reflect.get.
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
   return runtime as ModelRuntime;
 }
 
