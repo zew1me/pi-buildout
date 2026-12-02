@@ -52,7 +52,7 @@ function spawnRequest(raw: Record<string, unknown>) {
 /** CLI suppression is distinct from task-only context; explicit auth bridge is the sole extension. */
 export function isolatedChildArgs(authBridge: string): string[] {
   return [
-    // Also disables the built-in MCP extension; Pi 1.0.3 does not recognize --no-mcp.
+    // Also disables the built-in MCP extension.
     "--no-extensions",
     "--no-skills",
     "--no-prompt-templates",
