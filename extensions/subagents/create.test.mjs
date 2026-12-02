@@ -1091,6 +1091,37 @@ test("a result delivered after the session settles stays owed past the dropped-r
   });
 });
 
+test("back-to-back settlements release each dropped result only once", async (t) => {
+  await asNestedChild(["rootchild"], async () => {
+    const { execute, sentMessages, statuses, ctx, lifecycle } = await harness(t, true);
+    await lifecycle.session_start?.({}, ctx);
+    const resolvers = queuedWaits();
+    await execute({ action: "create", task: "Grandchild A", model: "test/model", effort: "high", contextMode: "none" });
+    await execute({ action: "create", task: "Grandchild B", model: "test/model", effort: "high", contextMode: "none" });
+    fixture.snapshot = { state: "idle", finalAssistantText: "Grandchild answer" };
+    resolvers[0]?.(true);
+    await settleTicks(() => sentMessages.length > 0);
+
+    // A deferred prompt can settle a second time before the first settlement's release runs.
+    /** @type {(() => void)[]} */
+    const deferred = [];
+    const realSetImmediate = globalThis.setImmediate;
+    // @ts-expect-error -- hold both deferred releases until B has been delivered
+    globalThis.setImmediate = (callback) => deferred.push(callback);
+    try {
+      lifecycle.agent_settled?.({}, ctx);
+      lifecycle.agent_settled?.({}, ctx);
+    } finally {
+      globalThis.setImmediate = realSetImmediate;
+    }
+    resolvers[1]?.(true);
+    await settleTicks(() => sentMessages.length > 1);
+    for (const callback of deferred) callback();
+    assert.deepEqual(statuses.at(-1), { key: "pi-simple-subagent:descendants", text: "1" }, "B is still owed");
+    await lifecycle.session_shutdown?.({}, ctx);
+  });
+});
+
 test("a delegated result consumed by wait stops being owed without a turn", async (t) => {
   await asNestedChild(["rootchild"], async () => {
     const { execute, statuses, ctx, lifecycle } = await harness(t, true);

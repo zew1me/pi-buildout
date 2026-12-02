@@ -581,6 +581,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   let deliveredBeforeTurn = 0;
   // Delivered results whose message_start has fired but whose deferred release has not run yet.
   let startsPendingRelease = 0;
+  // Dropped results a settlement has claimed but whose deferred release has not run yet.
+  let settlesPendingRelease = 0;
+  // Delivered results that no pending release has claimed.
+  const unclaimedDelivered = () => deliveredBeforeTurn - startsPendingRelease - settlesPendingRelease;
   let reportedDescendants = 0;
   let statusUi: ExtensionContext["ui"] | undefined;
   const publishDescendants = () => {
@@ -612,7 +616,7 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   pi.on("message_start", (event) => {
     const message = event.message as { role?: string; customType?: string };
     if (message.role !== "custom" || message.customType !== SUBAGENT_NOTIFICATION_TYPE) return;
-    if (deliveredBeforeTurn - startsPendingRelease <= 0) return;
+    if (unclaimedDelivered() <= 0) return;
     startsPendingRelease++;
     // Pi runs extension handlers before it writes the event, so clear only after it reaches the parent.
     setImmediate(() => {
@@ -623,11 +627,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
   });
   // Backstop: an abort or queue reset can drop a queued result without a message_start. Pi settles only after its
   // queues drain, so anything still counted at settlement that has not started will never start a turn. Release only
-  // those: a result delivered after settlement, before this deferred release runs, stays owed until its own turn.
+  // those: a result delivered after settlement, before this deferred release runs, stays owed until its own turn. A
+  // prompt deferred during settlement can settle again before this release runs, so each settlement claims only
+  // results no pending release already covers.
   pi.on("agent_settled", () => {
-    const dropped = deliveredBeforeTurn - startsPendingRelease;
+    const dropped = unclaimedDelivered();
     if (dropped <= 0) return;
+    settlesPendingRelease += dropped;
     setImmediate(() => {
+      settlesPendingRelease -= dropped;
       deliveredBeforeTurn = Math.max(0, deliveredBeforeTurn - dropped);
       publishDescendants();
     });
