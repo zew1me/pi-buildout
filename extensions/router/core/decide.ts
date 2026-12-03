@@ -351,6 +351,17 @@ function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): De
       return escalateOrHold(turn, incumbent, picked, proposed, false);
     }
   }
+  // A retry can retain the target tier on the lease while serving a lower-tier route. Revisit that
+  // target only on a classification that still calls for it, using the normal upgrade switch gate.
+  const meetsLease = turn.input.candidates.some(
+    (c) => tierIndex(c.tier) >= tierIndex(lease.tier) && c.eligible && matchesCandidate(c, route),
+  );
+  if (usable && !meetsLease && tierIndex(desiredTier) >= tierIndex(lease.tier)) {
+    const recovered = pickForArchetype(turn, lease.tier);
+    if (recovered?.tier === lease.tier) {
+      return escalateOrHold(turn, incumbent, recovered, withEffort(recovered.route, turn.desiredEffort), false);
+    }
+  }
   if (usable) return result(turn, "continue", lease.tier, route, false, lease.lowerStreak);
   const replacement = pickForArchetype(turn, lease.tier);
   if (!replacement) return result(turn, "no_candidate", lease.tier, config.baseline, false);
