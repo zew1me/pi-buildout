@@ -58,10 +58,11 @@ function checkoutRecord(root, gitDir) {
  * @param {object} [options]
  * @param {Record<string, string>} [options.files] Seed file contents keyed by path.
  * @param {Record<string, string>} [options.git] Responses keyed by the joined git argument list.
+ * @param {string} [options.bare] Rootless repository to report for that working directory.
  * @param {string[]} [options.catalog] Skill names to expose through the catalog.
  * @param {Record<string, string>} [options.variables] Environment variables visible to the module.
  */
-function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} } = {}) {
+function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables = {} } = {}) {
   /** @type {Map<string, string>} */
   const store = new Map(Object.entries(files));
   /** @type {{ path: string; contents: string | undefined }[]} */
@@ -113,6 +114,8 @@ function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} 
     environmentVariable: (name) => (Object.hasOwn(variables, name) ? variables[name] : undefined),
     execFileSync: (_file, args) => {
       const key = gitCommand(args);
+      if (bare !== undefined && args[1] === bare && args.includes("--absolute-git-dir"))
+        return `--max-count=0\n${bare}\n--max-count=1\n${bare}\n`;
       const response = git[key];
       if (response === undefined) {
         if (args[2]?.startsWith("--git-dir=")) {
@@ -340,7 +343,9 @@ test("usage lists the directory scope on both surfaces", () => {
 });
 
 test("configLocation maps each scope to its configuration file", () => {
-  const { env } = createEnvironment({ git: { "remote get-url upstream": "git@github.com:team/repo.git" } });
+  const { env } = createEnvironment({
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url upstream": "git@github.com:team/repo.git" },
+  });
   assert.deepEqual(configLocation(env, "global", "/work", "/agent"), { path: "/agent/skills.json" });
   assert.deepEqual(configLocation(env, "repo", "/work", "/agent"), {
     path: "/agent/repo-skills.json",
@@ -430,7 +435,7 @@ test("updatePersistedSkill adds, deduplicates, and removes global entries", () =
 
 test("updatePersistedSkill scopes repository entries under the normalized repo key", () => {
   const { env, store } = createEnvironment({
-    git: { "remote get-url upstream": "git@github.com:team/repo.git" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url upstream": "git@github.com:team/repo.git" },
   });
   assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd: "/work", agentDir: "/agent" }), true);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
@@ -2071,6 +2076,7 @@ test("rootless repository mutations never match stored checkout-relative paths",
   const variable = "$REVIEW";
   const absolute = "/bare/skills/review";
   const { env, store } = createEnvironment({
+    bare: "/bare",
     git: { "remote get-url origin": "https://github.com/team/app.git" },
     variables: { REVIEW: "./skills/review" },
     files: {
@@ -2103,6 +2109,7 @@ test("a rootless repository removal explains a listed checkout-relative entry", 
   const config = "/agent/repo-skills.json";
   const before = JSON.stringify({ [shared]: { enabled: ["./skills/review"] } });
   const { env, store, writes } = createEnvironment({
+    bare: "/bare",
     git: { "remote get-url origin": "https://github.com/team/app.git" },
     files: { [config]: before },
   });
@@ -2362,6 +2369,72 @@ test("repo mutation checks origin after older Git reports missing upstream", asy
   const result = await runSkillsCommand(env, ["add", source, "--repo"], { cwd, agentDir: "/agent" });
   assert.equal(result.exitCode, 0, result.lines.join("\n"));
   assert.deepEqual(readStored(store, config), { "github.com:team/project": { enabled: [source] } });
+});
+
+test("repo mutations do not probe remotes if checkout discovery times out or finds no repository", async () => {
+  const config = "/agent/repo-skills.json";
+  const source = "/skills/review";
+  const before = JSON.stringify({ "github.com:team/fallback": { enabled: [source] } });
+  const added = "/skills/new";
+  const { env, store, writes } = createEnvironment({ files: { [config]: before, [source]: "", [added]: "" } });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  /** @type {Array<[Error, RegExp]>} */
+  const cases = [
+    [Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), /Git checkout discovery timed out.*repository-scoped/],
+    [nonRepositoryError(), /Repository scope requires a git repository/],
+  ];
+  for (const [error, message] of cases) {
+    /** @type {string[][]} */
+    const remoteProbes = [];
+    env.execFileSync = (_file, args) => {
+      if (args.includes("--show-toplevel")) throw error;
+      remoteProbes.push(args);
+      if (args.at(-1) === "upstream") throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+      return "https://github.com/team/fallback.git";
+    };
+    for (const [action, operand] of [
+      ["add", added],
+      ["remove", source],
+    ]) {
+      const result = await runSkillsCommand(env, [action, operand, "--repo"], options);
+      assert.equal(result.exitCode, 1);
+      assert.match(result.lines.join("\n"), message);
+    }
+    assert.deepEqual(remoteProbes, []);
+  }
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+});
+
+test("repo mutations pin remotes in a real bare repository", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-skills-bare-repo-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const childEnv = {
+    ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
+  };
+  for (const args of [
+    ["init", "--bare", "--template="],
+    ["remote", "add", "origin", "https://github.com/team/bare.git"],
+  ]) {
+    execFileSync("git", ["-C", cwd, ...args], { env: childEnv, stdio: "ignore" });
+  }
+  const { env, store } = createEnvironment();
+  env.path.isAbsolute = isAbsolute;
+  /** @type {string[][]} */
+  const probes = [];
+  env.execFileSync = (file, args, { env: overrides, ...options }) => {
+    probes.push(args);
+    return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  };
+  assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd, agentDir: "/agent" }), true);
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
+    "github.com:team/bare": { enabled: ["alpha"] },
+  });
+  const remotes = probes.filter((args) => args.includes("remote"));
+  assert.ok(remotes.length > 0);
+  assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
 });
 
 test("repo mutation does not fall back to a local bucket if captured metadata disappears", async () => {

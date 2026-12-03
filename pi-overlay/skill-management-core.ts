@@ -233,7 +233,7 @@ function git(
   env: SkillEnvironment,
   cwd: string,
   args: string[],
-  strict: boolean | "remote" = false,
+  strict: boolean | "repo" | "remote" = false,
 ): string | undefined {
   try {
     return env.execFileSync("git", ["-C", cwd, ...args], {
@@ -248,14 +248,17 @@ function git(
       if (args.at(-2) === "get-url" && gitReportedNoRemote(error, args.at(-1))) return undefined;
       throw new Error("Git remote lookup failed; check Git and retry the repository-scoped command.", { cause: error });
     }
-    if (strict && !gitReportedNoRepository(error)) {
-      const reason = gitTimedOut(error) ? "timed out" : "failed";
-      throw new Error(`Git checkout discovery ${reason}; check Git and retry the directory-scoped command.`, {
-        cause: error,
-      });
-    }
+    if (strict && !gitReportedNoRepository(error)) throw gitDiscoveryError(error, strict);
     return undefined;
   }
+}
+
+function gitDiscoveryError(error: unknown, strict: true | "repo"): Error {
+  const reason = gitTimedOut(error) ? "timed out" : "failed";
+  const scope = strict === "repo" ? "repository" : "directory";
+  return new Error(`Git checkout discovery ${reason}; check Git and retry the ${scope}-scoped command.`, {
+    cause: error,
+  });
 }
 
 function gitTimedOut(error: unknown): boolean {
@@ -279,6 +282,17 @@ function gitReportedNoRepository(error: unknown): boolean {
   return (
     firstLine === "fatal: not a git repository (or any of the parent directories): .git" ||
     /^fatal: not a git repository \(or any parent up to mount point .+\)$/.test(firstLine ?? "")
+  );
+}
+
+function gitReportedWorktreeRequired(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "status" in error &&
+    error.status === 128 &&
+    "stderr" in error &&
+    typeof error.stderr === "string" &&
+    error.stderr.trimEnd() === "fatal: this operation must be run in a work tree"
   );
 }
 
@@ -316,10 +330,11 @@ export function resolveRepoKey(
   strictRemote = false,
 ): string | undefined {
   // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
-  // A lookup outside a worktree still supports bare repositories for repo scope.
+  // Writes require captured metadata, including for bare repositories. Reads retain their best-effort fallback.
+  if (strictRemote && checkout.gitDir === undefined) return undefined;
   const gitDir = checkout.gitDir === undefined ? [] : [`--git-dir=${checkout.gitDir}`];
   const remoteCwd = checkout.value ?? cwd;
-  const strict = strictRemote && checkout.gitDir !== undefined ? "remote" : false;
+  const strict = strictRemote ? "remote" : false;
   const remoteUrl = (name: string): string | undefined =>
     normalizeGitRemoteUrl(git(env, remoteCwd, [...gitDir, "remote", "get-url", name], strict));
   for (const remote of ["upstream", "origin"]) {
@@ -356,7 +371,26 @@ function findRepoRoot(env: SkillEnvironment, cwd: string, strictDiscovery = fals
 }
 
 /** Capture both paths in one Git discovery; `core.worktree` can put the worktree outside the Git directory. */
-function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery = false): Checkout {
+function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo" = false): Checkout {
+  try {
+    return readCheckoutRecord(env, cwd, strictDiscovery);
+  } catch (error) {
+    if (strictDiscovery !== "repo" || !(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) {
+      throw error;
+    }
+    // Some Git versions stop at --show-toplevel in bare repositories. Confirm that discovery is still bare
+    // and capture its metadata together, so a newly visible worktree is not treated as rootless.
+    const prefix = "true\n";
+    const output = git(env, cwd, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"], "repo");
+    const record = output === undefined ? "" : stripGitTerminator(env, output);
+    const normalized = env.path.sep === "\\" ? record.replace(/^true\r\n/, prefix) : record;
+    const gitDir = normalized.slice(prefix.length);
+    if (!normalized.startsWith(prefix) || !env.path.isAbsolute(gitDir)) throw error;
+    return { value: undefined, gitDir };
+  }
+}
+
+function readCheckoutRecord(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo"): Checkout {
   const output = git(
     env,
     cwd,
@@ -513,7 +547,7 @@ export function configLocation(
 ): { path?: string; key?: string } {
   if (scope === "global") return { path: env.path.join(agentDir, "skills.json") };
   if (scope === "repo") {
-    const key = resolveRepoKey(env, cwd, checkout, true);
+    const key = resolveRepoKey(env, cwd, checkout ?? findCheckout(env, cwd, "repo"), true);
     if (!key) throw new Error("Repository scope requires a git repository.");
     return { path: env.path.join(agentDir, "repo-skills.json"), key };
   }
@@ -820,7 +854,7 @@ type MutationTarget = { location: { path?: string; key?: string }; context: Entr
 function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, agentDir: string): MutationTarget {
   if (scope === "repo") {
     // One checkout lookup selects the bucket and is the base its relative entries are written against.
-    const checkout = findCheckout(env, cwd);
+    const checkout = findCheckout(env, cwd, "repo");
     const location = configLocation(env, scope, cwd, agentDir, checkout);
     return { location, context: { cwd, scope, root: checkout.value } };
   }
