@@ -3110,6 +3110,34 @@ test("persisted absolute paths with whitespace are listed as operands that remov
   assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {});
 });
 
+test("interactive active quotes a valid saved file URL with spaces but leaves a malformed URL alone", async () => {
+  const path = "/opt/team skills/review";
+  const saved = `file://${path}`;
+  const malformed = `file://${path}/%XX`;
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      [path]: "",
+      [config]: JSON.stringify({ "/work": { enabled: [saved, malformed] } }),
+    },
+  });
+  const resolvePath = env.resolvePath;
+  env.resolvePath = (input, cwd, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : resolvePath(input, cwd, options);
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  const operand = "file:///opt/team%20skills/review";
+  assert.deepEqual(calls.output[0]?.split("\n"), [
+    "Active skills:",
+    `  directory: ${operand}`,
+    `  directory: ${malformed}`,
+  ]);
+  await handleSkillsInteractive(env, `/skills remove ${operand} --directory`, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [malformed]);
+});
+
 test("relative persisted paths with whitespace fall back to a file URL operand before the base label", async () => {
   const stored = "skills/code review";
   const { env, store } = createEnvironment({

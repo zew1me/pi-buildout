@@ -1180,7 +1180,7 @@ function runActiveCommand(
    */
   const fileUrlOperand = ({ source, scope }: ActiveSkillEntry): string | undefined => {
     const root = baseOf(scope);
-    if (!looksLikePath(source) || isFileUrl(source.trim()) || (scope !== "global" && root === undefined)) {
+    if (!looksLikePath(source) || (scope !== "global" && root === undefined)) {
       return undefined;
     }
     const context: EntryContext = { cwd: options.cwd, scope, root };
