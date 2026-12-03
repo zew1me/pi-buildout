@@ -32,7 +32,7 @@ pi --version
 ls /opt/homebrew/Cellar/pi-coding-agent
 ```
 
-Supported Pi releases start at 1.0.3. Important runtime files include:
+Supported Pi releases start at 1.6.0. Important runtime files include:
 
 ```text
 dist/core/resource-loader.js      # resource discovery/loading, skills/prompts/themes/extensions

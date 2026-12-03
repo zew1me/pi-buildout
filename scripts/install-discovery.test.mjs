@@ -69,7 +69,7 @@ async function managedFixture(context) {
   const result = await fixture(context);
   const managed = join(result.agent, "install");
   const pointer = join(managed, "current-version");
-  const active = join(managed, "releases/1.0.3/node_modules", packageName);
+  const active = join(managed, "releases/1.6.0/node_modules", packageName);
   await mkdir(managed, { recursive: true });
   const launcher = join(result.agent, "bin/pi");
   // Official signature only, not a copy of the launcher. Execution must never occur.
@@ -81,14 +81,14 @@ async function managedFixture(context) {
   );
   // The install project is not the active Pi package.
   await manifest(managed, { name: "pi-managed-install", version: "0.0.0" });
-  await writeFile(pointer, "1.0.3\n");
-  await manifest(active, { name: packageName, version: "1.0.3" });
+  await writeFile(pointer, "1.6.0\n");
+  await manifest(active, { name: packageName, version: "1.6.0" });
   return { ...result, managed, pointer, active };
 }
 
-test("managed launcher patches the active 1.0.3 release without invoking npm", async (context) => {
+test("managed launcher patches the active 1.6.0 release without invoking npm", async (context) => {
   const f = await managedFixture(context);
-  const sums = await readFile(join(root, "patches/pi-1.0.3/baseline.sha256"), "utf8");
+  const sums = await readFile(join(root, "patches/pi-1.6.0/baseline.sha256"), "utf8");
   for (const line of sums.trim().split("\n")) {
     const [, path] = line.split(/\s+/u);
     await mkdir(dirname(join(f.active, path)), { recursive: true });
@@ -96,7 +96,7 @@ test("managed launcher patches the active 1.0.3 release without invoking npm", a
   }
   const result = await f.run();
   assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /Applied \/skills patch for pi 1\.0\.3/u);
+  assert.match(result.stdout, /Applied \/skills patch for pi 1\.6\.0/u);
   const again = await f.run();
   assert.equal(again.code, 0, again.stderr);
   assert.match(again.stdout, /already applied/u);
@@ -149,10 +149,10 @@ for (const problem of [
         await writeFile(join(f.active, "package.json"), "{broken");
         break;
       case "version mismatch":
-        await manifest(f.active, { name: packageName, version: "1.0.4" });
+        await manifest(f.active, { name: packageName, version: "1.6.1" });
         break;
       case "wrong identity":
-        await manifest(f.active, { name: "unrelated", version: "1.0.3" });
+        await manifest(f.active, { name: "unrelated", version: "1.6.0" });
         break;
       default:
         assert.fail(problem);
@@ -315,13 +315,13 @@ for (const value of [
   });
 }
 
-test("explicit Pi identity works and pre-1.0.3 remains unsupported", async (context) => {
+test("explicit Pi identity works and pre-1.6.0 remains unsupported", async (context) => {
   const f = await fixture(context);
   const pkg = join(f.directory, "explicit");
   await manifest(pkg);
   located(await f.run(undefined, { PI_PACKAGE_DIR: pkg }));
-  await manifest(pkg, { name: packageName, version: "1.0.2" });
-  located(await f.run(undefined, { PI_PACKAGE_DIR: pkg }), "1.0.2");
+  await manifest(pkg, { name: packageName, version: "1.5.2" });
+  located(await f.run(undefined, { PI_PACKAGE_DIR: pkg }), "1.5.2");
   await f.noNpm();
 });
 
