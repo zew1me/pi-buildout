@@ -196,15 +196,15 @@ subset and proactive notifications.
 - Source archive: `pi-1.0.3-source.tar.gz`, verified against the release's published `SHA256SUMS`
 - License declared by the package: MIT
 
-[`pi-overlay/versions/1.0.3/integration.patch`](pi-overlay/versions/1.0.3/integration.patch) adapts the existing opt-in
-skills seam to the MIT-licensed 1.0.3 TypeScript sources and documentation. The generated `skills.patch` modifies the
-published resource loader, slash-command list, CLI and interactive entry points, and `docs/skills.md`; it adds this
-repository's original skill-management modules. The patch reuses Pi's package/resource discovery, project-trust, and
-`proper-lockfile` APIs, including the adapted lock pattern described under the TypeScript overlay below. It keeps
-discovered skills catalog-only, enables explicit global, repository, and session activation, preserves explicit
-`--skill` paths when `--no-skills` is used, and leaves Pi's unrelated extensions, prompts, themes, packages, providers,
-trust behavior, and bundled chunks unchanged. It does not copy Pi's automatic skill-loading behavior or its runtime
-implementation into the overlay.
+[`pi-overlay/versions/1.0.3/integration.patch`][retired-1.0.3-integration] adapts the existing opt-in skills seam to the
+MIT-licensed 1.0.3 TypeScript sources and documentation. The generated `skills.patch` modifies the published resource
+loader, slash-command list, CLI and interactive entry points, and `docs/skills.md`; it adds this repository's original
+skill-management modules. The patch reuses Pi's package/resource discovery, project-trust, and `proper-lockfile` APIs,
+including the adapted lock pattern described under the TypeScript overlay below. It keeps discovered skills
+catalog-only, enables explicit global, repository, and session activation, preserves explicit `--skill` paths when
+`--no-skills` is used, and leaves Pi's unrelated extensions, prompts, themes, packages, providers, trust behavior, and
+bundled chunks unchanged. It does not copy Pi's automatic skill-loading behavior or its runtime implementation into the
+overlay.
 
 The `cli-runtime.js` and `rpc-entry.js` replacements are original wrappers written for this repository, not derived from
 upstream's bundle output; Pi's published `dist/bundle/cli.js` compile-cache loader remains unchanged and is pinned by
@@ -237,15 +237,15 @@ from the verified release archive and npm tarball; no complete Pi source checkou
 - Source archive: `pi-1.1.0-source.tar.gz`, verified against the release's published `SHA256SUMS`
 - License declared by the package: MIT
 
-[`pi-overlay/versions/1.1.0/integration.patch`](pi-overlay/versions/1.1.0/integration.patch) adapts the opt-in skills
-seam to Pi 1.1.0's MIT-licensed TypeScript sources and documentation. The generated `skills.patch` modifies the
-published resource loader, slash-command list, CLI and interactive entry points, and skill documentation. It adds this
-repository's original skill-management modules and reuses Pi's package/resource discovery, project-trust, and
-`proper-lockfile` APIs. It keeps catalog skills inactive until explicitly enabled, preserves explicit `--skill` paths
-with `--no-skills`, and does not copy Pi's automatic skill loading or its skill implementation. The original
-`cli-runtime.js` wrapper reuses Pi's `setupCli()` path; the original `rpc-entry.js` wrapper also preserves Pi 1.1.0's
-process markers and HTTP-dispatcher setup. The published `dist/bundle/cli.js` loader remains unchanged and
-checksum-pinned. No complete Pi source checkout is committed.
+[`pi-overlay/versions/1.1.0/integration.patch`][retired-1.1.0-integration] adapts the opt-in skills seam to Pi 1.1.0's
+MIT-licensed TypeScript sources and documentation. The generated `skills.patch` modifies the published resource loader,
+slash-command list, CLI and interactive entry points, and skill documentation. It adds this repository's original
+skill-management modules and reuses Pi's package/resource discovery, project-trust, and `proper-lockfile` APIs. It keeps
+catalog skills inactive until explicitly enabled, preserves explicit `--skill` paths with `--no-skills`, and does not
+copy Pi's automatic skill loading or its skill implementation. The original `cli-runtime.js` wrapper reuses Pi's
+`setupCli()` path; the original `rpc-entry.js` wrapper also preserves Pi 1.1.0's process markers and HTTP-dispatcher
+setup. The published `dist/bundle/cli.js` loader remains unchanged and checksum-pinned. No complete Pi source checkout
+is committed.
 
 ## Pi 1.3.0 `/skills` runtime patch (retired)
 
@@ -257,17 +257,17 @@ checksum-pinned. No complete Pi source checkout is committed.
 - npm tarball: `pi-coding-agent-1.3.0.tgz`, pinned by SHA-256 and registry integrity
 - License declared by the package: MIT
 
-[`pi-overlay/versions/1.3.0/integration.patch`](pi-overlay/versions/1.3.0/integration.patch) is the 1.1.0 seam rebased
-onto Pi 1.3.0's MIT-licensed TypeScript sources and documentation: the added and removed lines are unchanged, and only
-hunk positions and blob indexes differ. The generated `skills.patch` modifies the published resource loader,
-slash-command list, CLI and interactive entry points, and skill documentation, within the same 48-line seam budget. It
-adds this repository's original skill-management modules, which compile byte-identically to the 1.1.0 output, and reuses
-Pi's package/resource discovery, project-trust, and `proper-lockfile` APIs. It keeps catalog skills inactive until
-explicitly enabled, preserves explicit `--skill` paths with `--no-skills`, and does not copy Pi's automatic skill
-loading or its skill implementation. The original `cli-runtime.js` and `rpc-entry.js` wrappers are reused byte-for-byte
-from 1.1.0 because Pi 1.3.0's `src/cli.ts`, `src/rpc-entry.ts`, and `src/cli/setup.ts` are unchanged. The published
-`dist/bundle/cli.js` loader remains unchanged and checksum-pinned. Upstream changes elsewhere in 1.3.0, including those
-near the seams, were not adopted. No complete Pi source checkout is committed.
+[`pi-overlay/versions/1.3.0/integration.patch`][retired-1.3.0-integration] is the 1.1.0 seam rebased onto Pi 1.3.0's
+MIT-licensed TypeScript sources and documentation: the added and removed lines are unchanged, and only hunk positions
+and blob indexes differ. The generated `skills.patch` modifies the published resource loader, slash-command list, CLI
+and interactive entry points, and skill documentation, within the same 48-line seam budget. It adds this repository's
+original skill-management modules, which compile byte-identically to the 1.1.0 output, and reuses Pi's package/resource
+discovery, project-trust, and `proper-lockfile` APIs. It keeps catalog skills inactive until explicitly enabled,
+preserves explicit `--skill` paths with `--no-skills`, and does not copy Pi's automatic skill loading or its skill
+implementation. The original `cli-runtime.js` and `rpc-entry.js` wrappers are reused byte-for-byte from 1.1.0 because Pi
+1.3.0's `src/cli.ts`, `src/rpc-entry.ts`, and `src/cli/setup.ts` are unchanged. The published `dist/bundle/cli.js`
+loader remains unchanged and checksum-pinned. Upstream changes elsewhere in 1.3.0, including those near the seams, were
+not adopted. No complete Pi source checkout is committed.
 
 ## Pi 1.6.0 `/skills` runtime patch
 
@@ -302,12 +302,12 @@ Pi source checkout were not adopted.
 - npm tarball: `pi-coding-agent-1.4.0.tgz`, pinned by SHA-256 and registry integrity
 - License declared by the package: MIT
 
-[`pi-overlay/versions/1.4.0/integration.patch`](pi-overlay/versions/1.4.0/integration.patch) adapts the existing seam
-against Pi 1.4.0's MIT-licensed TypeScript sources and documentation. The modified-code patch retains the same additions
-and removals as 1.3.0; the interactive-mode hunk positions and blob indexes are refreshed. The generated `skills.patch`
-changes the resource loader, slash-command list, CLI/interactive dispatch, and skill documentation within the same
-48-line generated-runtime seam budget. It adds this repository's original skill-management modules unchanged, reusing
-Pi's package discovery, project trust, path, and locking APIs rather than copying its skill implementation. The original
+[`pi-overlay/versions/1.4.0/integration.patch`][retired-1.4.0-integration] adapts the existing seam against Pi 1.4.0's
+MIT-licensed TypeScript sources and documentation. The modified-code patch retains the same additions and removals as
+1.3.0; the interactive-mode hunk positions and blob indexes are refreshed. The generated `skills.patch` changes the
+resource loader, slash-command list, CLI/interactive dispatch, and skill documentation within the same 48-line
+generated-runtime seam budget. It adds this repository's original skill-management modules unchanged, reusing Pi's
+package discovery, project trust, path, and locking APIs rather than copying its skill implementation. The original
 CLI/RPC wrappers are reused byte-for-byte from 1.3.0 after reviewing 1.4.0's unchanged entrypoint sources and setup. The
 unchanged compile-cache loader is checksum-pinned. The build order follows 1.4.0's root build, with telemetry first.
 Pi's automatic activation of all discovered skills and unrelated runtime changes are intentionally not adopted into the
@@ -404,3 +404,12 @@ Pi's official launcher signatures and managed marker fields informed nonexecutin
 <https://github.com/earendil-works/pi>, local source revision `741fb3a686f8dcc075f12ea77f985967ced59e21`
 (`packages/coding-agent/src/package-manager-cli.ts`; MIT), plus the installed official launcher. These are behavioral
 references only; no launcher code, execution, installation, or self-update machinery was copied or adopted.
+
+[retired-1.0.3-integration]:
+  https://github.com/zew1me/pi-buildout/blob/8250d571f6346e6ee2788ea0ffd2c1a452d30cd1/pi-overlay/versions/1.0.3/integration.patch
+[retired-1.1.0-integration]:
+  https://github.com/zew1me/pi-buildout/blob/8250d571f6346e6ee2788ea0ffd2c1a452d30cd1/pi-overlay/versions/1.1.0/integration.patch
+[retired-1.3.0-integration]:
+  https://github.com/zew1me/pi-buildout/blob/8250d571f6346e6ee2788ea0ffd2c1a452d30cd1/pi-overlay/versions/1.3.0/integration.patch
+[retired-1.4.0-integration]:
+  https://github.com/zew1me/pi-buildout/blob/8250d571f6346e6ee2788ea0ffd2c1a452d30cd1/pi-overlay/versions/1.4.0/integration.patch
