@@ -647,6 +647,9 @@ function scopedDriveRelativeIssue(env: SkillEnvironment, scope: SkillScope, sour
     return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
   if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
     return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
+  // Node treats a double-separator prefix without both a server and a share as a drive-less root.
+  if (/^[\\/]{2}/.test(value) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(value))
+    return "incomplete UNC paths are not supported in this scope; use a fully qualified server and share";
   return undefined;
 }
 

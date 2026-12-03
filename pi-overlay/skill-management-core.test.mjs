@@ -1943,10 +1943,11 @@ test("Windows keyed scopes reject drive-relative add and load but allow cleanup"
   assert.deepEqual(readStored(store, config)[cwd].enabled, [target]);
 });
 
-test("Windows keyed scopes reject drive-less root paths but keep shell drive and UNC spellings", async () => {
+test("Windows keyed scopes reject drive-less roots and incomplete UNC paths but keep shell drives and complete UNC", async () => {
   const cwd = String.raw`D:\work`;
   const agentDir = String.raw`C:\agent`;
   const source = String.raw`\skills\review`;
+  const incomplete = ["//skills", "\\\\skills\\", "///skills/review"];
   const [shell, unc] = ["/c/skills/review", String.raw`\\server\share\review`];
   const config = win32.join(agentDir, "directory-skills.json");
   const { env, store, writes } = createEnvironment({
@@ -1955,7 +1956,8 @@ test("Windows keyed scopes reject drive-less root paths but keep shell drive and
       [String.raw`C:\skills\review`]: "",
       [String.raw`D:\skills\review`]: "",
       [unc]: "",
-      [config]: JSON.stringify({ [cwd]: { enabled: [source] } }),
+      [String.raw`D:\skills`]: "",
+      [config]: JSON.stringify({ [cwd]: { enabled: [source, ...incomplete] } }),
     },
   });
   env.path = win32;
@@ -1970,6 +1972,12 @@ test("Windows keyed scopes reject drive-less root paths but keep shell drive and
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 1);
   assert.match(added.lines.join("\n"), /without a drive.*absolute/);
+  for (const scope of ["--repo", "--directory"])
+    for (const input of incomplete) {
+      const result = await runSkillsCommand(env, ["add", input, scope], options);
+      assert.equal(result.exitCode, 1);
+      assert.match(result.lines.join("\n"), /incomplete UNC.*server and share/);
+    }
   assert.deepEqual(writes, []);
   const loaded = await resolveActiveSkillPaths(env, {
     ...options,
@@ -1978,6 +1986,11 @@ test("Windows keyed scopes reject drive-less root paths but keep shell drive and
   assert.deepEqual(loaded.paths, []);
   assert.equal(loaded.diagnostics[0]?.path, source);
   assert.match(loaded.diagnostics[0]?.message ?? "", /without a drive.*absolute/);
+  assert.deepEqual(
+    loaded.diagnostics.slice(1).map(({ path }) => path),
+    incomplete,
+  );
+  for (const diagnostic of loaded.diagnostics.slice(1)) assert.match(diagnostic.message, /incomplete UNC/);
 
   for (const spelling of [shell, unc]) {
     const result = await runSkillsCommand(env, ["add", spelling, "--directory"], options);
@@ -1985,8 +1998,10 @@ test("Windows keyed scopes reject drive-less root paths but keep shell drive and
   }
   const active = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
   assert.equal(active.lines[1], `  directory: ${source}`);
-  const removed = await runSkillsCommand(env, ["remove", source, "--directory"], options);
-  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  for (const input of [source, ...incomplete]) {
+    const removed = await runSkillsCommand(env, ["remove", input, "--directory"], options);
+    assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  }
   // The shell spelling is stored in the drive-qualified form it resolved to.
   assert.deepEqual(readStored(store, config)[cwd].enabled, [String.raw`C:\skills\review`, unc]);
 });
