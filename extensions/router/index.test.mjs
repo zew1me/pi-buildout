@@ -221,6 +221,39 @@ describe("router extension", () => {
     assert.ok(quota.cooldowns["group:opencode-go"]);
   });
 
+  it("keeps context overflow out of cooldowns during both retry and agent_end", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const overflow = {
+      role: "assistant",
+      provider: first.model.provider,
+      model: first.model.id,
+      stopReason: "error",
+      errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
+      timestamp: 1,
+      usage: { input: 0, cacheRead: 0, totalTokens: 0 },
+    };
+    await h.fire("agent_end", { messages: [overflow] });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /cooldowns:/);
+
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: { model: first.model, thinkingLevel: first.thinkingLevel, message: overflow },
+    });
+    assert.equal(retry.model, first.model);
+    assert.equal(retry.thinkingLevel, first.thinkingLevel);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /cooldowns:/);
+
+    await h.fire("agent_end", { messages: [{ ...overflow, timestamp: 2, errorMessage: "gateway timeout" }] });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /cooldowns: opencode-go\/gemini-4-argon/);
+  });
+
   it("keeps an unsaved cooldown when a new session starts within the save delay", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });

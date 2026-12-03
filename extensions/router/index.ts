@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { isContextOverflow } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { buildCandidates, supportsRoute } from "./helpers.ts";
@@ -44,7 +45,6 @@ export const ROUTER_MODEL_ID = "auto";
 const SETTINGS_ENTRY = "router-settings";
 const VIRTUAL_MODEL_STATE_ENTRY = "pi.virtual-model-state";
 const STATUS_KEY = "router";
-const CONTEXT_OVERFLOW_PATTERN = /context.{0,40}(?:overflow|length|too (?:long|large)|window|exceed)/i;
 
 type Settings = { mode?: RouterMode; pin: { tier?: Tier; effort?: Effort } };
 
@@ -396,7 +396,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
     const errorMessage = failed.message.errorMessage;
     // Context overflow is handled by Pi compacting and retrying; keep the model.
-    if (errorMessage && CONTEXT_OVERFLOW_PATTERN.test(errorMessage)) {
+    if (isContextOverflow(failed.message)) {
       return { model: failed.model, thinkingLevel: failed.thinkingLevel ?? "medium" };
     }
     recordFailure(failedRoute, errorMessage, failed.message.timestamp, ctx);
@@ -576,14 +576,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (!isRouterModel(ctx.model)) return;
     for (const message of event.messages) {
       if ((message as { role?: string }).role !== "assistant") continue;
-      const assistant = message as unknown as {
-        provider: string;
-        model: string;
-        stopReason: string;
-        errorMessage?: string;
-        timestamp: number;
-        usage: { input: number; cacheRead: number; totalTokens: number };
-      };
+      const assistant = message as AssistantMessage;
       if (assistant.provider === ROUTER_PROVIDER) continue;
       quota = recordUsage(quota, config, {
         now: now(),
@@ -598,7 +591,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
           share: assistant.usage.cacheRead / promptTokens,
         };
       }
-      if (assistant.stopReason === "error") {
+      if (assistant.stopReason === "error" && !isContextOverflow(assistant)) {
         recordFailure(
           { provider: assistant.provider, modelId: assistant.model, effort: "medium" },
           assistant.errorMessage,
