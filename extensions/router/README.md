@@ -94,6 +94,7 @@ list for that tier.
 ```json
 {
   "mode": "active",
+  "openCodeUsagePollMs": 60000,
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [
