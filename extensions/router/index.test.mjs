@@ -12,6 +12,7 @@ function model(provider, id, extra = {}) {
     provider,
     id,
     contextWindow: 200_000,
+    reasoning: true,
     input: ["text", "image"],
     cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 1.25 },
     ...extra,
@@ -19,15 +20,18 @@ function model(provider, id, extra = {}) {
 }
 
 const CATALOG = [
-  model("openai-codex", "gpt-6.2-sol", { cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 } }),
+  model("openai-codex", "gpt-6.2-sol", {
+    cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+    thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+  }),
+  model("openai-codex", "gpt-6.2-astra", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
+  model("openai-codex", "gpt-6.1-sol"),
   model("openai-codex", "gpt-6.1-terra"),
   model("openai-codex", "gpt-6-luna", { cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.1 } }),
-  model("opencode-go", "kimi-k3.1-pro"),
-  model("opencode-go", "deepseek-v4-pro"),
-  model("opencode-go", "kimi-k3"),
-  model("opencode-go", "glm-5.3"),
-  model("opencode-go", "qwen3.8-flash", { cost: { input: 0.3, output: 1, cacheRead: 0.03, cacheWrite: 0.3 } }),
-  model("opencode-go", "deepseek-v4.1-flash", { cost: { input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0.1 } }),
+  model("opencode-go", "gemini-4-argon"),
+  model("opencode-go", "deepseek-v4.1-flash", { thinkingLevelMap: { max: "max" } }),
+  model("opencode-go", "hy4", { thinkingLevelMap: { max: null } }),
+  model("opencode", "muse-ember-1.0", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
 ];
 
 /** @param {string} choice */
@@ -140,7 +144,7 @@ describe("router extension", () => {
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.id, "gpt-6.2-sol");
     assert.equal(route.thinkingLevel, "medium");
-    assert.match(h.status.router ?? "", /shadow → would medium:kimi-k3@medium/);
+    assert.match(h.status.router ?? "", /shadow → would medium:gemini-4-argon@high/);
     assert.equal(route.state.lease.tier, "medium");
   });
 
@@ -150,7 +154,9 @@ describe("router extension", () => {
     await h.command().handler("active", h.ctx);
     assert.deepEqual(h.entries.at(-1)?.data, { mode: "active", pin: {} });
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
-    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/kimi-k3");
+    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/gemini-4-argon");
+    assert.equal(route.thinkingLevel, "high");
+    assert.equal(route.state.lease.route.relativeIntelligence, 51);
     const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
     const next = await h.route({ reason: "continuation", previous, state: route.state });
     assert.equal(next.model, route.model);
@@ -166,7 +172,7 @@ describe("router extension", () => {
     });
     await h.fire("session_start", { reason: "resume" });
     const route = await h.route({ reason: "user", messages: h.user("hi") });
-    assert.equal(route.model.id, "gpt-6.2-sol");
+    assert.equal(route.model.id, "gpt-6.2-astra");
     assert.equal(route.thinkingLevel, "xhigh");
   });
 
@@ -175,7 +181,22 @@ describe("router extension", () => {
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const route = await h.route({ reason: "direct" });
-    assert.equal(route.model.id, "deepseek-v4.1-flash");
+    assert.equal(route.model.id, "gpt-6-luna");
+    assert.equal(route.thinkingLevel, "low");
+  });
+
+  it("does not dispatch a scored effort unsupported by the registry", async () => {
+    const h = harness({
+      answers: { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") },
+      authed: ["opencode-go", "openai-codex"],
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("research this feature") });
+    assert.equal(route.model.id, "gpt-6.1-terra");
+    assert.equal(route.thinkingLevel, "medium");
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@max \(effort unavailable\)/);
   });
 
   it("holds the whole quota group after a quota error and falls back across providers", async () => {
@@ -193,6 +214,8 @@ describe("router extension", () => {
       },
     });
     assert.equal(retry.model.provider, "openai-codex");
+    assert.equal(retry.thinkingLevel, "medium");
+    assert.equal(retry.state.lease.route.relativeIntelligence, 52);
     await h.fire("session_shutdown");
     const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
     assert.ok(quota.cooldowns["group:opencode-go"]);
@@ -224,7 +247,7 @@ describe("router extension", () => {
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.provider, "openai-codex");
     await h.command().handler("", h.ctx);
-    assert.match(h.notes.at(-1) ?? "", /opencode-go\/kimi-k3 \(no credentials\)/);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/gemini-4-argon@high \(no credentials\)/);
     assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
   });
 
@@ -322,7 +345,10 @@ describe("router extension", () => {
     (await import("node:fs")).mkdirSync(projectDir, { recursive: true });
     writeFileSync(
       join(projectDir, "router.json"),
-      JSON.stringify({ mode: "active", baseline: { provider: "openai-codex", modelId: "gpt-6-luna", effort: "low" } }),
+      JSON.stringify({
+        mode: "active",
+        tiers: { micro: [{ provider: "opencode-go", modelId: "deepseek-v4.1-flash", effort: "max" }] },
+      }),
     );
     await h.fire("session_start", { reason: "startup" });
     const route = await h.route({ reason: "direct" });

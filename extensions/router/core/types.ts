@@ -11,7 +11,15 @@ export type RouterMode = (typeof ROUTER_MODES)[number];
 /** Rework penalty R: escalate when P(task needs the higher tier) >= 1 / R. */
 export const REWORK_PENALTY = 3;
 
-export type RouteRef = { provider: string; modelId: string; effort: Effort };
+export type RouteRef = { provider: string; modelId: string; effort: Effort; relativeIntelligence?: number };
+export type IntelligenceRange = readonly [min: number, max: number];
+
+/** These combinations are excluded even by local config and explicit effort pins. */
+export function isForbiddenRoute({ modelId, effort }: RouteRef): boolean {
+  const id = modelId.toLowerCase();
+  if (effort === "xhigh") return /(?:^|-)terra(?:-|$)|(?:^|-)fable(?:-|$)/.test(id);
+  return effort === "max" && /(?:^|-)astra(?:-|$)/.test(id);
+}
 
 export function tierIndex(tier: Tier): number {
   return TIERS.indexOf(tier);

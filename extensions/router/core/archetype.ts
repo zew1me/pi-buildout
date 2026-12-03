@@ -1,6 +1,6 @@
 import type { Distribution, Horizon, Intent, Risk, TaskFeatures } from "./features.ts";
 import { TIERS, tierIndex } from "./types.ts";
-import type { Effort, Tier } from "./types.ts";
+import type { Effort, IntelligenceRange, Tier } from "./types.ts";
 
 /**
  * Task archetypes, reduced from the twelve in nigel-upstart/pi-buildout `core/archetype.ts` to six.
@@ -9,16 +9,16 @@ import type { Effort, Tier } from "./types.ts";
 export const ARCHETYPES = ["trivial", "quick", "light_edit", "standard", "review", "deep"] as const;
 export type Archetype = (typeof ARCHETYPES)[number];
 
-export type ArchetypePolicy = { tier: Tier; effort: Effort };
+export type ArchetypePolicy = { tier: Tier; effort: Effort; intelligenceRange?: IntelligenceRange };
 
-export const DEFAULT_ARCHETYPE_POLICIES: Readonly<Record<Archetype, ArchetypePolicy>> = Object.freeze({
-  trivial: { tier: "micro", effort: "low" },
-  quick: { tier: "low", effort: "low" },
-  light_edit: { tier: "low", effort: "medium" },
-  standard: { tier: "medium", effort: "medium" },
-  review: { tier: "medium", effort: "high" },
-  deep: { tier: "high", effort: "high" },
-});
+export const DEFAULT_ARCHETYPE_POLICIES = {
+  trivial: { tier: "micro", effort: "low", intelligenceRange: [18, 33] },
+  quick: { tier: "low", effort: "low", intelligenceRange: [34, 44] },
+  light_edit: { tier: "low", effort: "medium", intelligenceRange: [45, 55] },
+  standard: { tier: "medium", effort: "medium", intelligenceRange: [51, 55] },
+  review: { tier: "medium", effort: "high", intelligenceRange: [55, 56] },
+  deep: { tier: "high", effort: "high", intelligenceRange: [57, 65] },
+} as const satisfies Readonly<Record<Archetype, ArchetypePolicy>>;
 
 // eslint-disable-next-line sonarjs/cognitive-complexity -- an ordered if-chain is the clearest form of this table
 export function deriveArchetype(intent: Intent, horizon: Horizon, risk: Risk): Archetype {

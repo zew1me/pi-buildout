@@ -1,6 +1,6 @@
 # `router/auto`
 
-A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go and OpenAI models.
+A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, and OpenAI.
 Select it with `/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or
 later.
 
@@ -21,26 +21,42 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
    Each stage has a 4 s deadline and the chain 10 s. Answers are cached by request, session synopsis and policy version.
    A low-confidence, uncertain or missing answer is a **hold**: the current route stays.
 
-3. **Archetype → tier and effort.** An ordered if-chain maps features to one of six archetypes (`trivial`, `quick`,
-   `light_edit`, `standard`, `review`, `deep`), each with a default tier (`micro`, `low`, `medium`, `high`) and effort.
-   The tier is raised to the highest tier whose probability, marginalized over the classifier's distributions, clears θ
-   = 1/R, with a fixed rework penalty R = 3.
+3. **Archetype → tier and relative intelligence.** An ordered if-chain maps features to one of six archetypes. The tier
+   is raised to the highest tier whose probability, marginalized over the classifier's distributions, clears θ = 1/R,
+   with a fixed rework penalty R = 3. A higher tier from that calculation or a failure floor takes precedence over the
+   original archetype's score range.
 4. **Is switching worth it?**
    - Never between tool calls of one prompt (`continuation` requests keep the previous model and cache).
    - Within a task the tier only rises, and only when the expected rework cost of staying beats the cold-cache penalty.
    - A downgrade needs two consecutive decisive lower decisions at task boundaries, a cold prompt cache (5 minutes since
      the last message) and a cheaper horizon cost.
    - Effort-only changes on the same model are free only for OpenAI-provided models.
-5. **Candidate order.** Within the tier, a candidate scores `multiplier / position`. The quota multiplier is
+5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
+   routes at or above its minimum before going below it. Within those choices a candidate ranks by
+   `multiplier / position`; built-in tiers are ordered by ascending relative intelligence. The quota multiplier is
    `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 % and 0.06 at 90
    %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 % of quota, too
-   small for the context or without image input when needed are skipped.
+   small for the context, without image input when needed, or without the scored effort in Pi's model catalog are
+   skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
 
-Compaction and other out-of-loop (`direct`) requests go to the cheapest eligible micro-tier model. Failed requests
-(`retry`) cool down the failing model, or its whole quota group for quota and rate-limit errors, then fall back to the
-next candidate in the tier. Cooldowns grow ×4 from 60 s up to a week and clear on the next successful response.
+| Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
+| ------------ | ------ | ---------------------------------- | --------------------- |
+| `trivial`    | micro  | low                                | 18–33                 |
+| `quick`      | low    | low                                | 34–44                 |
+| `light_edit` | low    | medium                             | 45–55                 |
+| `standard`   | medium | medium                             | 51–55                 |
+| `review`     | medium | high                               | 55–56                 |
+| `deep`       | high   | high                               | 57–65                 |
 
-The user-selected thinking level of `router/auto` is ignored: effort is part of every route.
+The [built-in model set](core/model-policy.ts) scores exact model–effort pairs. The bands intentionally overlap, so one
+pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified). Compaction and
+other out-of-loop (`direct`) requests start with Luna Low (score 10); it's outside the trivial band. Failed requests
+(`retry`) cool down the failing model, or its whole quota group for quota and rate-limit errors, then choose another
+eligible pair. Cooldowns grow ×4 from 60 s up to a week and clear on the next successful response.
+
+Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
+exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
+custom config.
 
 ## Quota tipping
 
@@ -61,7 +77,7 @@ The router starts in **shadow** mode: it classifies and logs what it would do, b
 | `/route shadow`               | Log decisions but dispatch the baseline                         |
 | `/route reset`                | Clear pins and treat the next turn as a new task                |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
-| `/route effort <level\|auto>` | Force an effort                                                 |
+| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
 Mode and pins are saved on the session branch.
@@ -87,14 +103,11 @@ list for that tier.
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [
-      { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "high" },
-      { "provider": "opencode-go", "modelId": "kimi-k3.1-pro", "effort": "high" }
-    ],
-    "medium": [{ "provider": "opencode-go", "modelId": "kimi-k3", "effort": "medium" }],
-    "low": [{ "provider": "opencode-go", "modelId": "qwen3.8-flash", "effort": "low" }],
-    "micro": [{ "provider": "opencode-go", "modelId": "deepseek-v4.1-flash", "effort": "off" }]
+      { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "max", "relativeIntelligence": 57 },
+      { "provider": "openai-codex", "modelId": "gpt-6.2-astra", "effort": "xhigh", "relativeIntelligence": 62 }
+    ]
   },
-  "archetypes": { "review": { "tier": "high", "effort": "high" } },
+  "archetypes": { "review": { "tier": "high", "effort": "high", "intelligenceRange": [57, 62] } },
   "quotaGroups": {
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
@@ -102,8 +115,9 @@ list for that tier.
 }
 ```
 
-The default tier lists are examples; bind them to the models you want. When an archetype sets an effort, that effort
-overrides the candidate's; the candidate effort applies to compaction and fallback routes.
+Custom tier entries can omit `relativeIntelligence`. Unscored routes are not filtered by the score range and retain
+legacy effort overrides. A scored entry always uses its configured effort. An archetype override can optionally replace
+the inclusive `intelligenceRange`; changing a range doesn't move custom tier entries.
 
 ## Telemetry
 

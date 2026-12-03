@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { buildCandidates } from "./helpers.ts";
+import { buildCandidates, supportsRoute } from "./helpers.ts";
 import { ClassificationCache, runClassifierChain } from "./classifier/chain.ts";
 import type { ChainResult, ClassifierDeps } from "./classifier/chain.ts";
 import { POLICY_VERSION } from "./classifier/questions.ts";
@@ -34,7 +34,7 @@ import {
 import type { QuotaState } from "./core/quota.ts";
 import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
-import { isEffort, isTier, maxTier, routeKey } from "./core/types.ts";
+import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
@@ -239,21 +239,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   ): { model: Model<Api>; thinkingLevel: ModelThinkingLevel; route: RouteRef } {
     for (const candidate of [route, config.baseline]) {
       const model = ctx.modelRegistry.find(candidate.provider, candidate.modelId);
-      if (model && ctx.modelRegistry.hasConfiguredAuth(model)) {
+      if (model && ctx.modelRegistry.hasConfiguredAuth(model) && supportsRoute(model, candidate)) {
         return { model, thinkingLevel: candidate.effort, route: candidate };
       }
     }
     if (fallback) {
       const effort = fallback.thinkingLevel ?? "medium";
-      return {
-        model: fallback.model,
-        thinkingLevel: effort,
-        route: {
-          provider: fallback.model.provider,
-          modelId: fallback.model.id,
-          effort: isEffort(effort) ? effort : "medium",
-        },
-      };
+      const route = { provider: fallback.model.provider, modelId: fallback.model.id, effort };
+      if (supportsRoute(fallback.model, route)) return { model: fallback.model, thinkingLevel: effort, route };
     }
     throw new Error(
       `router: neither ${routeKey(route)} nor baseline ${routeKey(config.baseline)} is available with credentials`,
@@ -340,7 +333,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       attempts,
       dropped: candidates
         .filter((c) => !c.eligible)
-        .map((c) => ({ route: routeKey(c.route), reason: c.exclusion ?? "" })),
+        .map((c) => ({ route: `${routeKey(c.route)}@${c.route.effort}`, reason: c.exclusion ?? "" })),
     };
     setStatus(ctx);
     void emit(
@@ -397,6 +390,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       modelId: failed.model.id,
       effort: isEffort(failed.thinkingLevel) ? failed.thinkingLevel : "medium",
     };
+    if (isForbiddenRoute(failedRoute)) {
+      const resolved = resolve(ctx, config.baseline);
+      return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
+    }
     const errorMessage = failed.message.errorMessage;
     // Context overflow is handled by Pi compacting and retrying; keep the model.
     if (errorMessage && CONTEXT_OVERFLOW_PATTERN.test(errorMessage)) {
@@ -405,7 +402,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     recordFailure(failedRoute, errorMessage, failed.message.timestamp, ctx);
     if (mode() !== "active") return { model: failed.model, thinkingLevel: failed.thinkingLevel ?? "medium" };
     const needsImage = lastUser(request.messages).image;
-    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline);
+    const archetype = state.lease?.archetype;
+    const policy = archetype && archetype !== "baseline" ? config.archetypes[archetype] : undefined;
+    const range = policy?.tier === state.lease?.tier ? policy?.intelligenceRange : undefined;
+    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range);
     const resolved = resolve(ctx, next.route, {
       model: failed.model,
       ...(failed.thinkingLevel ? { thinkingLevel: failed.thinkingLevel } : {}),
@@ -462,7 +462,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         case "continuation": {
           // Never re-route between tool-call turns of one prompt: keep the model and its cache.
           if (request.previous) {
-            return { model: request.previous.model, thinkingLevel: request.previous.thinkingLevel ?? "medium" };
+            const { model, thinkingLevel = "medium" } = request.previous;
+            if (!isForbiddenRoute({ provider: model.provider, modelId: model.id, effort: thinkingLevel })) {
+              return { model, thinkingLevel };
+            }
           }
           const state = normalizeRouterState(request.state);
           const resolved = resolve(
