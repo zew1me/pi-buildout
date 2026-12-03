@@ -315,6 +315,24 @@ describe("router extension", () => {
     assert.doesNotMatch(log, /secret prompt/);
   });
 
+  it("only counts repeated tool errors and intervening edits while router/auto is selected", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const error = { toolName: "bash", isError: true, content: [{ type: "text", text: "compile failed" }] };
+    const edit = { toolName: "edit", isError: false, content: [] };
+    const resume = () => h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+
+    h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
+    for (const result of [error, edit, error]) await h.fire("tool_result", result);
+    h.ctx.model = { provider: "router", id: "auto" };
+    assert.equal((await resume()).state.lease.tier, "medium");
+
+    for (const result of [error, edit, error]) await h.fire("tool_result", result);
+    assert.equal((await resume()).state.lease.tier, "high");
+  });
+
   it("ignores provider responses while another model is selected", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });

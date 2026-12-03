@@ -559,7 +559,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
   });
 
-  pi.on("tool_result", (event) => {
+  pi.on("tool_result", (event, ctx) => {
+    if (!isRouterModel(ctx.model)) return;
     if (event.isError) {
       const text = event.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
       const signature = failureSignature(event.toolName, text);
