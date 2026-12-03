@@ -12,6 +12,8 @@ on:
       - "patches/**"
       - "scripts/build-pi-patch.mjs"
       - "scripts/build-pi-upgrade.mjs"
+      - "scripts/skills-catalog.test.mjs"
+      - "scripts/skills-patch-*.mjs"
       - ".github/workflows/patch-drift.yml"
   push:
     branches: [main]
@@ -20,6 +22,8 @@ on:
       - "patches/**"
       - "scripts/build-pi-patch.mjs"
       - "scripts/build-pi-upgrade.mjs"
+      - "scripts/skills-catalog.test.mjs"
+      - "scripts/skills-patch-*.mjs"
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
@@ -60,9 +64,9 @@ jobs:
         run: >-
           npm install --prefix "$RUNNER_TEMP/pi-skills-test" --ignore-scripts --no-audit --no-fund
           "$RUNNER_TEMP/pi-patch/cache/pi-coding-agent-1.6.0.tgz"
-      - name: Verify Pi 1.6.0 catalog, activation, CLI, and installer behavior
+      - name: Smoke-test the installed Pi 1.6.0 patch, including CLI and RPC entrypoints
         if: matrix.version == '1.6.0'
         env:
           PI_SKILLS_TEST_VERSION: "1.6.0"
           PI_SKILLS_TEST_PACKAGE_DIR: ${{ runner.temp }}/pi-skills-test/node_modules/@earendil-works/pi-coding-agent
-        run: node --test scripts/skills-catalog.test.mjs
+        run: node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs

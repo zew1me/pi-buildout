@@ -1,5 +1,18 @@
 # Attribution
 
+## Published-package skills smoke tests
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
+- Revisions reviewed:
+  [`bbde93f`](https://github.com/nigel-upstart/pi-buildout/commit/bbde93ff33bfc942715f886a6d901df3fc6427b7) and
+  [`3d16277`](https://github.com/nigel-upstart/pi-buildout/commit/3d162774f9ec7d38decd8816c1aa3d3d1277de39)
+- License: MIT (Copyright 2026 Nigel Stuke); the root `LICENSE` preserves the notice.
+
+Adapted the fork's test design: run the applied-dispatch checks against Pi 1.6.0, exercise both bundled entrypoints, and
+validate baseline manifests before inspecting the fixture. No fork code was copied: the local tests use the actual npm
+package for CLI and RPC instead of reconstructing the entrypoints with stubs. The fork's candidate discovery, single-job
+regeneration, generated artifacts, and release tooling were not adopted.
+
 ## Checkout trust and skill path identity
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)

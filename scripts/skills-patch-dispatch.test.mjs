@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { access, cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { overlayVersions } from "./build-pi-patch.mjs";
+import { applyPatchFile, overlayVersions } from "./build-pi-patch.mjs";
+import { assertCleanPackage, packageRoot, patchDirectory, version } from "./skills-patch-fixture.mjs";
 
 /**
  * Guards the wiring the patch installs, not the behaviour behind it.
@@ -16,8 +15,6 @@ import { overlayVersions } from "./build-pi-patch.mjs";
  * copy of the logic. The behaviour itself is covered by `pi-overlay/skill-management-core.test.mjs` at the
  * TypeScript level and by `scripts/skills-catalog.test.mjs` against a really patched package.
  */
-const patchPath = fileURLToPath(new URL("../patches/pi-1.0.3/skills.patch", import.meta.url));
-
 /**
  * Returns the lines the patch adds to a given file.
  *
@@ -84,69 +81,21 @@ for (const version of overlayVersions()) {
   });
 }
 
-const patchText = await readFile(patchPath, "utf8");
-
-const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-// Use the minimum supported Pi development dependency as the clean patch baseline.
-const packageRoot = join(repositoryRoot, "node_modules", "@earendil-works", "pi-coding-agent");
-
-async function exists(path) {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The package-relative paths the patch writes, taken from its own `+++ b/` headers. */
-function patchedPaths(text) {
-  return text
-    .split("\n")
-    .filter((line) => line.startsWith("+++ b/"))
-    .map((line) => line.slice("+++ b/".length).trim());
-}
-
-async function applyPatchTo(target) {
-  await new Promise((resolvePromise, reject) => {
-    const child = spawn("patch", ["--batch", "--forward", "--strip=1"], {
-      cwd: target,
-      stdio: ["pipe", "ignore", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) resolvePromise();
-      else reject(new Error(`patch exited with code ${String(code)}: ${stderr.trim()}`));
-    });
-    child.stdin.end(patchText);
-  });
-}
-
 /**
- * Applies the patch to the installed 1.0.3 baseline and asserts against the complete resulting files.
+ * Applies the patch to the specified npm baseline and asserts against the complete resulting files.
  *
  * The negative claims above are checked against added lines only, so they would also hold if an
  * implementation survived untouched in the baseline. This is the check that actually rules that out.
  */
-test("the applied patch leaves no relocated implementation behind", async (t) => {
-  if (!(await exists(join(packageRoot, "package.json")))) {
-    t.skip("the pinned Pi 1.0.3 baseline package is unavailable");
-    return;
-  }
-
+test(`pi ${version}: the applied patch leaves no relocated implementation behind`, async () => {
+  const paths = await assertCleanPackage(packageRoot, patchDirectory, version);
   const target = await mkdtemp(join(tmpdir(), "skills-dispatch-"));
   try {
-    for (const path of patchedPaths(patchText)) {
-      const source = join(packageRoot, path);
-      if (!(await exists(source))) continue; // A file the patch creates.
+    for (const path of paths) {
       await mkdir(join(target, dirname(path)), { recursive: true });
-      await cp(source, join(target, path));
+      await cp(join(packageRoot, path), join(target, path));
     }
-    await applyPatchTo(target);
+    assert.equal(applyPatchFile(join(patchDirectory, "skills.patch"), target, { stdio: "inherit" }), 0);
 
     const interactive = await readFile(join(target, "dist/modes/interactive/interactive-mode.js"), "utf8");
     assert.match(interactive, /await this\.handleSkillsCommand\(text\);/u, "interactive mode must dispatch /skills");
