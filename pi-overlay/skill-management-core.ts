@@ -1180,9 +1180,7 @@ function runActiveCommand(
    */
   const fileUrlOperand = ({ source, scope }: ActiveSkillEntry): string | undefined => {
     const root = baseOf(scope);
-    if (!looksLikePath(source) || (scope !== "global" && root === undefined)) {
-      return undefined;
-    }
+    if (!looksLikePath(source)) return undefined;
     const context: EntryContext = { cwd: options.cwd, scope, root };
     const key = normalizePersistedSource(env, source, context, "stored");
     if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;

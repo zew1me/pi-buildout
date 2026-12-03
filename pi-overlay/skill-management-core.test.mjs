@@ -3138,6 +3138,30 @@ test("interactive active quotes a valid saved file URL with spaces but leaves a 
   assert.deepEqual(readStored(store, config)["/work"].enabled, [malformed]);
 });
 
+test("interactive active offers a removal operand for an absolute path in a bare repository", async () => {
+  const remote = "github.com:team/bare";
+  const cwd = "/bare";
+  const path = "/opt/team skills/review";
+  const relative = "./team skills/review";
+  const config = "/agent/repo-skills.json";
+  const { env, store } = createEnvironment({
+    bare: cwd,
+    git: { "remote get-url origin": `https://${remote.replace(":", "/")}.git` },
+    files: { [path]: "", [config]: JSON.stringify({ [remote]: { enabled: [path, relative] } }) },
+  });
+  const resolvePath = env.resolvePath;
+  env.resolvePath = (input, base, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : resolvePath(input, base, options);
+  const { context, calls } = createInteractiveContext(env);
+  context.cwd = cwd;
+  await handleSkillsInteractive(env, "/skills active", context);
+  const operand = "file:///opt/team%20skills/review";
+  assert.deepEqual(calls.output[0]?.split("\n"), ["Active skills:", `  repo: ${operand}`, `  repo: ${relative}`]);
+  await handleSkillsInteractive(env, `/skills remove ${operand} --repo`, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, config)[remote].enabled, [relative]);
+});
+
 test("relative persisted paths with whitespace fall back to a file URL operand before the base label", async () => {
   const stored = "skills/code review";
   const { env, store } = createEnvironment({
