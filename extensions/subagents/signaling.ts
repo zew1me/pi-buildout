@@ -173,9 +173,12 @@ export function registerSignaling(
     if (record.stopRequested) return ["stopped", "Stopped"];
     return undefined;
   };
-  const outcome = (record: RecordState, controller: AbortController): Terminal => {
+  const terminalOutcome = (record: RecordState, controller: AbortController): Terminal | undefined => {
+    if (isClosed()) return undefined;
     const cancelled = cancellationOutcome(record, controller);
     if (cancelled) return cancelled;
+    // Refresh can observe new input or a descendant result still owed after the initial idle check.
+    if (!record.child.settled()) return undefined;
     const snapshot = record.child.snapshot();
     if (snapshot.state === "idle") return ["completed"];
     return ["error", snapshot.error ?? "Child failed"];
@@ -184,12 +187,11 @@ export function registerSignaling(
     let terminal: Terminal | undefined;
     try {
       // Waiting timeout is not child termination. Repeat only the wait, never the launch.
-      while (!isClosed() && !(await record.child.waitForIdle(3_600_000, controller.signal))) {
-        /* Background task may run for hours. */
+      while (!isClosed() && !terminal) {
+        if (!(await record.child.waitForIdle(3_600_000, controller.signal)) || isClosed()) continue;
+        await record.child.refresh();
+        terminal = terminalOutcome(record, controller);
       }
-      if (isClosed()) return;
-      await record.child.refresh();
-      if (!isClosed()) terminal = outcome(record, controller);
     } catch {
       const aborted = controller.signal.aborted;
       if (!isClosed()) terminal = aborted ? ["aborted", "Aborted"] : ["error", "Child failed"];

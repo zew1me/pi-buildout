@@ -52,6 +52,7 @@ function child(texts = { lastAssistantText: "FINAL", finalAssistantText: "FINAL"
       return true;
     },
     async refresh() {},
+    settled: () => true,
     async stop() {
       stopped = true;
     },
@@ -124,6 +125,7 @@ test("a failed child's terminal is published only after its cleanup finishes", a
       return true;
     },
     async refresh() {},
+    settled: () => true,
     stop() {
       stopCalls++;
       return stopped;
@@ -155,6 +157,58 @@ function gate() {
     resolve = done;
   });
   return { promise, resolve: () => resolve?.() };
+}
+
+for (const stateAfterRefresh of ["running", "idle"]) {
+  test(
+    `signaling waits again when refresh finds unsettled work (${stateAfterRefresh})`,
+    { timeout: 5000 },
+    async (t) => {
+      const events = bus();
+      const published = gate();
+      /** @type {Payload[]} */
+      const terminal = [];
+      for (const event of ["subagents:completed", "subagents:failed"]) {
+        events.on(event, (/** @type {Payload} */ value) => {
+          terminal.push(value);
+          published.resolve();
+        });
+      }
+      let waitCalls = 0;
+      let refreshed = false;
+      let stopped = false;
+      const close = registerSignaling(events, ctx, async () => ({
+        ...child(),
+        async waitForIdle() {
+          waitCalls++;
+          return true;
+        },
+        async refresh() {
+          refreshed = true;
+        },
+        // An idle snapshot can still be unsettled if a descendant result is owed.
+        settled: () => !refreshed || waitCalls > 1,
+        async stop() {
+          stopped = true;
+        },
+        snapshot() {
+          return {
+            state: stopped ? "stopped" : refreshed && waitCalls === 1 ? stateAfterRefresh : "idle",
+            finalAssistantText: waitCalls > 1 ? "RESUMED ANSWER" : "INTERIM ANSWER",
+          };
+        },
+      }));
+      t.after(close);
+      assert.equal((await rpc(events, "spawn", request())).success, true);
+      await published.promise;
+      assert.equal(waitCalls, 2);
+      assert.equal(stopped, true, "cleanup precedes terminal publication");
+      assert.deepEqual(
+        terminal.map(({ status, result }) => ({ status, result })),
+        [{ status: "completed", result: "RESUMED ANSWER" }],
+      );
+    },
+  );
 }
 
 for (const cancellation of ["none", "abort", "stop", "stop then abort", "close"]) {
@@ -394,6 +448,7 @@ test("unconsumed failed child pushes error message to parent session", async () 
       return true;
     },
     async refresh() {},
+    settled: () => true,
     async stop() {
       stopped = true;
     },
