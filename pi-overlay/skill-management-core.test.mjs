@@ -2407,10 +2407,10 @@ test("repo mutations do not probe remotes if checkout discovery times out or fin
       if (args.at(-1) === "upstream") throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
       return "https://github.com/team/fallback.git";
     };
-    for (const [action, operand] of [
+    for (const [action, operand] of /** @type {const} */ ([
       ["add", added],
       ["remove", source],
-    ]) {
+    ])) {
       const result = await runSkillsCommand(env, [action, operand, "--repo"], options);
       assert.equal(result.exitCode, 1);
       assert.match(result.lines.join("\n"), message);
@@ -2437,6 +2437,7 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
   }
   const { env, store } = createEnvironment();
   env.path.isAbsolute = isAbsolute;
+  env.path.sep = sep;
   /** @type {string[][]} */
   const probes = [];
   env.execFileSync = (file, args, { env: overrides, ...options }) => {
