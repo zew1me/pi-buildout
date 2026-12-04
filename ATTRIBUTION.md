@@ -70,7 +70,9 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   poller uses Pi's existing model credential resolver and extension lifecycle hooks. `dist/core/resolve-config-value.js`
   was reviewed to answer the review question about credential-resolution bounds: `!command` values run synchronously
   with a 10-second timeout and are cached for the process lifetime, so the poller bounds the remaining asynchronous case
-  itself. No Pi code was copied, and no second credential store or MCP client was introduced.
+  itself. No Pi implementation code was copied, and no second credential store or MCP client was introduced. The
+  complete GPT-6 Luna entry from `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression
+  fixture in `opencode-usage.test.mjs`; no other catalog entries or Pi data were imported.
 
 ## Published-package skills smoke tests
 

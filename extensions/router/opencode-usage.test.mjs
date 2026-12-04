@@ -2,11 +2,50 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_CONFIG } from "./core/config.ts";
 import { emptyQuotaState, recordObservedFraction, recordUsage, usedFraction } from "./core/quota.ts";
-import { OpenCodeUsage } from "./opencode-usage.ts";
+import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 
 const NOW = Date.parse("2026-11-30T10:00:00Z");
 const INTERVAL = 60_000;
 const getKey = async () => "test-key";
+
+// Frozen from @earendil-works/pi-ai 1.6.0, dist/providers/data/opencode-go.json
+// (openai-responses["chat:gpt-6-luna"]). This is a complete upstream catalog entry, not a fabricated baseUrl.
+const PI_16_NATIVE_GO_MODEL = {
+  id: "gpt-6-luna",
+  name: "GPT-6 Luna",
+  api: "openai-responses",
+  provider: "opencode-go",
+  baseUrl: "https://opencode.ai/inference/go/openai/v1",
+  reasoning: true,
+  input: ["text", "image"],
+  cost: {
+    input: 0.1,
+    output: 0.5,
+    cacheRead: 0.01,
+    cacheWrite: 0.125,
+    tiers: [{ inputTokensAbove: 272000, input: 0.2, output: 0.75, cacheRead: 0.02, cacheWrite: 0.25 }],
+  },
+  contextWindow: 1050000,
+  maxTokens: 128000,
+  compat: {
+    sessionAffinityFormat: "openai-nosession",
+    supportsMidConvoSystemMessages: true,
+    supportsAdditionalTools: true,
+  },
+  thinkingLevelMap: {
+    off: "none",
+    minimal: null,
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh",
+    max: "max",
+  },
+  inputLimits: {
+    images: { resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4718592, jpegQuality: 80 } },
+  },
+  type: "chat",
+};
 
 /** @param {number} now @param {number} [weekly] */
 function usage(now, weekly = 84) {
@@ -19,6 +58,14 @@ function usage(now, weekly = 84) {
     },
   };
 }
+
+test("recognizes a real Pi 1.6.0 native Go catalog entry and rejects other endpoints", () => {
+  assert.equal(isNativeGoModel(PI_16_NATIVE_GO_MODEL), true);
+  assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, baseUrl: "https://opencode.ai/zen/go" }), false);
+  assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, provider: "opencode" }), false);
+  assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, baseUrl: undefined }), false);
+  assert.equal(isNativeGoModel(undefined), false);
+});
 
 test("polls the official endpoint with the resolved key and throttles concurrent and repeated calls", async () => {
   let now = NOW;
