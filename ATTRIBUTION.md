@@ -351,14 +351,15 @@ pinned, checksum-verified inputs, and is not committed here.
 The session skill listing uses Pi's existing `file://` operand support in `packages/coding-agent/src/utils/paths.ts`
 (verified across the pinned releases, including 1.6.0 at `faac585884ae2c013a6b1400f3e9e77f10b34bac`) so displayed paths
 with spaces or literal variable syntax can be removed. Persisted add also retains an explicitly supplied `file://`
-operand when it round-trips but the generated path would be misinterpreted. The overlay delegates decoding to Pi and
-does not copy its path resolver or add a new escape syntax. Only `file://` is classified as a URL, matching Pi's
-decoder. The overlay also recognizes Pi's Windows-only `~\` home-path convention before choosing a base for persisted
-entries; it leaves that spelling literal on POSIX. Across the retained releases, Pi's resource loader and `loadSkills`
-resolve concrete paths with trimming enabled. The overlay rejects or skips paths whose whitespace would be trimmed,
-rather than changing their path normalization. Pi's `resource-loader.ts` also recomputes loader diagnostics when
-extensions supply skill paths. The integration tracks overlay activation warnings separately until the next full reload,
-without changing Pi's skill discovery or diagnostic recomputation.
+operand when it round-trips but the generated path would be misinterpreted. The overlay delegates resolution to Pi; its
+Windows keyed-scope validation uses the same Node `fileURLToPath` decoder to inspect UNC paths before Pi resolves an
+incomplete path against the process drive. It does not copy Pi's path resolver or add a new escape syntax. Only
+`file://` is classified as a URL, matching Pi's decoder. The overlay also recognizes Pi's Windows-only `~\` home-path
+convention before choosing a base for persisted entries; it leaves that spelling literal on POSIX. Across the retained
+releases, Pi's resource loader and `loadSkills` resolve concrete paths with trimming enabled. The overlay rejects or
+skips paths whose whitespace would be trimmed, rather than changing their path normalization. Pi's `resource-loader.ts`
+also recomputes loader diagnostics when extensions supply skill paths. The integration tracks overlay activation
+warnings separately until the next full reload, without changing Pi's skill discovery or diagnostic recomputation.
 
 ## Git checkout discovery
 

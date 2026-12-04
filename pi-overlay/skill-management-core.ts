@@ -57,6 +57,7 @@ export type SkillEnvironment = {
   fs: FileSystemSeam;
   path: PathSeam;
   homedir: () => string;
+  fromFileUrl: (url: string) => string;
   toFileUrl: (path: string) => string;
   /** Reads one environment variable, mirroring `process.env[name]`. */
   environmentVariable: (name: string) => string | undefined;
@@ -647,8 +648,10 @@ function scopedDriveRelativeIssue(env: SkillEnvironment, scope: SkillScope, sour
     return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
   if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
     return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
-  // Node treats a double-separator prefix without both a server and a share as a drive-less root.
-  if (/^[\\/]{2}/.test(value) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(value))
+  // Inspect the UNC spelling before Pi's resolver can supply the current drive. Let the normal resolver
+  // report malformed URLs; successful decoding can still yield a UNC host without a share.
+  const path = isFileUrl(value) ? resolvePathWithUrlCheck(value, env.fromFileUrl) : value;
+  if (typeof path === "string" && /^[\\/]{2}/.test(path) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(path))
     return "incomplete UNC paths are not supported in this scope; use a fully qualified server and share";
   return undefined;
 }

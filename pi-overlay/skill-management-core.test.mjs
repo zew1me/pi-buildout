@@ -110,6 +110,7 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
       sep: "/",
     },
     homedir: () => "/home/dev",
+    fromFileUrl: (url) => fileURLToPath(url, { windows: env.path.sep === "\\" }),
     toFileUrl: (path) => pathToFileURL(path, { windows: false }).href,
     environmentVariable: (name) => (Object.hasOwn(variables, name) ? variables[name] : undefined),
     execFileSync: (_file, args) => {
@@ -2005,6 +2006,56 @@ test("Windows keyed scopes reject drive-less roots and incomplete UNC paths but 
   // The shell spelling is stored in the drive-qualified form it resolved to.
   assert.deepEqual(readStored(store, config)[cwd].enabled, [String.raw`C:\skills\review`, unc]);
 });
+
+for (const scope of ["repo", "directory"]) {
+  test(`Windows ${scope} scope rejects file URLs with no UNC share and removes only the exact entry`, async () => {
+    const cwd = String.raw`D:\work`;
+    const agentDir = String.raw`C:\agent`;
+    const incomplete = "file://nas/";
+    const absolute = String.raw`D:\nas`;
+    const completeUrl = "file://nas/team/review";
+    const completePath = String.raw`\\nas\team\review`;
+    const config = win32.join(agentDir, `${scope}-skills.json`);
+    const key = scope === "repo" ? "github.com:team/app" : cwd;
+    const { env, store, writes } = createEnvironment({
+      files: {
+        [cwd]: "",
+        [absolute]: "",
+        [completePath]: "",
+        [config]: JSON.stringify({ [key]: { enabled: [incomplete, absolute] } }),
+      },
+      git: { "rev-parse --show-toplevel": cwd, "remote get-url origin": "https://github.com/team/app.git" },
+    });
+    env.path = win32;
+    env.homedir = () => String.raw`D:\home\dev`;
+    env.resolvePath = (input, base) =>
+      win32.resolve(base, input.startsWith("file://") ? env.fromFileUrl(input) : input);
+    const options = { cwd, agentDir };
+    const list = () =>
+      resolveActiveSkillPaths(env, {
+        ...options,
+        resolveResourcePath: (path) => env.resolvePath(path, cwd, { trim: true }),
+      });
+    const rejected = await runSkillsCommand(env, ["add", incomplete, `--${scope}`], options);
+    assert.equal(rejected.exitCode, 1);
+    assert.match(rejected.lines.join("\n"), /incomplete UNC/);
+    assert.deepEqual(writes, []);
+    const initial = await list();
+    assert.deepEqual(initial.paths, [absolute]);
+    assert.equal(initial.diagnostics[0]?.path, incomplete);
+    assert.match(initial.diagnostics[0]?.message ?? "", /incomplete UNC/);
+
+    const added = await runSkillsCommand(env, ["add", completeUrl, `--${scope}`], options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+    const removed = await runSkillsCommand(env, ["remove", incomplete, `--${scope}`], options);
+    assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)[key].enabled, [absolute, completePath]);
+    assert.deepEqual(await list(), { paths: [absolute, completePath], diagnostics: [] });
+    const removedComplete = await runSkillsCommand(env, ["remove", completeUrl, `--${scope}`], options);
+    assert.equal(removedComplete.exitCode, 0, removedComplete.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)[key].enabled, [absolute]);
+  });
+}
 
 test("Windows home-relative entries round-trip in both keyed scopes without changing POSIX resolution", async () => {
   const source = String.raw`~\skills\review`;
