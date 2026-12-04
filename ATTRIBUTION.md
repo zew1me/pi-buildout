@@ -420,7 +420,10 @@ warnings separately until the next full reload, without changing Pi's skill disc
   [`builtin/remote.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/builtin/remote.c) supplies the C-locale
   `remote get-url` missing-remote diagnostic and exit status used to distinguish absence from a failed probe during
   repository-scope writes. [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/remote.c) uses a different exact
-  diagnostic and status for the same outcome; both forms are recognized. No Git implementation code was copied.
+  diagnostic and status for the same outcome; both forms are recognized. Git's
+  [`trace.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/trace.c) identifies the legacy `GIT_TRACE` prefix;
+  only the pinned remote probe ignores that prefix before an exact missing-remote diagnostic. No Git implementation code
+  was copied.
 
 ## Pi documentation and examples
 

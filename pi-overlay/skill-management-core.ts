@@ -271,7 +271,10 @@ function gitTimedOut(error: unknown): boolean {
 function gitReportedNoRemote(error: unknown, name: string | undefined): boolean {
   if (name === undefined || !(error instanceof Error) || !("status" in error) || !("stderr" in error)) return false;
   if (typeof error.stderr !== "string") return false;
-  const message = error.stderr.split(/\r?\n/, 1)[0];
+  const lines = error.stderr.replace(/\r?\n$/, "").split(/\r?\n/);
+  const message = lines.pop();
+  // Accept only legacy GIT_TRACE prefixes before the exact diagnostic. Any other stderr is still a failure.
+  if (!lines.every((line) => /^\d{2}:\d{2}:\d{2}\.\d{6} \S+:\d+ +trace: /.test(line))) return false;
   const missing = `No such remote '${name}'`;
   return (
     (error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`)

@@ -2536,6 +2536,29 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
   assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
 });
 
+test("repo mutations consider origin when Git tracing precedes the missing-upstream diagnostic", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-skills-traced-repo-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const childEnv = {
+    ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
+    GIT_TRACE: "1",
+  };
+  execFileSync("git", ["-C", cwd, "init", "--template="], { env: childEnv, stdio: "ignore" });
+  execFileSync("git", ["-C", cwd, "remote", "add", "origin", "https://github.com/team/traced.git"], {
+    env: childEnv,
+    stdio: "ignore",
+  });
+  const { env, store } = createEnvironment();
+  env.path.isAbsolute = isAbsolute;
+  env.path.sep = sep;
+  env.execFileSync = (file, args, { env: overrides, ...options }) =>
+    execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd, agentDir: "/agent" }), true);
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), { "github.com:team/traced": { enabled: ["alpha"] } });
+});
+
 test("repo mutation does not fall back to a local bucket if captured metadata disappears", async () => {
   const cwd = "/work/project";
   const source = "/skills/review";

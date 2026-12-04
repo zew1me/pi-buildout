@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..127c977
+index 0000000..2aca3ce
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1252 @@
+@@ -0,0 +1,1256 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -218,7 +218,11 @@ index 0000000..127c977
 +        return false;
 +    if (typeof error.stderr !== "string")
 +        return false;
-+    const message = error.stderr.split(/\r?\n/, 1)[0];
++    const lines = error.stderr.replace(/\r?\n$/, "").split(/\r?\n/);
++    const message = lines.pop();
++    // Accept only legacy GIT_TRACE prefixes before the exact diagnostic. Any other stderr is still a failure.
++    if (!lines.every((line) => /^\d{2}:\d{2}:\d{2}\.\d{6} \S+:\d+ +trace: /.test(line)))
++        return false;
 +    const missing = `No such remote '${name}'`;
 +    return ((error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`));
 +}
