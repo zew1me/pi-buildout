@@ -30,13 +30,13 @@ import {
 /** @param {string} url */
 const posixPathFromUrl = (url) => fileURLToPath(url, { windows: false });
 
+const checkoutProbe =
+  "rev-parse --show-toplevel --max-count=0 --absolute-git-dir --show-toplevel --max-count=1 --absolute-git-dir";
+
 /** @param {string[]} args */
 function gitCommand(args) {
   const command = args.slice(args[2]?.startsWith("--git-dir=") ? 3 : 2).join(" ");
-  return command ===
-    "rev-parse --show-toplevel --max-count=0 --absolute-git-dir --show-toplevel --max-count=1 --absolute-git-dir"
-    ? "rev-parse --show-toplevel"
-    : command;
+  return command === checkoutProbe ? "rev-parse --show-toplevel" : command;
 }
 
 /** @param {string[]} args @param {string} root */
@@ -73,6 +73,8 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
   const sleeps = [];
   /** @type {string[]} */
   const reported = [];
+  /** @type {string[][]} */
+  const unexpectedGitCalls = [];
   /** @type {import("./skill-management-core.ts").SkillEnvironment} */
   const env = {
     fs: {
@@ -114,18 +116,23 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
     toFileUrl: (path) => pathToFileURL(path, { windows: false }).href,
     environmentVariable: (name) => (Object.hasOwn(variables, name) ? variables[name] : undefined),
     execFileSync: (_file, args) => {
-      const key = gitCommand(args);
-      if (bare !== undefined && args[1] === bare && args.includes("--absolute-git-dir"))
-        return `--max-count=0\n${bare}\n--max-count=1\n${bare}\n`;
-      const response = git[key];
-      if (response === undefined) {
-        if (args[2]?.startsWith("--git-dir=")) {
-          if (key.startsWith("remote get-url ")) throw missingRemoteError(args.at(-1));
-          if (key === "remote") return "";
-        }
-        throw nonRepositoryError();
+      const command = args.slice(2).join(" ");
+      if (args[0] === "-C" && (command === checkoutProbe || command === "rev-parse --show-toplevel")) {
+        if (command === checkoutProbe && bare !== undefined && args[1] === bare)
+          return `--max-count=0\n${bare}\n--max-count=1\n${bare}\n`;
+        const root = git["rev-parse --show-toplevel"];
+        if (root === undefined) throw nonRepositoryError();
+        return checkoutOutput(args, root);
       }
-      return checkoutOutput(args, response);
+      const key = gitCommand(args);
+      if (key === "remote") return git[key] ?? "";
+      if (/^remote get-url \S+$/.test(key)) {
+        const response = git[key];
+        if (response === undefined) throw missingRemoteError(args.at(-1));
+        return response;
+      }
+      unexpectedGitCalls.push(args);
+      throw new Error(`Unexpected Git probe: ${args.join(" ")}`);
     },
     processId: () => 4242,
     lockSync: (_directory, { lockfilePath }) => {
@@ -155,7 +162,7 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
         })),
       }),
   };
-  return { env, store, writes, locks, sleeps, reported };
+  return { env, store, writes, locks, sleeps, reported, unexpectedGitCalls };
 }
 
 /**
@@ -405,9 +412,10 @@ test("resolveDirectoryKey falls back to the unresolved base when it disappears b
 });
 
 test("directory scope works outside a git repository, where repository scope cannot", () => {
-  const { env } = createEnvironment();
+  const { env, unexpectedGitCalls } = createEnvironment();
   assert.throws(() => configLocation(env, "repo", "/scratch", "/agent"), /requires a git repository/);
   assert.equal(configLocation(env, "directory", "/scratch", "/agent").key, "/scratch");
+  assert.deepEqual(unexpectedGitCalls, []);
 });
 
 test("configLocation rejects repository scope outside a git repository", () => {
