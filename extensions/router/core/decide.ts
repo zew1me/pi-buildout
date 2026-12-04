@@ -386,13 +386,16 @@ export function decide(input: DecideInput): Decision {
   const effort = input.pin?.effort;
   if (!effort || decision.route.effort === effort) return decision;
   // A pin may choose another scored variant in this tier, but cannot invent an unmeasured pairing.
+  const policy = decision.archetype === "baseline" ? undefined : input.config.archetypes[decision.archetype];
+  const range = !input.pin?.tier && policy?.tier === decision.tier ? policy.intelligenceRange : undefined;
   const route =
     decision.route.relativeIntelligence === undefined
       ? withEffort(decision.route, effort)
-      : rankTier(
-          input.candidates.filter((c) => c.route.effort === effort),
+      : pickCandidate(
+          input.candidates.filter((c) => c.tier === decision.tier && c.route.effort === effort),
           decision.tier,
-        )[0]?.route;
+          range,
+        )?.route;
   if (route?.effort !== effort) {
     decision.notes.push(`no eligible ${effort} route for the effort pin in ${decision.tier}`);
     return decision;

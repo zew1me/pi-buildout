@@ -96,6 +96,13 @@ describe("relative intelligence policy", () => {
     assert.equal(retry.route.effort, "low");
   });
 
+  it("prefers the archetype band for an effort-only pin", () => {
+    const pinned = run("answer", "one_reply", "low", { effort: "low" });
+    assert.equal(pinned.tier, "micro");
+    assert.equal(pinned.route.effort, "low");
+    assert.equal(pinned.route.relativeIntelligence, 19);
+  });
+
   it("selects existing variants for pins instead of creating unscored or forbidden combinations", () => {
     const xhigh = run("answer", "one_reply", "low", { tier: "high", effort: "xhigh" });
     assert.equal(xhigh.route.relativeIntelligence, 62);
