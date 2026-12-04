@@ -224,8 +224,15 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   function refreshGoUsage(ctx: ExtensionContext): void {
     if (!isRouterModel(ctx.model) || config.openCodeUsagePollMs === 0) return;
+    const registry = ctx.modelRegistry;
+    // Pi resolves a models.json `!command` API key synchronously on the main event loop, without
+    // using its command-result cache on this request-time path. Do not run that resolver from
+    // routing/input; ordinary stored, OAuth, environment, and literal credentials remain pollable.
+    if (registry.getProviderAuthStatus("opencode-go").source === "models_json_command") {
+      goUsage.stop();
+      return;
+    }
     void goUsage.refresh(config.openCodeUsagePollMs, async () => {
-      const registry = ctx.modelRegistry;
       const model = TIERS.flatMap((tier) => config.tiers[tier])
         .filter((route) => route.provider === "opencode-go")
         .map((route) => registry.find(route.provider, route.modelId))

@@ -40,7 +40,7 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], usageFetch?: typeof fetch, config?: Record<string, any> }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -59,6 +59,7 @@ function harness(options = {}) {
   /** @type {string[]} */
   const notes = [];
   let classifyCalls = 0;
+  let credentialCalls = 0;
   const pi = {
     registerVirtualModel: (/** @type {any} */ definition) => {
       virtualModel = definition;
@@ -90,9 +91,15 @@ function harness(options = {}) {
         if (!found || !options.usageFetch || provider !== "opencode-go") return found;
         return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
       },
-      getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "fake-go-key" }),
+      getApiKeyAndHeaders: async () => {
+        credentialCalls++;
+        return { ok: true, apiKey: "fake-go-key" };
+      },
       hasConfiguredAuth: (/** @type {any} */ m) => authed.has(m.provider),
-      getProviderAuthStatus: (/** @type {string} */ provider) => ({ configured: authed.has(provider) }),
+      getProviderAuthStatus: (/** @type {string} */ provider) => ({
+        configured: authed.has(provider),
+        ...(provider === "opencode-go" && options.goAuthSource ? { source: options.goAuthSource } : {}),
+      }),
       findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
         provider,
         id,
@@ -123,6 +130,9 @@ function harness(options = {}) {
     fire,
     get classifyCalls() {
       return classifyCalls;
+    },
+    get credentialCalls() {
+      return credentialCalls;
     },
     virtualModel: () => virtualModel,
     command: () => command,
@@ -178,6 +188,23 @@ describe("router extension", () => {
     assert.equal(observed.model.provider, "openai-codex");
     await h.command().handler("status", h.ctx);
     assert.match(h.notes.at(-1), /OpenCode Go allowance \(API\): 100% used/);
+  });
+
+  it("skips command-backed Go credentials on input and routing paths", async () => {
+    let usageCalls = 0;
+    const h = harness({
+      goAuthSource: "models_json_command",
+      usageFetch: async () => {
+        usageCalls++;
+        return Response.json({});
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("input", { text: "show status" });
+    const route = await h.route({ reason: "user", messages: h.user("show status") });
+    assert.ok(route.model);
+    assert.equal(h.credentialCalls, 0);
+    assert.equal(usageCalls, 0);
   });
 
   it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
@@ -461,6 +488,8 @@ describe("Pi contract canary", () => {
     assert.match(registry, /getProviderAuthStatus\(provider: string\)/);
     assert.match(registry, /hasConfiguredAuth\(model: Model<Api>\)/);
     assert.match(registry, /getApiKeyAndHeaders\(model: Model<Api>\)/);
+    const providerComposer = readFileSync(join(root, "dist/core/provider-composer.d.ts"), "utf8");
+    assert.match(providerComposer, /"models_json_command"/);
     const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
     assert.match(types, /registerVirtualModel<TState/);
     assert.match(types, /on\(event: "after_provider_response"/);

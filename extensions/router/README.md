@@ -68,7 +68,9 @@ workspace budgets, not these subscription windows.
 The router refreshes in the background when selected and while in use, at most once a minute normally (or at a window
 reset). It never blocks routing or polls while idle. Set `openCodeUsagePollMs` in `router.json` to change the interval
 (minimum `10000`) or `0` to disable it. `/route status` shows the API meter when fresh. Samples are memory-only and
-expire at the earliest reset or after two poll intervals, whichever comes first.
+expire at the earliest reset or after two poll intervals, whichever comes first. If Pi reports a command-backed
+`models.json` Go API key, the poller does not execute it: resolving that key would run synchronously on Pi's main event
+loop, so the local ledger remains the fallback for that configuration.
 
 When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota.json`): requests per
 model and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model
