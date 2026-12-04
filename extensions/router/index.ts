@@ -121,6 +121,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let settings: Settings = { pin: {} };
   let quota: QuotaState = emptyQuotaState();
   let telemetry = new JsonlTelemetry(config.telemetryPath);
+  let sessionGeneration = 0;
   const cache = new ClassificationCache();
   let pendingBoundary: HardBoundary | undefined;
   let steerPending = false;
@@ -167,8 +168,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   async function emit(event: Omit<RouterEvent, "v" | "ts">, ctx?: ExtensionContext): Promise<void> {
+    const generation = sessionGeneration;
     const ok = await telemetry.append({ v: 1, ts: new Date(now()).toISOString(), ...event } as RouterEvent);
-    if (!ok && mode() === "active") {
+    // A delayed write must not change the mode of a different session.
+    if (!ok && generation === sessionGeneration && mode() === "active") {
       settings = { ...settings, mode: "shadow" };
       ctx?.ui.notify("Router telemetry write failed; switched to shadow mode", "warning");
     }
@@ -487,6 +490,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("session_start", (event, ctx) => {
+    sessionGeneration += 1;
     const loaded = loadConfig({
       globalPath: join(agentDir, "router.json"),
       projectPath: join(ctx.cwd, ".pi", "router.json"),
@@ -523,6 +527,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("session_shutdown", () => {
+    sessionGeneration += 1;
     if (saveTimer) saveQuotaNow();
   });
 

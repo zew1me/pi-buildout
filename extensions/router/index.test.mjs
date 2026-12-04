@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import routerExtension from "./index.ts";
+import { JsonlTelemetry } from "./telemetry.ts";
 
 /** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
 function model(provider, id, extra = {}) {
@@ -136,6 +137,40 @@ describe("router extension", () => {
     assert.equal(h.virtualModel().provider, "router");
     assert.equal(h.virtualModel().id, "auto");
     assert.equal(h.command().name, "route");
+  });
+
+  it("only downgrades the session that started the failed telemetry write", async (t) => {
+    const h = harness();
+    /** @type {{ fail?: () => void }} */
+    const previousWrite = {};
+    /** @type {Promise<boolean>} */
+    let write = new Promise((resolve) => {
+      previousWrite.fail = () => resolve(false);
+    });
+    const append = t.mock.method(JsonlTelemetry.prototype, "append", () => write);
+
+    await h.fire("session_start", { reason: "startup" });
+    const pendingCommand = h.command().handler("active", h.ctx);
+    assert.equal(append.mock.callCount(), 1);
+
+    await h.fire("session_shutdown");
+    h.entries.length = 0;
+    await h.fire("session_start", { reason: "new" });
+    write = Promise.resolve(true);
+    await h.command().handler("active", h.ctx);
+
+    assert.ok(previousWrite.fail);
+    previousWrite.fail();
+    await pendingCommand;
+    assert.doesNotMatch(h.notes.join("\n"), /telemetry write failed/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: active/);
+
+    write = Promise.resolve(false);
+    await h.command().handler("pin high", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /telemetry write failed; switched to shadow mode/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: shadow/);
   });
 
   it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
