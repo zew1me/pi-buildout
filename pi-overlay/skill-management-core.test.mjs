@@ -452,6 +452,38 @@ test("updatePersistedSkill scopes repository entries under the normalized repo k
   });
 });
 
+test("repo add keeps an anchored path alongside a trust-gated alias to the same skill", async () => {
+  const config = "/agent/repo-skills.json";
+  const anchored = "/opt/review";
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ "github.com:team/repo": { enabled: ["./review"] } }),
+      "/work/review": "",
+      [anchored]: "",
+      "/opt/alias": "",
+    },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+  });
+  env.path.resolve = posix.resolve;
+  env.fs.realpathSync = (path) => (path === "/work/review" || path === "/opt/alias" ? anchored : path);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const source of [anchored, "/opt/alias"]) {
+    const added = await runSkillsCommand(env, ["add", source, "--repo"], options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+  assert.deepEqual(readStored(store, config), { "github.com:team/repo": { enabled: ["./review", anchored] } });
+
+  const active = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+  assert.deepEqual(active.paths, [anchored]);
+  assert.equal(active.diagnostics.length, 1);
+  assert.match(active.diagnostics[0]?.message ?? "", /requires project trust/);
+  env.createSettingsManager = () => ({ isProjectTrusted: () => true });
+  assert.deepEqual(await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path }), {
+    paths: ["/work/review", anchored],
+    diagnostics: [],
+  });
+});
+
 test("worktrees of one repository share repository entries but keep separate directory entries", () => {
   const { env, store } = createEnvironment({ files: { "/home/dev/app": "", "/home/dev/worktrees/feature": "" } });
   withCheckouts(env, {

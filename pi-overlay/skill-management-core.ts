@@ -907,11 +907,15 @@ function updatePersistedSkillByKey(
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
 
   const comparison = action === "add" ? "dedupe" : "stored";
+  const checkoutRelative = scope === "repo" && action === "add" ? isCheckoutRelativeSkill(env, source) : undefined;
   const matches = (entry: unknown): boolean => {
     const stored = sourceOf(entry);
     // Unusable path spellings have no stable path identity; remove them by exact spelling only.
     if (key === exactStoredSpelling) return action === "remove" && stored === source;
-    return key !== undefined && normalizePersistedSource(env, stored, context, comparison) === key;
+    if (key === undefined || stored === undefined) return false;
+    // One spelling follows the checkout and requires trust; the other works independently of the checkout.
+    if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored) !== checkoutRelative) return false;
+    return normalizePersistedSource(env, stored, context, comparison) === key;
   };
 
   return withSkillConfigLock(env, path, () => {
@@ -1434,11 +1438,8 @@ export async function resolveActiveSkillPaths(
   }
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
-  const requiresTrust = ({ source, scope }: ActiveSkillEntry): boolean => {
-    if (scope !== "repo" || !looksLikePath(source)) return false;
-    const value = expandEnvironmentVariables(env, source).value.trim();
-    return value !== "" && !isAnchoredPath(env, value) && !manager().isProjectTrusted();
-  };
+  const requiresTrust = ({ source, scope }: ActiveSkillEntry): boolean =>
+    scope === "repo" && isCheckoutRelativeSkill(env, source) && !manager().isProjectTrusted();
   const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
     looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
   for (const entry of entries) {
@@ -1452,6 +1453,13 @@ export async function resolveActiveSkillPaths(
     else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
   return { paths, diagnostics };
+}
+
+/** Relative repo paths follow the checkout and are usable only when that checkout is trusted. */
+function isCheckoutRelativeSkill(env: SkillEnvironment, source: string): boolean {
+  if (!looksLikePath(source)) return false;
+  const value = expandEnvironmentVariables(env, source).value.trim();
+  return value !== "" && !isAnchoredPath(env, value);
 }
 
 function activeEntryPathResolver(
