@@ -63,7 +63,7 @@ test("recognizes a real Pi 1.6.0 native Go catalog entry and rejects other endpo
   assert.equal(isNativeGoModel(PI_16_NATIVE_GO_MODEL), true);
   assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, baseUrl: "https://opencode.ai/zen/go" }), false);
   assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, provider: "opencode" }), false);
-  assert.equal(isNativeGoModel({ ...PI_16_NATIVE_GO_MODEL, baseUrl: undefined }), false);
+  assert.equal(isNativeGoModel({ provider: PI_16_NATIVE_GO_MODEL.provider }), false);
   assert.equal(isNativeGoModel(undefined), false);
 });
 
