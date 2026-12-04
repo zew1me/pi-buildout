@@ -50,9 +50,14 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 
 The [built-in model set](core/model-policy.ts) scores exact model–effort pairs. The bands intentionally overlap, so one
 pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified). Compaction and
-other out-of-loop (`direct`) requests start with Luna Low (score 10); it's outside the trivial band. Failed requests
-(`retry`) cool down the failing model, or its whole quota group for quota and rate-limit errors, then choose another
-eligible pair. Cooldowns grow ×4 from 60 s up to a week and clear on the next successful response.
+other out-of-loop (`direct`) requests start with Luna Low (score 10); it's outside the trivial band.
+
+On `retry`, context overflow keeps the failed model without a cooldown so Pi can compact and retry. Other failures cool
+down the failing model, or its quota group for quota and rate-limit errors. Shadow mode then retries the same model.
+Active mode tries another eligible pair; if candidates are exhausted it tries the baseline, then the failed model if the
+baseline is unavailable.
+
+Cooldowns grow ×4 from 60 s up to a week and clear on the next successful response.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
