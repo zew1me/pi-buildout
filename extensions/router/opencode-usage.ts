@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 const USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
 const WINDOWS = ["rolling", "weekly", "monthly"] as const;
 const TIMEOUT_MS = 4_000;
+const noCredential = () => Promise.resolve(undefined);
 
 export function isNativeGoModel(model: { provider: string; baseUrl?: string } | undefined): boolean {
   return model?.provider === "opencode-go" && model.baseUrl?.startsWith("https://opencode.ai/inference/go/") === true;
@@ -68,6 +69,10 @@ export class OpenCodeUsage {
   private snapshot: (Snapshot & { validUntil: number }) | undefined;
   /** Digest of the credential the snapshot belongs to; the key itself is never kept. */
   private keyId: string | undefined;
+  /** False while a refresh notification is validating the credential, hiding the sample from routing. */
+  private credentialVerified = false;
+  private validationGeneration = 0;
+  private lookup: () => Promise<string | undefined> = noCredential;
   private request: AbortController | undefined;
   private nextPollAt = -Infinity;
 
@@ -79,7 +84,9 @@ export class OpenCodeUsage {
 
   fraction(): number | undefined {
     const { snapshot } = this;
-    return snapshot && this.options.now() < snapshot.validUntil ? snapshot.fraction : undefined;
+    return this.credentialVerified && snapshot && this.options.now() < snapshot.validUntil
+      ? snapshot.fraction
+      : undefined;
   }
 
   stop(): void {
@@ -87,57 +94,92 @@ export class OpenCodeUsage {
     this.request = undefined;
     this.snapshot = undefined;
     this.keyId = undefined;
+    this.credentialVerified = false;
+    this.validationGeneration++;
+    this.lookup = noCredential;
     this.nextPollAt = -Infinity;
   }
 
-  async refresh(intervalMs: number, getKey: () => Promise<string | undefined>): Promise<void> {
+  private acceptCredential(key: string | undefined): key is string {
+    if (!key) {
+      this.snapshot = undefined;
+      this.keyId = undefined;
+      return false;
+    }
+    // A sample belongs to one account: drop it before polling with a different credential, so a
+    // failed poll can never leave another key's allowance in place.
+    const keyId = createHash("sha256").update(key).digest("hex");
+    if (keyId !== this.keyId) {
+      this.snapshot = undefined;
+      this.keyId = keyId;
+      this.nextPollAt = -Infinity;
+    }
+    return true;
+  }
+
+  private async poll(intervalMs: number, key: string, signal: AbortSignal): Promise<void> {
     const now = this.options.now();
-    if (intervalMs === 0 || now < this.nextPollAt || this.request) return;
+    this.nextPollAt = now + intervalMs;
+    const response = await this.options.fetch(USAGE_URL, {
+      headers: { Authorization: `Bearer ${key}`, "User-Agent": "pi-router/1.0" },
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      // Authentication/entitlement can change before a cached sample expires.
+      signal.throwIfAborted();
+      if (response.status === 401 || response.status === 403) this.snapshot = undefined;
+      return;
+    }
+    const value: unknown = await response.json();
+    signal.throwIfAborted();
+    const sampledAt = this.options.now();
+    const snapshot = parseUsage(value, sampledAt);
+    if (!snapshot) return;
+    this.snapshot = { ...snapshot, validUntil: Math.min(snapshot.resetAt, sampledAt + 2 * intervalMs) };
+    this.nextPollAt = Math.min(this.nextPollAt, snapshot.resetAt);
+  }
+
+  async refresh(intervalMs: number, getKey: () => Promise<string | undefined>): Promise<void> {
+    if (intervalMs === 0) return;
+    // Quarantine the sample synchronously. HTTP throttling must never postpone credential validation:
+    // until the latest lookup confirms the same key, routing falls back to the local ledger.
+    this.credentialVerified = false;
+    this.validationGeneration++;
+    this.lookup = getKey;
+    if (this.request) return;
     const request = new AbortController();
     this.request = request;
-    this.nextPollAt = now + intervalMs;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(this.options.timeoutMs ?? TIMEOUT_MS)]);
     try {
-      // Pi's `models.json` `!command` keys resolve synchronously with their own 10s timeout, but other
-      // resolvers are not bounded. Race the lookup: a resolver that never settles must end this poll,
-      // not leave `request` set and disable every later one.
-      const key = await Promise.race([getKey(), abortReason(signal)]);
-      signal.throwIfAborted();
-      if (!key) {
-        this.snapshot = undefined;
-        this.keyId = undefined;
-        return;
-      }
-      // A sample belongs to one account: drop it before polling with a different credential, so a
-      // failed poll can never leave another key's allowance in place.
-      const keyId = createHash("sha256").update(key).digest("hex");
-      if (keyId !== this.keyId) {
-        this.snapshot = undefined;
-        this.keyId = keyId;
-      }
-      const response = await this.options.fetch(USAGE_URL, {
-        headers: { Authorization: `Bearer ${key}`, "User-Agent": "pi-router/1.0" },
-        redirect: "error",
-        signal,
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        // Authentication/entitlement can change before a cached sample expires.
+      for (;;) {
+        const generation = this.validationGeneration;
+        this.credentialVerified = false;
         signal.throwIfAborted();
-        if (response.status === 401 || response.status === 403) this.snapshot = undefined;
-        return;
+        // Pi's `models.json` `!command` keys resolve synchronously with their own 10s timeout, but other
+        // resolvers are not bounded. Race the lookup: a resolver that never settles must end this poll,
+        // not leave `request` set and disable every later one.
+        const key = await Promise.race([this.lookup(), abortReason(signal)]);
+        signal.throwIfAborted();
+        const hasCredential = this.acceptCredential(key);
+        // A newer notification arrived during the lookup. Validate its resolver before exposing a
+        // sample or starting a fetch with what may now be an obsolete credential.
+        if (generation !== this.validationGeneration) continue;
+        if (hasCredential) {
+          this.credentialVerified = true;
+          const now = this.options.now();
+          if (now >= this.nextPollAt) await this.poll(intervalMs, key, signal);
+        }
+        if (generation === this.validationGeneration) break;
       }
-      const value: unknown = await response.json();
-      signal.throwIfAborted();
-      const sampledAt = this.options.now();
-      const snapshot = parseUsage(value, sampledAt);
-      if (!snapshot) return;
-      this.snapshot = { ...snapshot, validUntil: Math.min(snapshot.resetAt, sampledAt + 2 * intervalMs) };
-      this.nextPollAt = Math.min(this.nextPollAt, snapshot.resetAt);
     } catch {
       // Do not log credentials, response bodies or account data. The local ledger remains available.
     } finally {
-      if (this.request === request) this.request = undefined;
+      if (this.request === request) {
+        this.request = undefined;
+        this.lookup = noCredential;
+      }
     }
   }
 }

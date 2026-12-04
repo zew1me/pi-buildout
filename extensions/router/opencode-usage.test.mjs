@@ -7,6 +7,7 @@ import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 const NOW = Date.parse("2026-11-30T10:00:00Z");
 const INTERVAL = 60_000;
 const getKey = async () => "test-key";
+const getKeyA = async () => "key-a";
 
 // Frozen from @earendil-works/pi-ai 1.6.0, dist/providers/data/opencode-go.json
 // (openai-responses["chat:gpt-6-luna"]). This is a complete upstream catalog entry, not a fabricated baseUrl.
@@ -212,3 +213,83 @@ test(
     assert.equal(poll.fraction(), 0.84);
   },
 );
+
+test("validates credentials while throttled and hides the sample until validation completes", async () => {
+  let now = NOW;
+  let calls = 0;
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async (_url, options) => {
+      calls++;
+      return new Headers(options?.headers).get("Authorization") === "Bearer key-a"
+        ? Response.json(usage(now))
+        : new Response("unavailable", { status: 500 });
+    },
+  });
+  await poll.refresh(INTERVAL, async () => "key-a");
+  assert.equal(poll.fraction(), 0.84);
+  now += INTERVAL - 1;
+
+  /** @type {((key: string) => void) | undefined} */
+  let resolveSameKey;
+  const sameKey = poll.refresh(
+    INTERVAL,
+    () =>
+      new Promise((resolve) => {
+        resolveSameKey = resolve;
+      }),
+  );
+  assert.equal(poll.fraction(), undefined);
+  assert.equal(calls, 1);
+  resolveSameKey?.("key-a");
+  await sameKey;
+  assert.equal(poll.fraction(), 0.84);
+  assert.equal(calls, 1);
+
+  /** @type {((key: string) => void) | undefined} */
+  let resolveNewKey;
+  const newKey = poll.refresh(
+    INTERVAL,
+    () =>
+      new Promise((resolve) => {
+        resolveNewKey = resolve;
+      }),
+  );
+  assert.equal(poll.fraction(), undefined);
+  resolveNewKey?.("key-b");
+  await newKey;
+  assert.equal(poll.fraction(), undefined);
+  assert.equal(calls, 2);
+});
+
+test("revalidates the latest credential after a fetch that finished during a newer refresh", async () => {
+  let now = NOW;
+  let calls = 0;
+  /** @type {((response: Response) => void) | undefined} */
+  let respond;
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: (_url, options) => {
+      calls++;
+      const authorization = new Headers(options?.headers).get("Authorization");
+      if (authorization === "Bearer key-b") return Promise.resolve(new Response("unavailable", { status: 500 }));
+      if (calls === 1) return Promise.resolve(Response.json(usage(now)));
+      return new Promise((resolve) => {
+        respond = resolve;
+      });
+    },
+  });
+  await poll.refresh(INTERVAL, getKeyA);
+  assert.equal(poll.fraction(), 0.84);
+  now += INTERVAL;
+
+  const fetching = poll.refresh(INTERVAL, getKeyA);
+  await new Promise(setImmediate);
+  assert.ok(respond);
+  const newer = poll.refresh(INTERVAL, async () => "key-b");
+  assert.equal(poll.fraction(), undefined);
+  respond?.(Response.json(usage(now)));
+  await Promise.all([fetching, newer]);
+  assert.equal(poll.fraction(), undefined);
+  assert.equal(calls, 3);
+});
