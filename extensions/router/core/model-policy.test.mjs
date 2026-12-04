@@ -57,6 +57,20 @@ describe("relative intelligence policy", () => {
     );
   });
 
+  it("selects the intended model-effort pair for each score band", () => {
+    // These are independent policy expectations, not a score list derived from the configured routes.
+    for (const [score, provider, modelId, effort] of [
+      [29, "openai-codex", "gpt-6.1-terra", "low"],
+      [30, "opencode-go", "mimo-v2.6-pro", "off"],
+    ]) {
+      const picked = pickCandidate(pool, "micro", [score, score]);
+      assert.deepEqual(
+        [picked?.route.provider, picked?.route.modelId, picked?.route.effort, picked?.route.relativeIntelligence],
+        [provider, modelId, effort, score],
+      );
+    }
+  });
+
   it("selects from each archetype's own range without overwriting its chosen model's effort", () => {
     assert.deepEqual(
       [
