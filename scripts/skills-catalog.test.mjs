@@ -217,13 +217,36 @@ async function writeJson(path, value) {
 
 // Fixture repositories must not read the caller's Git configuration, which can register hooks or templates
 // that reject or alter fixture commits. Only fixture setup is isolated; the CLI under test keeps the caller's.
-function fixtureGitEnvironment() {
-  const env = testEnvironment({ GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
-  for (const key of ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR"]) {
-    delete env[key];
-  }
-  return env;
+function fixtureGitEnvironment(environment = process.env) {
+  const ignored = new Set([
+    ...repositoryGitEnvironment,
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_TEMPLATE_DIR",
+  ]);
+  // Windows looks up environment keys case-insensitively, including our explicit config overrides.
+  const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !ignored.has(key.toUpperCase())));
+  return { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
 }
+
+test("fixture Git ignores mixed-case repository, config, and template overrides", () => {
+  assert.deepEqual(
+    fixtureGitEnvironment({
+      PATH: "fixture-path",
+      Git_Dir: "other-git-dir",
+      Git_Config: "other-config",
+      Git_Config_Count: "1",
+      Git_Config_Global: "other-global-config",
+      Git_Config_NoSystem: "0",
+      Git_Config_Parameters: "invalid",
+      Git_Template_Dir: "other-template",
+    }),
+    { PATH: "fixture-path", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
+  );
+});
 
 async function runGit(cwd, args) {
   await new Promise((resolvePromise, reject) => {
