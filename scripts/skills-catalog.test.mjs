@@ -226,13 +226,17 @@ function fixtureGitEnvironment(environment = process.env) {
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_PARAMETERS",
     "GIT_TEMPLATE_DIR",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
   ]);
   // Windows looks up environment keys case-insensitively, including our explicit config overrides.
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !ignored.has(key.toUpperCase())));
   return { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
-test("fixture Git ignores mixed-case repository, config, and template overrides", () => {
+test("fixture Git ignores mixed-case repository, config, template, and identity overrides", () => {
   assert.deepEqual(
     fixtureGitEnvironment({
       PATH: "fixture-path",
@@ -243,6 +247,10 @@ test("fixture Git ignores mixed-case repository, config, and template overrides"
       Git_Config_NoSystem: "0",
       Git_Config_Parameters: "invalid",
       Git_Template_Dir: "other-template",
+      Git_Author_Name: "",
+      Git_Author_Email: "outside@example.invalid",
+      Git_Committer_Name: "",
+      Git_Committer_Email: "outside@example.invalid",
     }),
     { PATH: "fixture-path", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
   );

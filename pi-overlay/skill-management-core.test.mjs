@@ -2305,8 +2305,12 @@ test("remote lookups stay in the captured checkout even with a path-list separat
   const outer = join(area, `team${delimiter}tools`);
   const nested = join(outer, "nested");
   const linked = join(area, "linked");
+  const inherited = withoutRepositoryGitEnvironment(process.env, process.platform === "win32");
+  // The fixture commit uses its own user.name and user.email, not the caller’s author/committer overrides.
   const childEnv = {
-    ...withoutRepositoryGitEnvironment(process.env, process.platform === "win32"),
+    ...Object.fromEntries(
+      Object.entries(inherited).filter(([key]) => !/^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)$/i.test(key)),
+    ),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
   };
