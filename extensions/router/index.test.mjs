@@ -459,6 +459,8 @@ describe("Pi contract canary", () => {
     assert.match(registry, /classify\(model: ClassifierModel/);
     assert.match(registry, /findOfType</);
     assert.match(registry, /getProviderAuthStatus\(provider: string\)/);
+    assert.match(registry, /hasConfiguredAuth\(model: Model<Api>\)/);
+    assert.match(registry, /getApiKeyAndHeaders\(model: Model<Api>\)/);
     const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
     assert.match(types, /registerVirtualModel<TState/);
     assert.match(types, /on\(event: "after_provider_response"/);
