@@ -183,7 +183,15 @@ describe("router extension", () => {
     const meter = { status: "rate-limited", percent: 100, resetsAt };
     assert.ok(respond);
     respond(Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } }));
-    await new Promise(setImmediate);
+    // Response.json() can take several event-loop turns under load: wait for the observable sample.
+    for (
+      let attempt = 0;
+      attempt < 100 && !h.notes.some((note) => note.includes("OpenCode Go allowance (API): 100% used"));
+      attempt++
+    ) {
+      await h.command().handler("status", h.ctx);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     const observed = await h.route({ reason: "direct" });
     assert.equal(observed.model.provider, "openai-codex");
     await h.command().handler("status", h.ctx);
