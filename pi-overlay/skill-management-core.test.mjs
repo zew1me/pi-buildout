@@ -3076,6 +3076,36 @@ test("session paths listed by active can be pasted into remove without expansion
   assert.deepEqual(calls.errors, []);
 });
 
+test("active still lists other skills when a saved path disappears during URL formatting", async () => {
+  const source = "./team notes";
+  const path = "/work/team notes";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work": "",
+      [path]: "",
+      "/agent/skills.json": JSON.stringify({ enabled: ["global-skill"] }),
+      "/agent/directory-skills.json": JSON.stringify({ "/work": { enabled: [source, "directory-skill"] } }),
+    },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (input) => {
+    if (input !== path) return input;
+    store.delete(path);
+    throw Object.assign(new Error("path disappeared"), { code: "ENOENT" });
+  };
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: ["/session/skill"] });
+  await handleSkillsInteractive(env, "/skills active", context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(calls.output[0]?.split("\n"), [
+    "Active skills:",
+    "  global: global-skill",
+    `  directory: ${source} (relative to /work)`,
+    "  directory: directory-skill",
+    "  session: /session/skill",
+  ]);
+  assert.equal(store.has(path), false);
+});
+
 test("persisted absolute paths with whitespace are listed as operands that remove the same entry", async () => {
   const [spaced, literal, plain] = ["/opt/team skills/review", "/opt/$UNSET/review notes", "/opt/plain/review"];
   const { env, store } = createEnvironment({

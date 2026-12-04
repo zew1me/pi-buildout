@@ -1182,10 +1182,17 @@ function runActiveCommand(
     const root = baseOf(scope);
     if (!looksLikePath(source)) return undefined;
     const context: EntryContext = { cwd: options.cwd, scope, root };
-    const key = normalizePersistedSource(env, source, context, "stored");
-    if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;
-    const url = env.toFileUrl(key).replaceAll("$", "%24");
-    return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
+    try {
+      const key = normalizePersistedSource(env, source, context, "stored");
+      if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;
+      const url = env.toFileUrl(key).replaceAll("$", "%24");
+      return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
+    } catch (error) {
+      // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
+      const code = errorCode(error);
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+    }
   };
   // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
   const splitsInSession = (text: string): boolean => options.allowSession === true && /\s/.test(text);
