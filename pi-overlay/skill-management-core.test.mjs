@@ -2264,7 +2264,7 @@ test("repository scope uses Git metadata outside the configured worktree", async
   const options = { cwd: checkout, agentDir: "/agent" };
   const added = await runSkillsCommand(env, ["add", file, "--repo"], options);
   assert.equal(added.exitCode, 0, added.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
+  assert.deepEqual(readStored(store, join(options.agentDir, "repo-skills.json")), {
     "github.com:team/separate": { enabled: ["skills/review"] },
   });
   const { paths } = await resolveActiveSkillPaths(env, {
