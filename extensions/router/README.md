@@ -116,8 +116,9 @@ list for that tier.
 ```
 
 Custom tier entries can omit `relativeIntelligence`. Unscored routes are not filtered by the score range and retain
-legacy effort overrides. A scored entry always uses its configured effort. An archetype override can optionally replace
-the inclusive `intelligenceRange`; changing a range doesn't move custom tier entries.
+legacy effort overrides, clamped to an effort Pi supports for the model. A scored entry always uses its configured
+effort. An archetype override can optionally replace the inclusive `intelligenceRange`; changing a range doesn't move
+custom tier entries.
 
 ## Telemetry
 

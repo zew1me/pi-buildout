@@ -5,7 +5,7 @@ import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { buildCandidates, supportsRoute } from "./helpers.ts";
+import { buildCandidates, resolveRouteEffort } from "./helpers.ts";
 import { ClassificationCache, runClassifierChain } from "./classifier/chain.ts";
 import type { ChainResult, ClassifierDeps } from "./classifier/chain.ts";
 import { POLICY_VERSION } from "./classifier/questions.ts";
@@ -239,14 +239,18 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   ): { model: Model<Api>; thinkingLevel: ModelThinkingLevel; route: RouteRef } {
     for (const candidate of [route, config.baseline]) {
       const model = ctx.modelRegistry.find(candidate.provider, candidate.modelId);
-      if (model && ctx.modelRegistry.hasConfiguredAuth(model) && supportsRoute(model, candidate)) {
-        return { model, thinkingLevel: candidate.effort, route: candidate };
-      }
+      if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) continue;
+      const resolved = resolveRouteEffort(model, candidate);
+      if (resolved) return { model, thinkingLevel: resolved.effort, route: resolved };
     }
     if (fallback) {
-      const effort = fallback.thinkingLevel ?? "medium";
-      const route = { provider: fallback.model.provider, modelId: fallback.model.id, effort };
-      if (supportsRoute(fallback.model, route)) return { model: fallback.model, thinkingLevel: effort, route };
+      const { model, thinkingLevel = "medium" } = fallback;
+      const resolved = resolveRouteEffort(model, {
+        provider: model.provider,
+        modelId: model.id,
+        effort: thinkingLevel,
+      });
+      if (resolved) return { model, thinkingLevel: resolved.effort, route: resolved };
     }
     throw new Error(
       `router: neither ${routeKey(route)} nor baseline ${routeKey(config.baseline)} is available with credentials`,

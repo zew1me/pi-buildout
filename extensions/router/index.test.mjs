@@ -199,6 +199,28 @@ describe("router extension", () => {
     assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@max \(effort unavailable\)/);
   });
 
+  it("reports the effective effort when Pi would clamp an unscored route or fallback", async () => {
+    const h = harness({ authed: ["opencode-go"] });
+    writeFileSync(
+      join(h.agentDir, "router.json"),
+      JSON.stringify({
+        mode: "active",
+        tiers: { micro: [{ provider: "opencode-go", modelId: "hy4", effort: "max" }] },
+      }),
+    );
+    await h.fire("session_start", { reason: "startup" });
+    const direct = await h.route({ reason: "direct" });
+    assert.equal(direct.model.id, "hy4");
+    assert.equal(direct.thinkingLevel, "high");
+
+    const previous = model("opencode-go", "non-reasoning", { reasoning: false });
+    const fallback = harness({ authed: [] });
+    await fallback.fire("session_start", { reason: "startup" });
+    const route = await fallback.route({ reason: "direct", previous: { model: previous } });
+    assert.equal(route.model, previous);
+    assert.equal(route.thinkingLevel, "off");
+  });
+
   it("holds the whole quota group after a quota error and falls back across providers", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
