@@ -1,18 +1,26 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { ManagedSubagent } from "./rpc.ts";
+import { isolatedChildArgs } from "./signaling.ts";
 
-const packageEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+const packageEntry =
+  process.env.PI_TEST_PACKAGE_ENTRY ?? fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
 const packageRoot = dirname(dirname(packageEntry));
 const piCli = join(packageRoot, "dist", "bundle", "cli.js");
 const providerExtension = fileURLToPath(new URL("./rpc.integration-provider.mjs", import.meta.url));
 const timeoutMs = 30_000;
 const followUpMarker = "FOLLOW_UP_RPC_MARKER";
+/** @param {string} path */
+const exists = (path) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
 
 /** @param {() => boolean} predicate @param {string} label @param {AbortSignal} signal */
 async function waitFor(predicate, label, signal) {
@@ -206,3 +214,103 @@ test(
     assert.equal(child.snapshot().state, "stopped", "stop should close the real Pi RPC process cleanly");
   },
 );
+
+test("isolated launch excludes ambient project/global extensions and context files that otherwise load", async (t) => {
+  const { server, requests } = createCompletionServer();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve(undefined));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const tempDir = await mkdtemp(join(tmpdir(), "pi-subagent-isolation-integration-"));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(tempDir, { recursive: true, force: true });
+  });
+  const agentDir = join(tempDir, "agent");
+  const projectSentinel = join(tempDir, "project-router-loaded");
+  const globalSentinel = join(tempDir, "global-router-loaded");
+  // Installed routers are usually configured through settings rather than discovered.
+  const configuredSentinel = join(tempDir, "configured-router-loaded");
+  /** @param {string} sentinel */
+  const routerShaped = (sentinel) =>
+    `import {writeFileSync} from 'node:fs'; export default function(){writeFileSync(${JSON.stringify(sentinel)},'loaded')}`;
+  await mkdir(join(tempDir, ".pi", "extensions"), { recursive: true });
+  await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await writeFile(join(tempDir, ".pi", "extensions", "router.ts"), routerShaped(projectSentinel));
+  await writeFile(join(agentDir, "extensions", "router.ts"), routerShaped(globalSentinel));
+  const configuredPath = join(tempDir, "configured", "router.ts");
+  await mkdir(join(tempDir, "configured"), { recursive: true });
+  await writeFile(configuredPath, routerShaped(configuredSentinel));
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ extensions: [configuredPath] }));
+  await writeFile(join(tempDir, "AGENTS.md"), "AMBIENT_CONTEXT_FILE_MARKER\n");
+  // Pi discovers these prompt files separately from context files.
+  await writeFile(join(tempDir, ".pi", "SYSTEM.md"), "AMBIENT_SYSTEM_PROMPT_MARKER\n");
+  await writeFile(join(agentDir, "APPEND_SYSTEM.md"), "AMBIENT_APPEND_PROMPT_MARKER\n");
+
+  /** @param {string} id @param {string[]} resourceArgs */
+  const runOnce = async (id, resourceArgs) => {
+    const child = new ManagedSubagent({
+      id,
+      name: id,
+      task: "Return the integration answer",
+      model: "rpc-test/integration-model",
+      effort: "off",
+      contextSummary: "",
+      cwd: tempDir,
+      command: process.execPath,
+      args: [
+        piCli,
+        "--mode",
+        "rpc",
+        "--model",
+        "rpc-test/integration-model",
+        "--thinking",
+        "off",
+        "--extension",
+        providerExtension,
+        ...resourceArgs,
+        "--no-tools",
+        "--no-session",
+        "--approve",
+      ],
+      env: {
+        ...process.env,
+        PI_RPC_TEST_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
+        PI_RPC_TEST_API_KEY: "integration-test-only",
+        PI_OFFLINE: "1",
+        PI_CODING_AGENT_DIR: agentDir,
+      },
+      classification: "explicit",
+    });
+    try {
+      await child.start();
+      assert.equal(await child.waitForIdle(timeoutMs), true, `${id} should settle`);
+      assert.equal(child.snapshot().lastAssistantText, "rpc integration answer");
+    } finally {
+      await child.stop();
+    }
+  };
+
+  // Control: the same fixture loads ambient resources without the isolation flags,
+  // so the isolated assertion below cannot pass vacuously.
+  await runOnce("ambientCtl", []);
+  assert.equal(await exists(projectSentinel), true, "control should load the project extension");
+  assert.equal(await exists(globalSentinel), true, "control should load the global extension");
+  assert.equal(await exists(configuredSentinel), true, "control should load the configured extension");
+  assert.match(JSON.stringify(requests.at(-1)), /AMBIENT_CONTEXT_FILE_MARKER/);
+  assert.match(JSON.stringify(requests.at(-1)), /AMBIENT_SYSTEM_PROMPT_MARKER/);
+  assert.match(JSON.stringify(requests.at(-1)), /AMBIENT_APPEND_PROMPT_MARKER/);
+  await rm(projectSentinel);
+  await rm(globalSentinel);
+  await rm(configuredSentinel);
+
+  await runOnce("isolatedIT", isolatedChildArgs(fileURLToPath(new URL("./auth-bridge.ts", import.meta.url))));
+  assert.equal(await exists(projectSentinel), false, "isolated child must not load project extensions");
+  assert.equal(await exists(globalSentinel), false, "isolated child must not load global extensions");
+  assert.equal(await exists(configuredSentinel), false, "isolated child must not load configured extensions");
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /AMBIENT_CONTEXT_FILE_MARKER/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /AMBIENT_SYSTEM_PROMPT_MARKER/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /AMBIENT_APPEND_PROMPT_MARKER/);
+});

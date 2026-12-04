@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..c0a259e
+index 0000000..fcbc8fc
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1238 @@
+@@ -0,0 +1,1251 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -110,7 +110,9 @@ index 0000000..c0a259e
 +        return value;
 +    }
 +    catch (error) {
-+        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
++        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`, {
++            cause: error,
++        });
 +    }
 +}
 +function writeJson(env, path, value) {
@@ -555,8 +557,10 @@ index 0000000..c0a259e
 +        return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
 +    if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
 +        return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
-+    // Node treats a double-separator prefix without both a server and a share as a drive-less root.
-+    if (/^[\\/]{2}/.test(value) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(value))
++    // Inspect the UNC spelling before Pi's resolver can supply the current drive. Let the normal resolver
++    // report malformed URLs; successful decoding can still yield a UNC host without a share.
++    const path = isFileUrl(value) ? resolvePathWithUrlCheck(value, env.fromFileUrl) : value;
++    if (typeof path === "string" && /^[\\/]{2}/.test(path) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(path))
 +        return "incomplete UNC paths are not supported in this scope; use a fully qualified server and share";
 +    return undefined;
 +}
@@ -982,11 +986,20 @@ index 0000000..c0a259e
 +        if (!looksLikePath(source))
 +            return undefined;
 +        const context = { cwd: options.cwd, scope, root };
-+        const key = normalizePersistedSource(env, source, context, "stored");
-+        if (typeof key !== "string" || !env.path.isAbsolute(key))
-+            return undefined;
-+        const url = env.toFileUrl(key).replaceAll("$", "%24");
-+        return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
++        try {
++            const key = normalizePersistedSource(env, source, context, "stored");
++            if (typeof key !== "string" || !env.path.isAbsolute(key))
++                return undefined;
++            const url = env.toFileUrl(key).replaceAll("$", "%24");
++            return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
++        }
++        catch (error) {
++            // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
++            const code = errorCode(error);
++            if (code === "ENOENT" || code === "ENOTDIR")
++                return undefined;
++            throw error;
++        }
 +    };
 +    // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
 +    const splitsInSession = (text) => options.allowSession === true && /\s/.test(text);
@@ -1330,10 +1343,10 @@ index 0000000..c0a259e
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..8bac128
+index 0000000..e0279b2
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,162 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -1349,7 +1362,7 @@ index 0000000..8bac128
 +import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 +import { homedir } from "node:os";
 +import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-+import { pathToFileURL } from "node:url";
++import { fileURLToPath, pathToFileURL } from "node:url";
 +import lockfile from "proper-lockfile";
 +import { createProjectTrustContext } from "../cli/project-trust.js";
 +import { CONFIG_DIR_NAME } from "../config.js";
@@ -1389,6 +1402,7 @@ index 0000000..8bac128
 +    },
 +    path: { dirname, isAbsolute, join, relative, resolve, sep },
 +    homedir,
++    fromFileUrl: fileURLToPath,
 +    toFileUrl: (path) => pathToFileURL(path).href,
 +    environmentVariable: (name) => process.env[name],
 +    execFileSync: (file, args, { env: overrides, ...options }) => execFileSync(file, args, {

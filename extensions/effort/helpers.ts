@@ -3,7 +3,7 @@ export type ApplyMode = "default" | "session";
 
 export type ModelThinkingCapabilities = {
   reasoning?: boolean;
-  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null | undefined>>;
 };
 
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

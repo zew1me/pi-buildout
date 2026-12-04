@@ -147,7 +147,9 @@ function readJson(env: SkillEnvironment, path: string): JsonRecord {
     if (!isObjectRecord(value)) throw new Error("Expected a JSON object");
     return value;
   } catch (error) {
-    throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
 }
 

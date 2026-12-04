@@ -72,7 +72,7 @@ export default function effortExtension(pi: ExtensionAPI) {
           const container = new Container();
 
           return {
-            render(width: number): string[] {
+            render(width: number): readonly string[] {
               container.clear();
               container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
               container.addChild(

@@ -293,7 +293,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     }
     await createPatchedPackage(patchedPackage);
 
-    for (const state of ["pre-expansion", "pre-checkout-trust", "pre-directory-scope"]) {
+    for (const state of ["pre-checkout-trust", "pre-error-cause", "pre-directory-scope"]) {
       const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
       if (state === "pre-expansion" && !(await exists(upgradePatch))) continue;
       const previousPackage = join(temporaryRoot, `${state}-package`);

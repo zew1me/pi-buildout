@@ -2,8 +2,7 @@
 
 This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.6.0`. It uses the shared
 [TypeScript overlay](../../pi-overlay) and a [version-specific integration patch](../../pi-overlay/versions/1.6.0/integration.patch).
-Pi 1.6.0 changed the model-resolver import next to the CLI hook; the skill-management logic and CLI/RPC wrappers
-are unchanged from 1.5.2.
+This is the minimum supported Pi release.
 
 The [upstream manifest](../../pi-overlay/versions/1.6.0/upstream.json) pins the source release and npm package.
 The builder compares the unmodified source build with the published runtime, enforces the 51-line integration budget,
