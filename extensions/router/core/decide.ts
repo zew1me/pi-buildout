@@ -365,7 +365,7 @@ function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): De
   );
   if (usable && !meetsLease && tierIndex(desiredTier) >= tierIndex(lease.tier)) {
     const recovered = pickForArchetype(turn, lease.tier);
-    if (recovered?.tier === lease.tier) {
+    if (recovered && tierIndex(recovered.tier) >= tierIndex(lease.tier)) {
       return escalateOrHold(turn, incumbent, recovered, withEffort(recovered.route, turn.desiredEffort), false);
     }
   }

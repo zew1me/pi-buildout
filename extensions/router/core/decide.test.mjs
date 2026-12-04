@@ -340,6 +340,29 @@ describe("decide", () => {
     assert.match(held.notes.join(" "), /switch gate/);
   });
 
+  it("can recover above the leased tier if the lease's own candidates remain ineligible", () => {
+    const unavailable = candidates({
+      "a/medium": { eligible: false },
+      "b/medium": { eligible: false },
+      "a/high": { eligible: false },
+      "b/high": { eligible: false },
+    });
+    const medium = lease("medium");
+    const retry = decideRetry(unavailable, medium, medium.route, DEFAULT_CONFIG.baseline);
+    assert.equal(retry.route.modelId, "low");
+    assert.equal(retry.tier, "medium");
+    const recovered = run({
+      lease: { ...medium, route: retry.route },
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step"),
+      candidates: candidates({ "a/medium": { eligible: false }, "b/medium": { eligible: false } }),
+      context: { tokens: 10_000, cachedShare: 0 },
+    });
+    assert.equal(recovered.reason, "escalate");
+    assert.equal(recovered.route.modelId, "high");
+    assert.equal(recovered.lease.tier, "high");
+  });
+
   it("falls back within the tier when the current route is ineligible", () => {
     const d = run({
       lease: lease("medium"),
