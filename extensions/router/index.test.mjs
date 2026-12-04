@@ -186,7 +186,8 @@ describe("router extension", () => {
     // Response.json() can take several event-loop turns under load: wait for the observable sample.
     for (
       let attempt = 0;
-      attempt < 100 && !h.notes.some((note) => note.includes("OpenCode Go allowance (API): 100% used"));
+      attempt < 100 &&
+      !h.notes.some((/** @type {string} */ note) => note.includes("OpenCode Go allowance (API): 100% used"));
       attempt++
     ) {
       await h.command().handler("status", h.ctx);
