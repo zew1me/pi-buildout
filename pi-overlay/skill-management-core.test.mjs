@@ -1737,6 +1737,30 @@ test("reload skips an unresolved directory key if realpath detects a redirect af
   assert.deepEqual(writes, []);
 });
 
+test("reload skips an unresolved directory base whose realpath reports absence after the catalog wait", async () => {
+  for (const code of ["ENOENT", "ENOTDIR"]) {
+    const { env, store, writes, options } = catalogWaitEnvironment();
+    const config = JSON.stringify({ "/work": { enabled: ["/skills/directory"] } });
+    store.set("/agent/directory-skills.json", config);
+    store.set("/skills/directory", "");
+    let didWait = false;
+    // Keep the positive directory check to simulate the base changing before the subsequent realpath.
+    env.fs.realpathSync = (path) => {
+      if (path !== "/work") return path;
+      throw Object.assign(new Error("cannot canonicalize base"), { code: didWait ? code : "EINVAL" });
+    };
+    env.resolvePackageResources = async () => {
+      await Promise.resolve();
+      didWait = true;
+      return { skills: [] };
+    };
+
+    assert.deepEqual(await resolveActiveSkillPaths(env, options), { paths: ["/skills/global"], diagnostics: [] }, code);
+    assert.deepEqual(writes, []);
+    assert.equal(store.get("/agent/directory-skills.json"), config);
+  }
+});
+
 test("a directory key captured without realpath keeps its entries across the catalog wait", async () => {
   const { env, options } = catalogWaitEnvironment();
   env.fs.realpathSync = (path) => {

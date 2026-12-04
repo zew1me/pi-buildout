@@ -474,14 +474,15 @@ function captureDirectoryKey(
 /**
  * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
  * real path, so a symlink swapped in for the base cannot supply it. Retry realpath for unresolved keys too:
- * keep the directory-only fallback only if realpath still fails, not if it now reveals a redirect.
+ * keep the directory-only fallback unless realpath now reveals a redirect or observes that the base is gone.
  */
 function directoryBaseAvailable(env: SkillEnvironment, { key, resolved }: DirectoryKey): boolean {
   if (!env.fs.isDirectory(key)) return false;
   try {
     return env.fs.realpathSync(key) === key;
-  } catch {
-    return !resolved;
+  } catch (error) {
+    const code = errorCode(error);
+    return !resolved && code !== "ENOENT" && code !== "ENOTDIR";
   }
 }
 

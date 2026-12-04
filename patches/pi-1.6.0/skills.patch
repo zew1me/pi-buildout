@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..fcbc8fc
+index 0000000..127c977
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1251 @@
+@@ -0,0 +1,1252 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -397,7 +397,7 @@ index 0000000..fcbc8fc
 +/**
 + * Whether a captured directory base can still supply its entries. A key realpath resolved must still be its own
 + * real path, so a symlink swapped in for the base cannot supply it. Retry realpath for unresolved keys too:
-+ * keep the directory-only fallback only if realpath still fails, not if it now reveals a redirect.
++ * keep the directory-only fallback unless realpath now reveals a redirect or observes that the base is gone.
 + */
 +function directoryBaseAvailable(env, { key, resolved }) {
 +    if (!env.fs.isDirectory(key))
@@ -405,8 +405,9 @@ index 0000000..fcbc8fc
 +    try {
 +        return env.fs.realpathSync(key) === key;
 +    }
-+    catch {
-+        return !resolved;
++    catch (error) {
++        const code = errorCode(error);
++        return !resolved && code !== "ENOENT" && code !== "ENOTDIR";
 +    }
 +}
 +/**
