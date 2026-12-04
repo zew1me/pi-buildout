@@ -586,7 +586,8 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     const [mainCheckout, featureWorktree] = [join(worktreeRoot, "main"), join(worktreeRoot, "feature")];
     const worktreeAgentDir = join(worktreeRoot, "agent");
     await mkdir(mainCheckout, { recursive: true });
-    await runGit(mainCheckout, ["init", "--quiet"]);
+    // Default templates can install a post-checkout hook that runs during worktree add.
+    await runGit(mainCheckout, ["init", "--quiet", "--template="]);
     await runGit(mainCheckout, ["remote", "add", "origin", "https://example.com/org/worktrees.git"]);
     const disabledHooks = join(mainCheckout, ".git", "disabled-hooks");
     await mkdir(disabledHooks, { recursive: true });
