@@ -308,6 +308,22 @@ function decideDowngrade(turn: Turn, incumbent: Incumbent, picked: Candidate, pr
   return result(turn, "downgrade", picked.tier, proposed, true);
 }
 
+function decideWithinTier(turn: Turn, incumbent: Incumbent, proposed: RouteRef): Decision {
+  const { route, lease } = incumbent;
+  const range = turn.archetype ? turn.input.config.archetypes[turn.archetype].intelligenceRange : undefined;
+  if (range && !inRange(route, range) && inRange(proposed, range)) {
+    // A more capable in-band route has real rework value even at the same tier.
+    const stronger = (proposed.relativeIntelligence ?? 0) > (route.relativeIntelligence ?? 0);
+    const check = switchCheck(turn, route, proposed, stronger ? "upgrade" : "lateral");
+    if (check.allow) return result(turn, "new_task", lease.tier, proposed, true);
+    turn.notes.push(`switch gate: ${check.reason}`);
+    return result(turn, "new_task", lease.tier, route, true);
+  }
+  const keep = withEffort(route, turn.desiredEffort);
+  const allowed = switchCheck(turn, route, keep, "lateral").allow;
+  return result(turn, "new_task", lease.tier, allowed ? keep : route, true);
+}
+
 function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | undefined): Decision {
   const { config, gate } = turn.input;
   const picked = pickForArchetype(turn, desiredTier);
@@ -316,18 +332,9 @@ function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | und
   const hard = gate.action === "new_task" && gate.hardBoundary !== undefined;
   if (!incumbent || hard) return result(turn, "new_task", picked.tier, proposed, true);
 
-  const { lease, route, usable } = incumbent;
+  const { lease, usable } = incumbent;
   if (tierIndex(picked.tier) < tierIndex(lease.tier)) return decideDowngrade(turn, incumbent, picked, proposed);
-  // Same tier: keep the incumbent model when it is still eligible (no needless cache loss).
-  if (picked.tier === lease.tier && usable) {
-    const range = turn.archetype ? config.archetypes[turn.archetype].intelligenceRange : undefined;
-    if (range && !inRange(route, range) && inRange(proposed, range)) {
-      return result(turn, "new_task", picked.tier, proposed, true);
-    }
-    const keep = withEffort(route, turn.desiredEffort);
-    const allowed = switchCheck(turn, route, keep, "lateral").allow;
-    return result(turn, "new_task", lease.tier, allowed ? keep : route, true);
-  }
+  if (picked.tier === lease.tier && usable) return decideWithinTier(turn, incumbent, proposed);
   return escalateOrHold(turn, incumbent, picked, proposed, true);
 }
 

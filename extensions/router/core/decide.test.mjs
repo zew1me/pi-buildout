@@ -227,6 +227,32 @@ describe("decide", () => {
     assert.equal(d.route.provider, "b");
   });
 
+  it("uses switch cost for a same-tier band change unless the boundary is hard", () => {
+    const incumbent = { ...lease("low").route, relativeIntelligence: 41 };
+    const c = candidates({
+      "a/low": { route: incumbent },
+      "b/low": {
+        route: { provider: "b", modelId: "low", effort: "medium", relativeIntelligence: 46 },
+        price: { input: 100, cacheRead: 0.1, cacheWrite: 100 },
+      },
+    });
+    const input = {
+      lease: lease("low", { route: incumbent }),
+      gate: { action: "new_task", reason: "explicit task boundary" },
+      features: features("implement", "short"),
+      candidates: c,
+      context: { tokens: 100_000, cachedShare: 0.99 },
+    };
+    const held = run(input);
+    assert.equal(held.route.relativeIntelligence, 41);
+    assert.match(held.notes.join(" "), /switch gate/);
+    assert.equal(run({ ...input, context: { tokens: 100_000, cachedShare: 0 } }).route.relativeIntelligence, 46);
+    assert.equal(
+      run({ ...input, gate: { ...input.gate, hardBoundary: "manual_reset" } }).route.relativeIntelligence,
+      46,
+    );
+  });
+
   it("honours a repeated-failure floor", () => {
     const d = run({
       lease: lease("low", { failureFloor: "medium" }),
