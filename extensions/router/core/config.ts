@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { ARCHETYPES, DEFAULT_ARCHETYPE_POLICIES } from "./archetype.ts";
 import type { Archetype, ArchetypePolicy } from "./archetype.ts";
-import { isEffort, isRouterMode, isTier } from "./types.ts";
-import type { Effort, RouteRef, RouterMode, Tier } from "./types.ts";
+import { defaultRoutes } from "./model-policy.ts";
+import { isEffort, isForbiddenRoute, isRouterMode, isTier } from "./types.ts";
+import type { Effort, IntelligenceRange, RouteRef, RouterMode, Tier } from "./types.ts";
 
 export type QuotaWindow = "fiveHour" | "week" | "month";
 export const QUOTA_WINDOWS: readonly QuotaWindow[] = ["fiveHour", "week", "month"];
@@ -53,25 +54,10 @@ export const DEFAULT_CONFIG: RouterConfig = {
   mode: "shadow",
   baseline: { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "medium" },
   tiers: {
-    high: [
-      { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "high" },
-      { provider: "opencode-go", modelId: "kimi-k3.1-pro", effort: "high" },
-      { provider: "opencode-go", modelId: "deepseek-v4-pro", effort: "high" },
-    ],
-    medium: [
-      { provider: "opencode-go", modelId: "kimi-k3", effort: "medium" },
-      { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "medium" },
-      { provider: "opencode-go", modelId: "glm-5.3", effort: "medium" },
-    ],
-    low: [
-      { provider: "opencode-go", modelId: "qwen3.8-flash", effort: "low" },
-      { provider: "openai-codex", modelId: "gpt-6.1-terra", effort: "low" },
-      { provider: "opencode-go", modelId: "deepseek-v4.1-flash", effort: "low" },
-    ],
-    micro: [
-      { provider: "opencode-go", modelId: "deepseek-v4.1-flash", effort: "off" },
-      { provider: "openai-codex", modelId: "gpt-6-luna", effort: "low" },
-    ],
+    high: defaultRoutes("high"),
+    medium: defaultRoutes("medium"),
+    low: defaultRoutes("low"),
+    micro: defaultRoutes("micro"),
   },
   archetypes: { ...DEFAULT_ARCHETYPE_POLICIES },
   quotaGroups: {
@@ -105,10 +91,14 @@ function isObject(value: unknown): value is Json {
 
 function parseRoute(value: unknown): RouteRef | undefined {
   if (!isObject(value)) return undefined;
-  const { provider, modelId, effort } = value;
+  const { provider, modelId, effort, relativeIntelligence } = value;
   if (typeof provider !== "string" || !provider || typeof modelId !== "string" || !modelId) return undefined;
   if (!isEffort(effort)) return undefined;
-  return { provider, modelId, effort };
+  const route: RouteRef = { provider, modelId, effort };
+  if (isForbiddenRoute(route)) return undefined;
+  if (relativeIntelligence === undefined) return route;
+  const score = positiveNumber(relativeIntelligence);
+  return score === undefined ? undefined : { ...route, relativeIntelligence: score };
 }
 
 function parseRoutes(value: unknown, where: string, warnings: string[]): RouteRef[] | undefined {
@@ -134,7 +124,10 @@ function parseStage(value: unknown): ClassifierStage | undefined {
   const { kind, provider, modelId, effort } = value;
   if (typeof provider !== "string" || typeof modelId !== "string" || !provider || !modelId) return undefined;
   if (kind === "classify") return { kind, provider, modelId };
-  if (kind === "chat") return { kind, provider, modelId, effort: isEffort(effort) ? effort : "low" };
+  if (kind === "chat") {
+    const route = { provider, modelId, effort: isEffort(effort) ? effort : ("low" as const) };
+    if (!isForbiddenRoute(route)) return { kind, ...route };
+  }
   return undefined;
 }
 
@@ -157,19 +150,39 @@ function applyTiers(config: RouterConfig, value: unknown, warn: Warn): void {
   routeWarnings.forEach(warn);
 }
 
+function parseIntelligenceRange(value: unknown): IntelligenceRange | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const min = positiveNumber(value[0]);
+  const max = positiveNumber(value[1]);
+  return min !== undefined && max !== undefined && min <= max ? [min, max] : undefined;
+}
+
 function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void {
   if (!isObject(value)) {
     warn("archetypes must be an object");
     return;
   }
   for (const [name, policy] of Object.entries(value)) {
-    const valid =
-      (ARCHETYPES as readonly string[]).includes(name) &&
-      isObject(policy) &&
-      isTier(policy.tier) &&
-      isEffort(policy.effort);
-    if (valid) config.archetypes[name as Archetype] = { tier: policy.tier as Tier, effort: policy.effort as Effort };
-    else warn(`archetype ${name} needs a known name, a valid tier and an effort`);
+    if (
+      !(ARCHETYPES as readonly string[]).includes(name) ||
+      !isObject(policy) ||
+      !isTier(policy.tier) ||
+      !isEffort(policy.effort)
+    ) {
+      warn(`archetype ${name} needs a known name, a valid tier and an effort`);
+      continue;
+    }
+    const archetype = name as Archetype;
+    const range = parseIntelligenceRange(policy.intelligenceRange);
+    if (policy.intelligenceRange !== undefined && !range) {
+      warn(`archetype ${name} needs an ascending intelligenceRange of two positive scores`);
+    }
+    const intelligenceRange = range ?? config.archetypes[archetype].intelligenceRange;
+    config.archetypes[archetype] = {
+      tier: policy.tier,
+      effort: policy.effort,
+      ...(intelligenceRange ? { intelligenceRange } : {}),
+    };
   }
 }
 

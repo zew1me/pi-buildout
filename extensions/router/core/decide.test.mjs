@@ -288,6 +288,32 @@ describe("decide", () => {
     assert.equal(d.route.modelId, "medium");
   });
 
+  it("reconsiders a recovered lease tier after a lower retry fallback without bypassing the cache gate", () => {
+    const high = lease("high");
+    const unavailable = candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } });
+    const retry = decideRetry(unavailable, high, high.route, DEFAULT_CONFIG.baseline);
+    assert.equal(retry.route.modelId, "medium");
+    assert.equal(retry.tier, "high");
+    const afterRetry = {
+      lease: { ...high, route: retry.route },
+      gate: { action: "classify", reason: "x" },
+      features: features("plan", "large"),
+    };
+    assert.equal(run({ ...afterRetry, candidates: unavailable }).route.modelId, "medium");
+    assert.equal(run({ ...afterRetry, features: features("answer", "short") }).route.modelId, "medium");
+
+    const recovered = run({ ...afterRetry, context: { tokens: 10_000, cachedShare: 0 } });
+    assert.equal(recovered.route.modelId, "high");
+    assert.equal(recovered.lease.taskId, high.taskId);
+    assert.equal(recovered.reason, "escalate");
+
+    const expensive = candidates({ "a/high": { price: { input: 1000, cacheRead: 1, cacheWrite: 1000 } } });
+    const held = run({ ...afterRetry, candidates: expensive, context: { tokens: 200_000, cachedShare: 0.99 } });
+    assert.equal(held.route.modelId, "medium");
+    assert.equal(held.lease.tier, "high");
+    assert.match(held.notes.join(" "), /switch gate/);
+  });
+
   it("falls back within the tier when the current route is ineligible", () => {
     const d = run({
       lease: lease("medium"),

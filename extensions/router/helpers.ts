@@ -1,10 +1,12 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { quotaGroupFor } from "./core/config.ts";
 import type { RouterConfig } from "./core/config.ts";
 import type { Candidate } from "./core/decide.ts";
 import { QUOTA_ASYMPTOTE, activeCooldown, quotaMultiplier, usedFraction } from "./core/quota.ts";
 import type { QuotaState } from "./core/quota.ts";
-import { TIERS } from "./core/types.ts";
+import { TIERS, isForbiddenRoute } from "./core/types.ts";
+import type { RouteRef } from "./core/types.ts";
 import { isNativeGoModel } from "./opencode-usage.ts";
 
 /** Registry lookups the candidate builder needs. */
@@ -16,7 +18,15 @@ export type CandidateRegistry = {
 /** Leave headroom so a routed model is not forced to compact immediately. */
 const CONTEXT_FILL = 0.9;
 
+export function supportsRoute(model: Model<Api>, route: RouteRef): boolean {
+  return (
+    !isForbiddenRoute(route) &&
+    (route.relativeIntelligence === undefined || getSupportedThinkingLevels(model).includes(route.effort))
+  );
+}
+
 function exclusionFor(
+  route: RouteRef,
   model: Model<Api> | undefined,
   registry: CandidateRegistry,
   cooldown: { until: number; reason: string } | undefined,
@@ -25,6 +35,7 @@ function exclusionFor(
 ): string | undefined {
   if (!model) return "not in catalog";
   if (!registry.hasAuth(model)) return "no credentials";
+  if (!supportsRoute(model, route)) return "effort unavailable";
   if (cooldown) return `cooling down until ${new Date(cooldown.until).toISOString()} (${cooldown.reason})`;
   if (fraction !== undefined && fraction >= QUOTA_ASYMPTOTE) return "quota exhausted";
   if (options.contextTokens > model.contextWindow * CONTEXT_FILL) return "context too large";
@@ -54,7 +65,7 @@ export function buildCandidates(
         isNativeGoModel(model) ? options.goFraction : undefined,
       );
       const cooldown = activeCooldown(quota, config, route, options.now);
-      const exclusion = exclusionFor(model, registry, cooldown, fraction, options);
+      const exclusion = exclusionFor(route, model, registry, cooldown, fraction, options);
       candidates.push({
         route,
         tier,
