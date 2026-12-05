@@ -49,8 +49,13 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 | `deep`       | high   | high                               | 57–65                 |
 
 The [built-in model set](core/model-policy.ts) scores exact model–effort pairs. The bands intentionally overlap, so one
-pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified). Compaction and
-other out-of-loop (`direct`) requests start with Luna Low (score 10); it's outside the trivial band.
+pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified).
+
+For compaction and other out-of-loop (`direct`) requests, shadow mode uses the configured baseline. Active mode starts
+with the highest-ranked eligible micro route, without applying an archetype score band. In the built-in order that's
+Luna Low (score 10, below the trivial band) when it remains eligible and ranks first; quota or custom tier lists can
+change the pick. If no micro route is eligible, active mode looks in higher tiers from lowest to highest, then tries the
+baseline. If the chosen route and baseline can't be resolved, the router can use the previous model if available.
 
 On `retry`, context overflow keeps the failed model without a cooldown so Pi can compact and retry. Other failures cool
 down the failing model, or its quota group for quota and rate-limit errors. Shadow mode then retries the same model.
