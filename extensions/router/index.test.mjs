@@ -40,7 +40,7 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[] }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], now?: () => number }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -100,7 +100,7 @@ function harness(options = {}) {
       streamSimple: () => ({ result: async () => ({ stopReason: "error", errorMessage: "unused", content: [] }) }),
     },
   };
-  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: () => 1_000_000_000 });
+  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: options.now ?? (() => 1_000_000_000) });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
     for (const handler of handlers[event] ?? []) await handler(payload, ctx);
   };
@@ -160,7 +160,21 @@ describe("router extension", () => {
     const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
     const next = await h.route({ reason: "continuation", previous, state: route.state });
     assert.equal(next.model, route.model);
-    assert.equal(next.state, undefined);
+    assert.deepEqual(next.state, { version: 1, lease: { ...route.state.lease, lastMessageAt: 1_000_000_000 } });
+  });
+
+  it("restarts the cache clock on tool-call continuations without re-routing", async () => {
+    let clock = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, now: () => clock });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
+    clock += 10 * 60_000;
+    const next = await h.route({ reason: "continuation", previous, state: route.state });
+    assert.equal(next.model, route.model);
+    assert.equal(next.thinkingLevel, route.thinkingLevel);
+    assert.deepEqual(next.state.lease, { ...route.state.lease, lastMessageAt: clock });
   });
 
   it("restores session settings from the branch", async () => {

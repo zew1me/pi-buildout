@@ -381,6 +381,23 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     };
   }
 
+  /** Tool-call turns of one prompt keep the model and its cache; only the cache clock moves. */
+  function routeContinuation(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
+    const state = normalizeRouterState(request.state);
+    // Each tool-call turn also refreshes the provider's prompt cache, so restart the cache clock.
+    const refreshed = state.lease
+      ? { state: { version: 1 as const, lease: { ...state.lease, lastMessageAt: now() } } }
+      : {};
+    if (request.previous) {
+      const { model, thinkingLevel = "medium" } = request.previous;
+      if (!isForbiddenRoute({ provider: model.provider, modelId: model.id, effort: thinkingLevel })) {
+        return { model, thinkingLevel, ...refreshed };
+      }
+    }
+    const resolved = resolve(ctx, mode() === "active" ? (state.lease?.route ?? config.baseline) : config.baseline);
+    return { model: resolved.model, thinkingLevel: resolved.thinkingLevel, ...refreshed };
+  }
+
   function routeRetry(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
     const failed = request.failed;
     const state = normalizeRouterState(request.state);
@@ -463,21 +480,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
           const resolved = resolve(ctx, route, request.previous);
           return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
         }
-        case "continuation": {
-          // Never re-route between tool-call turns of one prompt: keep the model and its cache.
-          if (request.previous) {
-            const { model, thinkingLevel = "medium" } = request.previous;
-            if (!isForbiddenRoute({ provider: model.provider, modelId: model.id, effort: thinkingLevel })) {
-              return { model, thinkingLevel };
-            }
-          }
-          const state = normalizeRouterState(request.state);
-          const resolved = resolve(
-            ctx,
-            mode() === "active" ? (state.lease?.route ?? config.baseline) : config.baseline,
-          );
-          return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
-        }
+        case "continuation":
+          return routeContinuation(request, ctx);
         case "retry":
           return routeRetry(request, ctx);
         default:
