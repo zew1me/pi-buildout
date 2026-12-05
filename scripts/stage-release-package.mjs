@@ -7,6 +7,7 @@ const extensionPackages = {
   clear: "clear",
   effort: "effort",
   "markdown-backlinks": "markdown-backlinks",
+  router: "router",
   subagents: "subagents",
 };
 

@@ -3,6 +3,7 @@
   "entry": [
     "extensions/*/index.ts",
     "extensions/*/*.test.mjs",
+    "extensions/*/*/*.test.mjs",
     "extensions/subagents/auth-bridge.ts",
     "pi-overlay/skill-management.ts",
     "pi-overlay/*.test.mjs"

@@ -7,6 +7,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/clear`                     | `/clear`: replace the current session and disclose project instructions, skills, and tools  | [`extensions/clear/README.md`](extensions/clear/README.md)                           |
 | `extensions/markdown-backlinks`        | Track `@file.ext` pointers found in Markdown and suggest reading them                       | [`extensions/markdown-backlinks/README.md`](extensions/markdown-backlinks/README.md) |
 | `extensions/effort`                    | `/effort`: select and persist thinking effort                                               | [`extensions/effort/README.md`](extensions/effort/README.md)                         |
+| `extensions/router`                    | `router/auto` virtual model: picks model and effort per task across OpenCode Go and OpenAI  | [`extensions/router/README.md`](extensions/router/README.md)                         |
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `.agents/skills/installed-pi-patching` | Notes for patching the installed pi skill-loading behavior                                  | [skill README](.agents/skills/installed-pi-patching/README.md)                       |
 | `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.6.0/README.md`](patches/pi-1.6.0/README.md)                           |
@@ -120,7 +121,7 @@ Run all extension helper tests:
 
 ```bash
 status=0
-for test in extensions/*/*.test.mjs; do node --test "$test" || status=$?; done
+for test in extensions/*/*.test.mjs extensions/*/*/*.test.mjs; do node --test "$test" || status=$?; done
 exit "$status"
 ```
 

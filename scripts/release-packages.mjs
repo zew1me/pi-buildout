@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 export const REGISTRY = "https://registry.npmjs.org/";
-export const PACKAGE_KINDS = ["clear", "effort", "markdown-backlinks", "subagents", "skills-patch"];
+export const PACKAGE_KINDS = ["clear", "effort", "markdown-backlinks", "router", "subagents", "skills-patch"];
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // Deliberately support stable versions and the three documented numeric prerelease channels.
