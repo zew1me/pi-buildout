@@ -62,8 +62,10 @@ down the failing model, or its quota group for quota and rate-limit errors. Shad
 Active mode tries another eligible pair; if candidates are exhausted it tries the baseline, then the failed model if the
 baseline is unavailable.
 
-Cooldowns grow ×4 from 60 s up to a week. A successful response clears the responding model's cooldown and its quota
-group's cooldown, but not another model's cooldown.
+Cooldowns normally start at 60 s, but a first quota or client error starts at backoff step 2 (16 minutes). The backoff
+multiplies by four on each repeat failure. A longer provider `Retry-After` can extend the cooldown, but the wait is
+capped at one week. A successful response clears the responding model's cooldown and its quota group's cooldown, but not
+another model's cooldown.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
