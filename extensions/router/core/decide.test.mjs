@@ -127,6 +127,29 @@ describe("decide", () => {
     assert.equal(d.lease.taskId, "t1");
   });
 
+  it("keeps a continuing task's identity when no candidate is eligible without features", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "continue", reason: "x" },
+      candidates: candidates().map((c) => ({ ...c, eligible: false })),
+    });
+    assert.equal(d.reason, "no_candidate");
+    assert.equal(d.lease.taskId, "t1");
+    assert.equal(d.lease.failureFloor, "high");
+  });
+
+  it("keeps a continuing task's identity when a pinned tier has no candidate", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "continue", reason: "x" },
+      pin: { tier: "high" },
+      candidates: candidates().map((c) => ({ ...c, eligible: false })),
+    });
+    assert.equal(d.reason, "no_candidate");
+    assert.equal(d.lease.taskId, "t1");
+    assert.equal(d.lease.failureFloor, "high");
+  });
+
   it("holds the current route when the classifier gives nothing", () => {
     const d = run({ lease: lease("medium"), gate: { action: "classify", reason: "x" } });
     assert.equal(d.reason, "hold");

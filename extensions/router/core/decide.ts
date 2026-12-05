@@ -257,10 +257,10 @@ function pickForArchetype(turn: Turn, tier: Tier, archetype = turn.archetype): C
   return pickCandidate(turn.input.candidates, tier, policy?.tier === tier ? policy.intelligenceRange : undefined);
 }
 
-function decidePinned(turn: Turn, tier: Tier): Decision {
+function decidePinned(turn: Turn, tier: Tier, newTask: boolean): Decision {
   const { candidates, config, pin, gate } = turn.input;
   const picked = pickCandidate(candidates, tier);
-  if (!picked) return result(turn, "no_candidate", tier, withEffort(config.baseline, pin?.effort), true);
+  if (!picked) return result(turn, "no_candidate", tier, withEffort(config.baseline, pin?.effort), newTask);
   const route = withEffort(picked.route, turn.desiredEffort ?? picked.route.effort);
   return result(turn, "pinned", picked.tier, route, gate.action === "new_task");
 }
@@ -284,7 +284,7 @@ function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   const tier = lease?.tier ?? "medium";
   const archetype = lease?.archetype === "baseline" ? undefined : lease?.archetype;
   const picked = pickForArchetype(turn, tier, archetype);
-  if (!picked) return result(turn, "no_candidate", tier, config.baseline, true);
+  if (!picked) return result(turn, "no_candidate", tier, config.baseline, newTask);
   turn.notes.push(turn.current ? "current route ineligible" : "no lease; default tier");
   return result(turn, turn.current ? "fallback" : "hold", picked.tier, picked.route, newTask || !lease);
 }
@@ -429,8 +429,8 @@ export function decide(input: DecideInput): Decision {
 
 function decideRoute(input: DecideInput): Decision {
   const turn = prepareTurn(input);
-  if (input.pin?.tier) return decidePinned(turn, input.pin.tier);
   const newTask = isNewTask(turn);
+  if (input.pin?.tier) return decidePinned(turn, input.pin.tier, newTask);
   if (!turn.desiredTier) return decideWithoutFeatures(turn, newTask);
   const incumbent: Incumbent | undefined =
     input.lease && turn.current ? { lease: input.lease, route: turn.current, usable: turn.currentUsable } : undefined;
