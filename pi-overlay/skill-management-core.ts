@@ -680,10 +680,9 @@ function isHomeRelativePath(env: SkillEnvironment, value: string): boolean {
   return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
 }
 
-/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
-function pathInside(env: SkillEnvironment, root: string, path: string): string | undefined {
-  const real = (value: string): string => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
-  const relative = env.path.relative(real(root), real(path));
+/** `path` relative to `root` with `/` separators, or undefined when it lies outside. */
+function relativeInside(env: SkillEnvironment, root: string, path: string): string | undefined {
+  const relative = env.path.relative(root, path);
   if (relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative)) return undefined;
   return relative.split(env.path.sep).join("/");
 }
@@ -707,7 +706,16 @@ type EntryContext = { cwd: string; scope: SkillScope; root: string | undefined }
  * under `~` when it is in the home directory.
  */
 function persistedForm(env: SkillEnvironment, source: string, resolvedPath: string, context: EntryContext): string {
-  const rootRelative = context.root === undefined ? undefined : pathInside(env, context.root, resolvedPath);
+  const canonical = canonicalSkillPath(env, resolvedPath);
+  const keepMarkdownAlias = isMarkdownPathAlias(env, resolvedPath, canonical);
+  const relativeForm = (root: string): string | undefined => {
+    const canonicalRoot = canonicalSkillPath(env, root);
+    const relative = relativeInside(env, canonicalRoot, canonical);
+    // Do not turn an alias to a target outside the base into a base-relative entry.
+    if (relative === undefined || !keepMarkdownAlias) return relative;
+    return relativeInside(env, root, resolvedPath) ?? relativeInside(env, canonicalRoot, resolvedPath);
+  };
+  const rootRelative = context.root === undefined ? undefined : relativeForm(context.root);
   if (rootRelative === "") return ".";
   // A literal ~/ or file: prefix inside the root must not become an anchored path, and leading whitespace must
   // survive the trim applied when skills load. A generated path containing any variable reference, set or not,
@@ -718,7 +726,7 @@ function persistedForm(env: SkillEnvironment, source: string, resolvedPath: stri
   }
   const typed = source.trim();
   if (isPortableSpelling(env, typed)) return typed;
-  const home = pathInside(env, env.homedir(), resolvedPath);
+  const home = relativeForm(env.homedir());
   // A resolved alias can still name its target even when the canonical spelling ends in whitespace.
   // Keep the alias rather than storing a generated spelling that the loader would trim.
   const hasPortableHomePath = home !== undefined && !/\s$/.test(home);
@@ -820,13 +828,19 @@ function containsSkills(env: SkillEnvironment, path: string, options: { cwd: str
  * it names, so `~/x`, `$HOME/x`, and a repository- or directory-relative `x` all match the same absolute path.
  */
 const exactStoredSpelling = Symbol("exact stored spelling");
+type PersistedKey = string | typeof exactStoredSpelling | undefined;
+type PersistedIdentity = PersistedKey | { path: string; canonical: string };
 
-function normalizePersistedSource(
+function persistedKey(identity: PersistedIdentity): PersistedKey {
+  return typeof identity === "object" ? identity.canonical : identity;
+}
+
+function persistedIdentity(
   env: SkillEnvironment,
   source: string | undefined,
   context: EntryContext,
   kind: "stored" | "dedupe" | "candidate" | "insertion",
-): string | typeof exactStoredSpelling | undefined {
+): PersistedIdentity {
   if (!source) return undefined;
   const unresolvedKey = kind === "candidate" ? exactStoredSpelling : undefined;
   if (scopedDriveRelativeIssue(env, context.scope, source)) return unresolvedKey;
@@ -846,7 +860,12 @@ function normalizePersistedSource(
   const reason = skillLoadPathIssue(path);
   if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
   if (reason && kind === "dedupe") return undefined;
-  return canonicalSkillPath(env, path);
+  return { path, canonical: canonicalSkillPath(env, path) };
+}
+
+/** Pi follows a symlink for stat, but checks `.md` on the supplied spelling for files, not directories. */
+function isMarkdownPathAlias(env: SkillEnvironment, path: string, canonical: string): boolean {
+  return path.endsWith(".md") && !canonical.endsWith(".md") && !env.fs.isDirectory(path);
 }
 
 function canonicalSkillPath(env: SkillEnvironment, path: string): string {
@@ -886,13 +905,38 @@ export function updatePersistedSkill(
     const issue = scopedDriveRelativeIssue(env, scope, source);
     if (issue) throw new Error(`Cannot persist ${source}: ${issue}.`);
   }
-  const key = normalizePersistedSource(
+  const identity = persistedIdentity(env, source, resolvedTarget.context, action === "add" ? "insertion" : "candidate");
+  const needsMarkdownSpelling =
+    action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
+  return updatePersistedSkillByKey(
     env,
+    action,
     source,
-    resolvedTarget.context,
-    action === "add" ? "insertion" : "candidate",
+    scope,
+    resolvedTarget,
+    persistedKey(identity),
+    needsMarkdownSpelling,
   );
-  return updatePersistedSkillByKey(env, action, source, scope, resolvedTarget, key);
+}
+
+type PersistedMatch = "same" | "non-markdown" | undefined;
+
+function addPersistedEntry(
+  enabled: unknown[],
+  source: string,
+  match: (entry: unknown) => PersistedMatch,
+  needsMarkdownSpelling: boolean,
+): unknown[] {
+  if (!needsMarkdownSpelling) return enabled.some((entry) => match(entry) === "same") ? enabled : [...enabled, source];
+
+  // Pi merges paths by canonical identity before loading. Replace an older, unusable spelling in place
+  // rather than appending an alias that the older entry could shadow.
+  const matches = enabled.map(match);
+  const same = matches.includes("same");
+  const replace = same ? -1 : matches.indexOf("non-markdown");
+  if (replace !== -1) enabled[replace] = source;
+  const retained = enabled.filter((_, index) => matches[index] !== "non-markdown" || index === replace);
+  return same || replace !== -1 ? retained : [...retained, source];
 }
 
 function updatePersistedSkillByKey(
@@ -901,21 +945,26 @@ function updatePersistedSkillByKey(
   source: string,
   scope: SkillScope,
   { location, context }: MutationTarget,
-  key: string | typeof exactStoredSpelling | undefined,
+  key: PersistedKey,
+  needsMarkdownSpelling = false,
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
 
   const comparison = action === "add" ? "dedupe" : "stored";
   const checkoutRelative = scope === "repo" && action === "add" ? isCheckoutRelativeSkill(env, source) : undefined;
-  const matches = (entry: unknown): boolean => {
+  const match = (entry: unknown): PersistedMatch => {
     const stored = sourceOf(entry);
     // Unusable path spellings have no stable path identity; remove them by exact spelling only.
-    if (key === exactStoredSpelling) return action === "remove" && stored === source;
-    if (key === undefined || stored === undefined) return false;
+    if (key === exactStoredSpelling) return action === "remove" && stored === source ? "same" : undefined;
+    if (key === undefined || stored === undefined) return undefined;
     // One spelling follows the checkout and requires trust; the other works independently of the checkout.
-    if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored) !== checkoutRelative) return false;
-    return normalizePersistedSource(env, stored, context, comparison) === key;
+    if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored) !== checkoutRelative) return undefined;
+    const identity = persistedIdentity(env, stored, context, comparison);
+    if (persistedKey(identity) !== key) return undefined;
+    return needsMarkdownSpelling && typeof identity === "object" && !identity.path.endsWith(".md")
+      ? "non-markdown"
+      : "same";
   };
 
   return withSkillConfigLock(env, path, () => {
@@ -926,10 +975,10 @@ function updatePersistedSkillByKey(
 
     const enabled = enabledEntries(target);
     if (action === "add") {
-      target.enabled = enabled.some(matches) ? enabled : [...enabled, source];
+      target.enabled = addPersistedEntry(enabled, source, match, needsMarkdownSpelling);
     } else {
       // The lock protects the JSON, not symlink targets. Decide whether anything was removed from this pass only.
-      const retained = enabled.filter((entry) => !matches(entry));
+      const retained = enabled.filter((entry) => match(entry) !== "same");
       if (retained.length === enabled.length) return false;
       target.enabled = retained;
     }
@@ -969,7 +1018,7 @@ function removePersistedSkill(
   resolvedTarget: MutationTarget,
 ): boolean {
   const { context } = resolvedTarget;
-  const operand = normalizePersistedSource(env, source, { ...context, root: undefined }, "candidate");
+  const operand = persistedKey(persistedIdentity(env, source, { ...context, root: undefined }, "candidate"));
   const remove = (key: typeof operand): boolean =>
     updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
   return (
@@ -1196,10 +1245,10 @@ function runActiveCommand(
     if (!looksLikePath(source)) return undefined;
     const context: EntryContext = { cwd: options.cwd, scope, root };
     try {
-      const key = normalizePersistedSource(env, source, context, "stored");
+      const key = persistedKey(persistedIdentity(env, source, context, "stored"));
       if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;
       const url = env.toFileUrl(key).replaceAll("$", "%24");
-      return normalizePersistedSource(env, url, context, "candidate") === key ? url : undefined;
+      return persistedKey(persistedIdentity(env, url, context, "candidate")) === key ? url : undefined;
     } catch (error) {
       // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
       const code = errorCode(error);
@@ -1452,7 +1501,30 @@ export async function resolveActiveSkillPaths(
     if (typeof path === "string" && issue === undefined) paths.push(path);
     else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
-  return { paths, diagnostics };
+  return { paths: preferMarkdownAliasPaths(env, paths), diagnostics };
+}
+
+/** Avoid having Pi's canonical merge hide an eligible Markdown alias behind an unusable spelling. */
+function preferMarkdownAliasPaths(env: SkillEnvironment, paths: string[]): string[] {
+  if (!paths.some((path) => !path.endsWith(".md"))) return paths;
+  const realPathOrSpelling = (path: string): string => {
+    try {
+      return env.fs.realpathSync(path);
+    } catch {
+      // If the path disappeared or cannot be canonicalized, leave Pi to handle it as before.
+      return path;
+    }
+  };
+  const aliased = new Set<string>();
+  for (const path of paths) {
+    if (!path.endsWith(".md")) continue;
+    const canonical = realPathOrSpelling(path);
+    if (isMarkdownPathAlias(env, path, canonical)) aliased.add(canonical);
+  }
+  // The input already passed trust checks. This changes neither saved entries nor other path precedence.
+  return aliased.size === 0
+    ? paths
+    : paths.filter((path) => path.endsWith(".md") || !aliased.has(realPathOrSpelling(path)));
 }
 
 /** Relative repo paths follow the checkout and are usable only when that checkout is trusted. */

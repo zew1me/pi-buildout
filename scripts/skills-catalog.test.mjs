@@ -819,6 +819,119 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
 });
 
 // A clean package must take its version's patch exactly once, and a rerun must recognise the applied result.
+test(
+  `pi ${version}: persisted Markdown aliases stay loadable and dedupe by target`,
+  { skip: process.platform === "win32" },
+  async () => {
+    await assertCleanPackage(packageRoot, patchDirectory, version);
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-alias-"));
+    try {
+      const patchedPackage = join(temporaryRoot, "package");
+      await createPatchedPackage(patchedPackage);
+      const { DefaultResourceLoader } = await import(
+        pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
+      );
+      const { SettingsManager } = await import(
+        pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href
+      );
+      const cwd = join(await realpath(temporaryRoot), "checkout");
+      await mkdir(cwd);
+      await runGit(cwd, ["init", "--quiet", "--template="]);
+      await runGit(cwd, ["remote", "add", "origin", "https://example.com/org/aliases.git"]);
+      const target = join(cwd, "review.txt");
+      await writeFile(target, "---\nname: review\ndescription: Markdown alias fixture\n---\nReview the code.\n");
+      await symlink(target, join(cwd, "review.md"));
+      await symlink(target, join(cwd, "other.md"));
+
+      for (const scope of ["directory", "repo"]) {
+        const agentDir = join(cwd, `agent-${scope}`);
+        const run = async (action, source) => {
+          const result = await runPatchedCli(patchedPackage, ["skills", action, source, `--${scope}`], {
+            cwd,
+            agentDir,
+          });
+          assert.equal(result.code, 0, result.stderr);
+        };
+        const configPath = join(agentDir, scope === "directory" ? "directory-skills.json" : "repo-skills.json");
+        const config = async () => JSON.parse(await readFile(configPath, "utf8"));
+        const reload = async (projectTrusted) => {
+          const loader = new DefaultResourceLoader({
+            cwd,
+            agentDir,
+            settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
+          });
+          await loader.reload();
+          return loader.getSkills();
+        };
+
+        await run("add", "./review.md");
+        const first = await config();
+        const [key] = Object.keys(first);
+        assert.deepEqual(first[key].enabled, ["./review.md"]);
+        assert.deepEqual(
+          (await reload(true)).skills.map(({ filePath }) => filePath),
+          [join(cwd, "review.md")],
+        );
+        const untrusted = await reload(false);
+        assert.equal(untrusted.skills.length, scope === "repo" ? 0 : 1);
+        if (scope === "repo") {
+          assert.ok(untrusted.diagnostics.some(({ message }) => message.includes("requires project trust")));
+        }
+        await run("add", "./other.md");
+        assert.deepEqual((await config())[key].enabled, ["./review.md"]);
+
+        // An older build could have stored the canonical spelling. Re-add must replace it, not shadow the alias.
+        await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
+        assert.deepEqual((await reload(true)).skills, []);
+        await run("add", "./review.md");
+        assert.deepEqual((await config())[key].enabled, ["./review.md"]);
+        assert.deepEqual(
+          (await reload(true)).skills.map(({ filePath }) => filePath),
+          [join(cwd, "review.md")],
+        );
+        await run("remove", "./review.txt");
+        assert.deepEqual((await config())[key]?.enabled ?? [], []);
+        assert.deepEqual((await reload(true)).skills, []);
+
+        // A spelling inside the checkout must stay anchored when its target is outside it.
+        const external = join(cwd, "external.md");
+        const externalTarget = join(dirname(cwd), `external-${scope}.txt`);
+        await copyFile(target, externalTarget);
+        await symlink(externalTarget, external);
+        await run("add", "./external.md");
+        assert.deepEqual((await config())[key].enabled, [external]);
+        assert.deepEqual(
+          (await reload(false)).skills.map(({ filePath }) => filePath),
+          [external],
+        );
+        await rm(external);
+
+        if (scope === "repo") {
+          // Keep both trust classes, but do not let the earlier, unloadable relative spelling shadow the alias.
+          const anchored = join(dirname(cwd), "anchored.md");
+          await symlink(target, anchored);
+          await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
+          await run("add", anchored);
+          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
+          const untrustedAlias = await reload(false);
+          assert.deepEqual(
+            untrustedAlias.skills.map(({ filePath }) => filePath),
+            [anchored],
+          );
+          assert.ok(untrustedAlias.diagnostics.some(({ message }) => message.includes("requires project trust")));
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ filePath }) => filePath),
+            [anchored],
+          );
+          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
+        }
+      }
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  },
+);
+
 test(`pi ${version}: the installer applies the patch to a clean package once and then reports it applied`, async () => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 

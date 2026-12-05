@@ -355,7 +355,10 @@ aliases of an already-loaded skill are skipped). In the retained releases, Pi's 
 adopt a new collision policy or copy the loader implementation. Pi 1.6.0 (`faac585884ae2c013a6b1400f3e9e77f10b34bac`,
 MIT) also confirms the boundary used for session activation: `additionalSkillPaths` accepts already resolved paths, and
 ordinary resource paths use Pi's existing `resolvePath`. The overlay passes the validated path without adding another
-expansion step or copying the upstream resolver.
+expansion step or copying the upstream resolver. Pi 1.6.0's `src/core/skills.ts` checks `.md` on the supplied path for
+individual files, even after following a symlink for `stat`. The overlay keeps that spelling when a canonical spelling
+would lose the suffix, and prevents an unusable persisted spelling from shadowing it in Pi's canonical path merge. It
+does not copy the skill-loading or path-merge code.
 
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
