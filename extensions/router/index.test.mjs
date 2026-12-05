@@ -30,7 +30,7 @@ const CATALOG = [
   model("openai-codex", "gpt-6-luna", { cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.1 } }),
   model("opencode-go", "gemini-4-argon"),
   model("opencode-go", "deepseek-v4.1-flash", { thinkingLevelMap: { max: "max" } }),
-  model("opencode-go", "hy4", { thinkingLevelMap: { max: null } }),
+  model("opencode-go", "hy4", { thinkingLevelMap: { high: "high" } }),
   model("opencode", "muse-ember-1.0", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
 ];
 
@@ -40,12 +40,13 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
   const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
   const authed = new Set(options.authed ?? ["openai-codex", "opencode-go", "opencode"]);
+  const catalog = options.catalog ?? CATALOG;
   /** @type {Record<string, Function[]>} */
   const handlers = {};
   /** @type {any} */
@@ -87,7 +88,7 @@ function harness(options = {}) {
     sessionManager: { getBranch: () => entries },
     modelRegistry: {
       find: (/** @type {string} */ provider, /** @type {string} */ id) => {
-        const found = CATALOG.find((m) => m.provider === provider && m.id === id);
+        const found = catalog.find((m) => m.provider === provider && m.id === id);
         if (!found || !options.usageFetch || provider !== "opencode-go") return found;
         return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
       },
@@ -263,10 +264,24 @@ describe("router extension", () => {
     assert.equal(route.thinkingLevel, "low");
   });
 
+  it("dispatches hy4 at high effort", async () => {
+    const answers = { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") };
+    const h = harness({ answers, authed: ["opencode-go", "openai-codex"] });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("research this feature") });
+    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/hy4");
+    assert.equal(route.thinkingLevel, "high");
+  });
+
   it("does not dispatch a scored effort unsupported by the registry", async () => {
+    const catalog = CATALOG.map((entry) =>
+      entry.id === "hy4" ? model("opencode-go", "hy4", { thinkingLevelMap: { high: null } }) : entry,
+    );
     const h = harness({
       answers: { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") },
       authed: ["opencode-go", "openai-codex"],
+      catalog,
     });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
@@ -274,7 +289,7 @@ describe("router extension", () => {
     assert.equal(route.model.id, "gpt-6.1-terra");
     assert.equal(route.thinkingLevel, "medium");
     await h.command().handler("status", h.ctx);
-    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@max \(effort unavailable\)/);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@high \(effort unavailable\)/);
   });
 
   it("holds the whole quota group after a quota error and falls back across providers", async () => {

@@ -20,7 +20,7 @@ const MODEL_SET = [
   scored("opencode-go", "mimo-v2.6-pro", "off", 30),
   scored("opencode-go", "deepseek-v4.1-flash", "max", 32),
   scored("opencode", "muse-ember-1.0", "xhigh", 34),
-  scored("opencode-go", "hy4", "max", 34),
+  scored("opencode-go", "hy4", "high", 34),
   scored("opencode", "muse-ember-1.0", "max", 36),
   scored("openai-codex", "gpt-6.1-terra", "medium", 38),
   scored("opencode-go", "step-5", "max", 40),

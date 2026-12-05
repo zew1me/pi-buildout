@@ -57,6 +57,12 @@ describe("relative intelligence policy", () => {
     );
   });
 
+  it("scores hy4 only at high effort", () => {
+    const hy4 = pool.filter(({ route }) => route.modelId === "hy4");
+    assert.ok(hy4.length > 0);
+    assert.deepEqual([...new Set(hy4.map(({ route }) => route.effort))], ["high"]);
+  });
+
   it("selects from each archetype's own range without overwriting its chosen model's effort", () => {
     assert.deepEqual(
       [
