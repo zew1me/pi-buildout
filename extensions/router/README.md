@@ -89,12 +89,13 @@ The router starts in **shadow** mode: it classifies and logs what it would do, b
 | `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
 | `/route active`               | Apply decisions                                                 |
 | `/route shadow`               | Log decisions but dispatch the baseline                         |
-| `/route reset`                | Clear pins and treat the next turn as a new task                |
+| `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
-Mode and pins are saved on the session branch.
+`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
+session branch.
 
 ## Credentials
 
