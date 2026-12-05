@@ -62,6 +62,10 @@ there: Pi may still load it alongside the replacement. Merge any local changes i
 the installer cannot determine whether an older or edited file is safe to delete. Files are checked again immediately
 before deletion to avoid removing content changed during installation.
 
+An extension directory that this installer did not write (for example an unrelated `extensions/router`, or one from an
+older installer) is moved to `$PI_AGENT_DIR/extension-backups/` before replacement, not deleted. Review it there. Trees
+this installer wrote are replaced directly.
+
 ### Where the `/skills` patch comes from
 
 The patch is **generated, not hand-authored**. Reviewed TypeScript in [`pi-overlay`](pi-overlay) is the source of truth;

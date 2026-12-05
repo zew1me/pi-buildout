@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)
 AGENT_DIR=${PI_AGENT_DIR:-"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"}
 EXTENSION_DIR="$AGENT_DIR/extensions"
+# Directories this installer did not write are moved here, never deleted, when they would be replaced.
+PRESERVED_DIR="$AGENT_DIR/extension-backups"
+# Written into every extension tree this installer stages, so later runs can recognize their own output.
+EXTENSION_MARKER=.pi-buildout-extension
 APPLY_SKILLS_PATCH=1
 INSTALL_EXTENSIONS=1
 EXTENSIONS=(clear effort markdown-backlinks router subagents)
@@ -23,6 +27,7 @@ PATCH_APPLIED=()
 EXTENSION_STAGE_DIR=
 EXTENSION_TARGET=
 EXTENSION_BACKUP=
+EXTENSION_BACKUP_PRESERVED=0
 EXTENSION_COMMIT_IN_PROGRESS=0
 
 restore_applied_files() {
@@ -52,7 +57,7 @@ cleanup() {
     fi
   fi
   [[ -z "$EXTENSION_STAGE_DIR" ]] || rm -rf "$EXTENSION_STAGE_DIR" || true
-  [[ -z "$EXTENSION_BACKUP" ]] || rm -rf "$EXTENSION_BACKUP" || true
+  if [[ -n "$EXTENSION_BACKUP" ]] && ((!EXTENSION_BACKUP_PRESERVED)); then rm -rf "$EXTENSION_BACKUP" || true; fi
   [[ -z "$PATCH_STAGE_DIR" ]] || rm -rf "$PATCH_STAGE_DIR" || true
   [[ -z "$PATCH_BACKUP_DIR" ]] || rm -rf "$PATCH_BACKUP_DIR" || true
   exit "$status"
@@ -94,6 +99,11 @@ manifest_checksum() {
 
 matches_checksum() {
   [[ -f "$2" && "$(sha256 "$2")" == "$1" ]]
+}
+
+is_managed_extension_tree() {
+  local marker="$1/$EXTENSION_MARKER"
+  [[ -d "$1" && ! -L "$1" && -f "$marker" && ! -L "$marker" ]]
 }
 
 is_pi_package() {
@@ -398,11 +408,19 @@ if ((INSTALL_EXTENSIONS)); then
       mkdir -p "$EXTENSION_STAGE_DIR/$(dirname "$relative_file")"
       cp "$source_file" "$EXTENSION_STAGE_DIR/$relative_file"
     done < <(find "$ROOT_DIR/extensions/$extension" -type f -name '*.ts' ! -name '*.test.*' -print0)
+    printf '%s\n' "$extension" > "$EXTENSION_STAGE_DIR/$EXTENSION_MARKER"
 
     EXTENSION_TARGET="$EXTENSION_DIR/$extension"
     EXTENSION_BACKUP="$EXTENSION_STAGE_DIR.backup"
+    EXTENSION_BACKUP_PRESERVED=0
     EXTENSION_COMMIT_IN_PROGRESS=1
     if [[ -e "$EXTENSION_TARGET" || -L "$EXTENSION_TARGET" ]]; then
+      if ! is_managed_extension_tree "$EXTENSION_TARGET"; then
+        # Not a tree this installer wrote: keep it outside pi's extensions directory rather than deleting it.
+        mkdir -p "$PRESERVED_DIR"
+        EXTENSION_BACKUP=$(mktemp -u "$PRESERVED_DIR/$extension.XXXXXX")
+        EXTENSION_BACKUP_PRESERVED=1
+      fi
       mv "$EXTENSION_TARGET" "$EXTENSION_BACKUP"
     fi
     if ! mv "$EXTENSION_STAGE_DIR" "$EXTENSION_TARGET"; then
@@ -415,8 +433,13 @@ if ((INSTALL_EXTENSIONS)); then
       exit 1
     fi
     EXTENSION_STAGE_DIR=
-    rm -rf "$EXTENSION_BACKUP"
+    if ((EXTENSION_BACKUP_PRESERVED)); then
+      printf 'Preserved the previous unrecognized %s extension at %s\n' "$extension" "$EXTENSION_BACKUP"
+    else
+      rm -rf "$EXTENSION_BACKUP"
+    fi
     EXTENSION_BACKUP=
+    EXTENSION_BACKUP_PRESERVED=0
     EXTENSION_TARGET=
     EXTENSION_COMMIT_IN_PROGRESS=0
   done
