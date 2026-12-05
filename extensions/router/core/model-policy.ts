@@ -23,7 +23,7 @@ const MODEL_SET = [
   scored("opencode-go", "hy4", "high", 34),
   scored("opencode", "muse-ember-1.0", "max", 36),
   scored("openai-codex", "gpt-6.1-terra", "medium", 38),
-  scored("opencode-go", "step-5", "max", 40),
+  scored("opencode-go", "step-5", "high", 40),
   scored("openai-codex", "gpt-6.2-sol", "low", 41),
   scored("openai-codex", "gpt-6.1-terra", "high", 43),
   scored("opencode-go", "qwen4-max", "max", 43),
