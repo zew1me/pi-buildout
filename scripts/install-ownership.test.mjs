@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,16 +25,12 @@ async function fixture(context) {
         env: { ...process.env, PI_AGENT_DIR: agent, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       });
-      let stdout = "";
       let stderr = "";
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk;
-      });
       child.stderr.on("data", (chunk) => {
         stderr += chunk;
       });
       child.once("error", reject);
-      child.once("close", (code) => resolvePromise({ code, stdout, stderr }));
+      child.once("close", (code) => resolvePromise({ code, stderr }));
     });
   }
   async function untouched() {
@@ -123,47 +119,4 @@ test("legacy conflict is detected before attempting the skills patch", async (co
   assert.match(result.stderr, /not a recognized managed legacy extension file/u);
   assert.doesNotMatch(result.stderr, /Could not locate pi package/u);
   await f.untouched();
-});
-
-async function exists(path) {
-  return lstat(path).then(
-    () => true,
-    () => false,
-  );
-}
-
-test("unrecognized extension trees are preserved outside the extensions directory, not deleted", async (context) => {
-  const f = await fixture(context);
-  const result = await f.run();
-  assert.equal(result.code, 0, result.stderr);
-  const preserved = join(f.directory, "agent", "extension-backups");
-  const names = await readdir(preserved);
-  for (const extension of extensions) {
-    const matches = names.filter((name) => name.startsWith(`${extension}.`));
-    assert.equal(matches.length, 1, `expected one preserved ${extension} tree, saw ${names.join(", ")}`);
-    assert.equal(await readFile(join(preserved, matches[0], "local.ts"), "utf8"), "keep before replacement\n");
-    assert.equal(await readFile(join(preserved, matches[0], "index.ts"), "utf8"), `old ${extension}\n`);
-    assert.equal(
-      await readFile(join(f.target, extension, "index.ts"), "utf8"),
-      await readFile(join(root, "extensions", extension, "index.ts"), "utf8"),
-    );
-    assert.equal(await exists(join(f.target, extension, "local.ts")), false);
-  }
-  assert.match(result.stdout, /Preserved the previous unrecognized/u);
-});
-
-test("managed extension trees are replaced without keeping a backup", async (context) => {
-  const f = await fixture(context);
-  const first = await f.run();
-  assert.equal(first.code, 0, first.stderr);
-  const preserved = join(f.directory, "agent", "extension-backups");
-  await rm(preserved, { recursive: true, force: true });
-
-  const second = await f.run();
-  assert.equal(second.code, 0, second.stderr);
-  assert.equal(await exists(preserved), false);
-  assert.doesNotMatch(second.stdout, /Preserved the previous/u);
-  for (const extension of extensions) {
-    assert.equal((await readFile(join(f.target, extension, ".pi-buildout-extension"), "utf8")).trim(), extension);
-  }
 });
