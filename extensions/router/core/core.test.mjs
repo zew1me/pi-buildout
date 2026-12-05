@@ -54,6 +54,29 @@ describe("config", () => {
     assert.equal(warnings.length, 2);
   });
 
+  it("defaults native OpenCode Go usage polling to 60 seconds", () => {
+    const { config, warnings } = mergeConfigLayer(DEFAULT_CONFIG, {}, "layer");
+    assert.equal(config.openCodeUsagePollMs, 60_000);
+    assert.deepEqual(warnings, []);
+  });
+
+  it("accepts zero to disable Go usage polling and 10000 as the minimum interval", () => {
+    for (const openCodeUsagePollMs of [0, 10_000]) {
+      const { config, warnings } = mergeConfigLayer(DEFAULT_CONFIG, { openCodeUsagePollMs }, "layer");
+      assert.equal(config.openCodeUsagePollMs, openCodeUsagePollMs);
+      assert.deepEqual(warnings, []);
+    }
+  });
+
+  it("warns about an invalid Go usage poll interval and preserves the previous layer", () => {
+    const { config: previous } = mergeConfigLayer(DEFAULT_CONFIG, { openCodeUsagePollMs: 15_000 }, "global");
+    for (const openCodeUsagePollMs of [-1, 9_999, 10_000.5, "10000", Number.MAX_SAFE_INTEGER + 1]) {
+      const { config, warnings } = mergeConfigLayer(previous, { openCodeUsagePollMs }, "project");
+      assert.equal(config.openCodeUsagePollMs, 15_000);
+      assert.deepEqual(warnings, ["project: openCodeUsagePollMs must be 0 or an integer of at least 10000"]);
+    }
+  });
+
   it("applies global < project < environment", () => {
     const dir = mkdtempSync(join(tmpdir(), "router-config-"));
     const globalPath = join(dir, "global.json");
