@@ -118,6 +118,62 @@ describe("decide", () => {
     assert.deepEqual(d.route, { provider: "a", modelId: "high", effort: "max" });
   });
 
+  it("lets an explicit tier pin lower the lease without starting a new task", () => {
+    const d = run({ lease: lease("high"), gate: { action: "continue", reason: "x" }, pin: { tier: "low" } });
+    assert.equal(d.reason, "pinned");
+    assert.equal(d.route.modelId, "low");
+    assert.equal(d.tier, "low");
+    assert.equal(d.lease.tier, "low");
+    assert.equal(d.lease.taskId, "t1");
+  });
+
+  it("keeps a continuing task's identity when no candidate is eligible without features", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "continue", reason: "x" },
+      candidates: candidates().map((c) => ({ ...c, eligible: false })),
+    });
+    assert.equal(d.reason, "no_candidate");
+    assert.equal(d.lease.taskId, "t1");
+    assert.equal(d.lease.failureFloor, "high");
+  });
+
+  it("keeps a continuing task's identity when a pinned tier has no candidate", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "continue", reason: "x" },
+      pin: { tier: "high" },
+      candidates: candidates().map((c) => ({ ...c, eligible: false })),
+    });
+    assert.equal(d.reason, "no_candidate");
+    assert.equal(d.lease.taskId, "t1");
+    assert.equal(d.lease.failureFloor, "high");
+  });
+
+  it("starts a new task under a tier pin when the classifier marks a new task", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step", { continuity: "new" }),
+      pin: { tier: "low" },
+    });
+    assert.equal(d.reason, "pinned");
+    assert.equal(d.route.modelId, "low");
+    assert.equal(d.lease.taskId, "t2");
+    assert.equal(d.lease.failureFloor, undefined);
+  });
+
+  it("keeps the task under a tier pin when the classifier marks a continuation", () => {
+    const d = run({
+      lease: lease("medium"),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step", { continuity: "continue" }),
+      pin: { tier: "low" },
+    });
+    assert.equal(d.reason, "pinned");
+    assert.equal(d.lease.taskId, "t1");
+  });
+
   it("holds the current route when the classifier gives nothing", () => {
     const d = run({ lease: lease("medium"), gate: { action: "classify", reason: "x" } });
     assert.equal(d.reason, "hold");
@@ -188,6 +244,8 @@ describe("decide", () => {
     });
     assert.equal(second.reason, "downgrade");
     assert.equal(second.tier, "micro");
+    assert.equal(second.lease.tier, "micro");
+    assert.equal(second.lease.taskId, "t2");
   });
 
   it("resets the downgrade streak when the classifier holds", () => {
@@ -227,6 +285,32 @@ describe("decide", () => {
     assert.equal(d.route.provider, "b");
   });
 
+  it("uses switch cost for a same-tier band change unless the boundary is hard", () => {
+    const incumbent = { ...lease("low").route, relativeIntelligence: 41 };
+    const c = candidates({
+      "a/low": { route: incumbent },
+      "b/low": {
+        route: { provider: "b", modelId: "low", effort: "medium", relativeIntelligence: 46 },
+        price: { input: 100, cacheRead: 0.1, cacheWrite: 100 },
+      },
+    });
+    const input = {
+      lease: lease("low", { route: incumbent }),
+      gate: { action: "new_task", reason: "explicit task boundary" },
+      features: features("implement", "short"),
+      candidates: c,
+      context: { tokens: 100_000, cachedShare: 0.99 },
+    };
+    const held = run(input);
+    assert.equal(held.route.relativeIntelligence, 41);
+    assert.match(held.notes.join(" "), /switch gate/);
+    assert.equal(run({ ...input, context: { tokens: 100_000, cachedShare: 0 } }).route.relativeIntelligence, 46);
+    assert.equal(
+      run({ ...input, gate: { ...input.gate, hardBoundary: "manual_reset" } }).route.relativeIntelligence,
+      46,
+    );
+  });
+
   it("honours a repeated-failure floor", () => {
     const d = run({
       lease: lease("low", { failureFloor: "medium" }),
@@ -261,7 +345,22 @@ describe("decide", () => {
     const d = run({ lease: lease("low", { failureFloor: "medium" }), gate: { action: "continue", reason: "x" } });
     assert.equal(d.reason, "escalate");
     assert.equal(d.tier, "medium");
+    assert.equal(d.lease.tier, "medium");
     assert.equal(d.lease.taskId, "t1");
+  });
+
+  it("retains the lease and failure floor when an unclassified escalation has only lower candidates", () => {
+    const incumbent = lease("medium", { failureFloor: "high" });
+    const d = run({
+      lease: incumbent,
+      gate: { action: "continue", reason: "x" },
+      candidates: candidates().filter((c) => c.tier === "low"),
+    });
+    assert.equal(d.route.modelId, "low");
+    assert.equal(d.tier, "low");
+    assert.equal(d.lease.tier, "medium");
+    assert.equal(d.lease.taskId, incumbent.taskId);
+    assert.equal(d.lease.failureFloor, "high");
   });
 
   it("drops the failure floor across a hard boundary", () => {
@@ -286,7 +385,51 @@ describe("decide", () => {
     assert.equal(d.reason, "downgrade_deferred");
     assert.equal(d.tier, "medium");
     assert.equal(d.route.modelId, "medium");
+    assert.equal(d.lease.tier, "medium");
+    assert.equal(d.lease.taskId, "t2");
   });
+
+  for (const classified of [false, true]) {
+    it(`keeps a high lease through a ${classified ? "classified" : "unclassified"} low fallback and follow-up`, () => {
+      const high = lease("high");
+      const input = {
+        lease: high,
+        gate: { action: "classify", reason: "x" },
+        features: classified ? features("plan", "large") : undefined,
+        candidates: candidates().filter((c) => c.tier === "low"),
+      };
+      const fallback = run(input);
+      assert.equal(fallback.reason, "fallback");
+      assert.equal(fallback.route.modelId, "low");
+      assert.equal(fallback.tier, "low");
+      assert.equal(fallback.lease.tier, "high");
+      assert.equal(fallback.lease.taskId, high.taskId);
+      assert.deepEqual(fallback.lease.route, fallback.route);
+
+      const followUp = run({ ...input, lease: fallback.lease });
+      assert.equal(followUp.reason, classified ? "continue" : "hold");
+      assert.equal(followUp.tier, "low");
+      assert.equal(followUp.lease.tier, "high");
+      assert.equal(followUp.lease.taskId, high.taskId);
+
+      if (classified) {
+        const recovered = run({
+          ...input,
+          lease: followUp.lease,
+          candidates: candidates(),
+          context: { tokens: 10_000, cachedShare: 0 },
+        });
+        assert.equal(recovered.reason, "escalate");
+        assert.equal(recovered.tier, "high");
+        assert.equal(recovered.lease.taskId, high.taskId);
+      }
+
+      const fresh = run({ ...input, gate: { action: "new_task", reason: "x", hardBoundary: "manual_reset" } });
+      assert.equal(fresh.tier, "low");
+      assert.equal(fresh.lease.tier, "low");
+      assert.equal(fresh.lease.taskId, "t2");
+    });
+  }
 
   it("reconsiders a recovered lease tier after a lower retry fallback without bypassing the cache gate", () => {
     const high = lease("high");
@@ -310,8 +453,32 @@ describe("decide", () => {
     const expensive = candidates({ "a/high": { price: { input: 1000, cacheRead: 1, cacheWrite: 1000 } } });
     const held = run({ ...afterRetry, candidates: expensive, context: { tokens: 200_000, cachedShare: 0.99 } });
     assert.equal(held.route.modelId, "medium");
+    assert.equal(held.tier, "medium");
     assert.equal(held.lease.tier, "high");
     assert.match(held.notes.join(" "), /switch gate/);
+  });
+
+  it("can recover above the leased tier if the lease's own candidates remain ineligible", () => {
+    const unavailable = candidates({
+      "a/medium": { eligible: false },
+      "b/medium": { eligible: false },
+      "a/high": { eligible: false },
+      "b/high": { eligible: false },
+    });
+    const medium = lease("medium");
+    const retry = decideRetry(unavailable, medium, medium.route, DEFAULT_CONFIG.baseline);
+    assert.equal(retry.route.modelId, "low");
+    assert.equal(retry.tier, "medium");
+    const recovered = run({
+      lease: { ...medium, route: retry.route },
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step"),
+      candidates: candidates({ "a/medium": { eligible: false }, "b/medium": { eligible: false } }),
+      context: { tokens: 10_000, cachedShare: 0 },
+    });
+    assert.equal(recovered.reason, "escalate");
+    assert.equal(recovered.route.modelId, "high");
+    assert.equal(recovered.lease.tier, "high");
   });
 
   it("falls back within the tier when the current route is ineligible", () => {

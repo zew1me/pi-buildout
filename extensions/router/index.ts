@@ -5,7 +5,7 @@ import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { buildCandidates, supportsRoute } from "./helpers.ts";
+import { buildCandidates, resolveRouteEffort } from "./helpers.ts";
 import { ClassificationCache, runClassifierChain } from "./classifier/chain.ts";
 import type { ChainResult, ClassifierDeps } from "./classifier/chain.ts";
 import { POLICY_VERSION } from "./classifier/questions.ts";
@@ -124,6 +124,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let settings: Settings = { pin: {} };
   let quota: QuotaState = emptyQuotaState();
   let telemetry = new JsonlTelemetry(config.telemetryPath);
+  let sessionGeneration = 0;
   const cache = new ClassificationCache();
   let pendingBoundary: HardBoundary | undefined;
   let steerPending = false;
@@ -170,8 +171,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   async function emit(event: Omit<RouterEvent, "v" | "ts">, ctx?: ExtensionContext): Promise<void> {
+    const generation = sessionGeneration;
     const ok = await telemetry.append({ v: 1, ts: new Date(now()).toISOString(), ...event } as RouterEvent);
-    if (!ok && mode() === "active") {
+    // A delayed write must not change the mode of a different session.
+    if (!ok && generation === sessionGeneration && mode() === "active") {
       settings = { ...settings, mode: "shadow" };
       ctx?.ui.notify("Router telemetry write failed; switched to shadow mode", "warning");
     }
@@ -266,14 +269,18 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   ): { model: Model<Api>; thinkingLevel: ModelThinkingLevel; route: RouteRef } {
     for (const candidate of [route, config.baseline]) {
       const model = ctx.modelRegistry.find(candidate.provider, candidate.modelId);
-      if (model && ctx.modelRegistry.hasConfiguredAuth(model) && supportsRoute(model, candidate)) {
-        return { model, thinkingLevel: candidate.effort, route: candidate };
-      }
+      if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) continue;
+      const resolved = resolveRouteEffort(model, candidate);
+      if (resolved) return { model, thinkingLevel: resolved.effort, route: resolved };
     }
     if (fallback) {
-      const effort = fallback.thinkingLevel ?? "medium";
-      const route = { provider: fallback.model.provider, modelId: fallback.model.id, effort };
-      if (supportsRoute(fallback.model, route)) return { model: fallback.model, thinkingLevel: effort, route };
+      const { model, thinkingLevel = "medium" } = fallback;
+      const resolved = resolveRouteEffort(model, {
+        provider: model.provider,
+        modelId: model.id,
+        effort: thinkingLevel,
+      });
+      if (resolved) return { model, thinkingLevel: resolved.effort, route: resolved };
     }
     throw new Error(
       `router: neither ${routeKey(route)} nor baseline ${routeKey(config.baseline)} is available with credentials`,
@@ -405,6 +412,23 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     };
   }
 
+  /** Tool-call turns of one prompt keep the model and its cache; only the cache clock moves. */
+  function routeContinuation(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
+    const state = normalizeRouterState(request.state);
+    // Each tool-call turn also refreshes the provider's prompt cache, so restart the cache clock.
+    const refreshed = state.lease
+      ? { state: { version: 1 as const, lease: { ...state.lease, lastMessageAt: now() } } }
+      : {};
+    if (request.previous) {
+      const { model, thinkingLevel = "medium" } = request.previous;
+      if (!isForbiddenRoute({ provider: model.provider, modelId: model.id, effort: thinkingLevel })) {
+        return { model, thinkingLevel, ...refreshed };
+      }
+    }
+    const resolved = resolve(ctx, mode() === "active" ? (state.lease?.route ?? config.baseline) : config.baseline);
+    return { model: resolved.model, thinkingLevel: resolved.thinkingLevel, ...refreshed };
+  }
+
   function routeRetry(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
     const failed = request.failed;
     const state = normalizeRouterState(request.state);
@@ -487,21 +511,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
           const resolved = resolve(ctx, route, request.previous);
           return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
         }
-        case "continuation": {
-          // Never re-route between tool-call turns of one prompt: keep the model and its cache.
-          if (request.previous) {
-            const { model, thinkingLevel = "medium" } = request.previous;
-            if (!isForbiddenRoute({ provider: model.provider, modelId: model.id, effort: thinkingLevel })) {
-              return { model, thinkingLevel };
-            }
-          }
-          const state = normalizeRouterState(request.state);
-          const resolved = resolve(
-            ctx,
-            mode() === "active" ? (state.lease?.route ?? config.baseline) : config.baseline,
-          );
-          return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
-        }
+        case "continuation":
+          return routeContinuation(request, ctx);
         case "retry":
           return routeRetry(request, ctx);
         default:
@@ -511,6 +522,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("session_start", (event, ctx) => {
+    sessionGeneration += 1;
     const loaded = loadConfig({
       globalPath: join(agentDir, "router.json"),
       projectPath: join(ctx.cwd, ".pi", "router.json"),
@@ -550,6 +562,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("session_shutdown", () => {
+    sessionGeneration += 1;
     goUsage.stop();
     if (saveTimer) saveQuotaNow();
   });

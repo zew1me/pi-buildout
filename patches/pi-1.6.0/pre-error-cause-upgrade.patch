@@ -1,0 +1,15 @@
+diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
+index dc70fae..6f3c5e1 100644
+--- a/dist/core/skill-management-core.js
++++ b/dist/core/skill-management-core.js
+@@ -19,7 +19,9 @@ function readJson(env, path) {
+         return value;
+     }
+     catch (error) {
+-        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
++        throw new Error(`Could not parse ${path}: ${error instanceof Error ? error.message : String(error)}`, {
++            cause: error,
++        });
+     }
+ }
+ function writeJson(env, path, value) {

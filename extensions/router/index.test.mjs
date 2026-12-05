@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import routerExtension from "./index.ts";
+import { JsonlTelemetry } from "./telemetry.ts";
 
 /** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
 function model(provider, id, extra = {}) {
@@ -40,7 +41,7 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, now?: () => number }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -116,7 +117,7 @@ function harness(options = {}) {
   routerExtension(/** @type {any} */ (pi), {
     agentDir,
     env: {},
-    now: () => 1_000_000_000,
+    now: options.now ?? (() => 1_000_000_000),
     ...(options.usageFetch && { usageFetch: options.usageFetch }),
   });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
@@ -217,6 +218,40 @@ describe("router extension", () => {
     assert.equal(usageCalls, 0);
   });
 
+  it("only downgrades the session that started the failed telemetry write", async (t) => {
+    const h = harness();
+    /** @type {{ fail?: () => void }} */
+    const previousWrite = {};
+    /** @type {Promise<boolean>} */
+    let write = new Promise((resolve) => {
+      previousWrite.fail = () => resolve(false);
+    });
+    const append = t.mock.method(JsonlTelemetry.prototype, "append", () => write);
+
+    await h.fire("session_start", { reason: "startup" });
+    const pendingCommand = h.command().handler("active", h.ctx);
+    assert.equal(append.mock.callCount(), 1);
+
+    await h.fire("session_shutdown");
+    h.entries.length = 0;
+    await h.fire("session_start", { reason: "new" });
+    write = Promise.resolve(true);
+    await h.command().handler("active", h.ctx);
+
+    assert.ok(previousWrite.fail);
+    previousWrite.fail();
+    await pendingCommand;
+    assert.doesNotMatch(h.notes.join("\n"), /telemetry write failed/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: active/);
+
+    write = Promise.resolve(false);
+    await h.command().handler("pin high", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /telemetry write failed; switched to shadow mode/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: shadow/);
+  });
+
   it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
@@ -239,7 +274,21 @@ describe("router extension", () => {
     const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
     const next = await h.route({ reason: "continuation", previous, state: route.state });
     assert.equal(next.model, route.model);
-    assert.equal(next.state, undefined);
+    assert.deepEqual(next.state, { version: 1, lease: { ...route.state.lease, lastMessageAt: 1_000_000_000 } });
+  });
+
+  it("restarts the cache clock on tool-call continuations without re-routing", async () => {
+    let clock = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, now: () => clock });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
+    clock += 10 * 60_000;
+    const next = await h.route({ reason: "continuation", previous, state: route.state });
+    assert.equal(next.model, route.model);
+    assert.equal(next.thinkingLevel, route.thinkingLevel);
+    assert.deepEqual(next.state.lease, { ...route.state.lease, lastMessageAt: clock });
   });
 
   it("restores session settings from the branch", async () => {
@@ -290,6 +339,28 @@ describe("router extension", () => {
     assert.equal(route.thinkingLevel, "medium");
     await h.command().handler("status", h.ctx);
     assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@high \(effort unavailable\)/);
+  });
+
+  it("reports the effective effort when Pi would clamp an unscored route or fallback", async () => {
+    const h = harness({ authed: ["opencode-go"] });
+    writeFileSync(
+      join(h.agentDir, "router.json"),
+      JSON.stringify({
+        mode: "active",
+        tiers: { micro: [{ provider: "opencode-go", modelId: "hy4", effort: "max" }] },
+      }),
+    );
+    await h.fire("session_start", { reason: "startup" });
+    const direct = await h.route({ reason: "direct" });
+    assert.equal(direct.model.id, "hy4");
+    assert.equal(direct.thinkingLevel, "high");
+
+    const previous = model("opencode-go", "non-reasoning", { reasoning: false });
+    const fallback = harness({ authed: [] });
+    await fallback.fire("session_start", { reason: "startup" });
+    const route = await fallback.route({ reason: "direct", previous: { model: previous } });
+    assert.equal(route.model, previous);
+    assert.equal(route.thinkingLevel, "off");
   });
 
   it("holds the whole quota group after a quota error and falls back across providers", async () => {

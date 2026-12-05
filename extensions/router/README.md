@@ -9,9 +9,10 @@ later.
 The engine never asks an LLM to choose a model. A classifier only answers fixed questions about the task (intent,
 horizon, risk, context shape, tool use and continuity), and deterministic code turns the answers into a route:
 
-1. **Boundary gate.** Rules run first. Steering messages and phrases such as "go ahead" continue the current task; "new
-   task: …" or implementing after a plan starts a new one; compaction, a new session and `/route reset` are hard
-   boundaries. Only the remaining turns call the classifier.
+1. **Boundary gate.** Rules run first. Steering messages and phrases such as "go ahead" continue the current task
+   without calling the classifier. "new task: …" or implementing after a plan starts a new one, and compaction, a new
+   session and `/route reset` are hard boundaries; these still call the classifier for their features. Other turns call
+   it to decide whether they continue the task.
 2. **Classifier chain** (feature extraction only), first to answer wins:
    1. `opencode/jev-1.13-free` (System One classifier; uses the OpenCode key, see below)
    2. `openai/gpt-6-luna` through the OpenAI Decisions API (only when `OPENAI_API_KEY` is set)
@@ -49,10 +50,23 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 | `deep`       | high   | high                               | 57–65                 |
 
 The [built-in model set](core/model-policy.ts) scores exact model–effort pairs. The bands intentionally overlap, so one
-pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified). Compaction and
-other out-of-loop (`direct`) requests start with Luna Low (score 10); it's outside the trivial band. Failed requests
-(`retry`) cool down the failing model, or its whole quota group for quota and rate-limit errors, then choose another
-eligible pair. Cooldowns grow ×4 from 60 s up to a week and clear on the next successful response.
+pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified).
+
+For compaction and other out-of-loop (`direct`) requests, shadow mode uses the configured baseline. Active mode starts
+with the highest-ranked eligible micro route, without applying an archetype score band. In the built-in order that's
+Luna Low (score 10, below the trivial band) when it remains eligible and ranks first; quota or custom tier lists can
+change the pick. If no micro route is eligible, active mode looks in higher tiers from lowest to highest, then tries the
+baseline. If the chosen route and baseline can't be resolved, the router can use the previous model if available.
+
+On `retry`, context overflow keeps the failed model without a cooldown so Pi can compact and retry. Other failures cool
+down the failing model, or its quota group for quota and rate-limit errors. Shadow mode then retries the same model.
+Active mode tries another eligible pair; if candidates are exhausted it tries the baseline, then the failed model if the
+baseline is unavailable.
+
+Cooldowns normally start at 60 s, but a first quota or client error starts at backoff step 2 (16 minutes). The backoff
+multiplies by four on each repeat failure. A longer provider `Retry-After` can extend the cooldown, but the wait is
+capped at one week. A successful response clears the responding model's cooldown and its quota group's cooldown, but not
+another model's cooldown.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
@@ -93,12 +107,13 @@ The router starts in **shadow** mode: it classifies and logs what it would do, b
 | `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
 | `/route active`               | Apply decisions                                                 |
 | `/route shadow`               | Log decisions but dispatch the baseline                         |
-| `/route reset`                | Clear pins and treat the next turn as a new task                |
+| `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
-Mode and pins are saved on the session branch.
+`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
+session branch.
 
 ## Credentials
 
@@ -135,8 +150,9 @@ list for that tier.
 ```
 
 Custom tier entries can omit `relativeIntelligence`. Unscored routes are not filtered by the score range and retain
-legacy effort overrides. A scored entry always uses its configured effort. An archetype override can optionally replace
-the inclusive `intelligenceRange`; changing a range doesn't move custom tier entries.
+legacy effort overrides, clamped to an effort Pi supports for the model. A scored entry always uses its configured
+effort. An archetype override can optionally replace the inclusive `intelligenceRange`; changing a range doesn't move
+custom tier entries.
 
 ## Telemetry
 

@@ -64,6 +64,22 @@ describe("relative intelligence policy", () => {
     assert.deepEqual([...new Set(routes.map(({ route }) => route.effort))], ["high"]);
   });
 
+  it("selects the intended model-effort pair for each score band", () => {
+    // These are independent policy expectations, not a score list derived from the configured routes.
+    /** @type {Array<[number, string, string, string]>} */
+    const expected = [
+      [29, "openai-codex", "gpt-6.1-terra", "low"],
+      [30, "opencode-go", "mimo-v2.6-pro", "off"],
+    ];
+    for (const [score, provider, modelId, effort] of expected) {
+      const picked = pickCandidate(pool, "micro", [score, score]);
+      assert.deepEqual(
+        [picked?.route.provider, picked?.route.modelId, picked?.route.effort, picked?.route.relativeIntelligence],
+        [provider, modelId, effort, score],
+      );
+    }
+  });
+
   it("selects from each archetype's own range without overwriting its chosen model's effort", () => {
     assert.deepEqual(
       [
@@ -101,6 +117,13 @@ describe("relative intelligence policy", () => {
     const retry = decideRetry(pool, first.lease, first.route, DEFAULT_CONFIG.baseline, [18, 33]);
     assert.equal(retry.route.relativeIntelligence, 19);
     assert.equal(retry.route.effort, "low");
+  });
+
+  it("prefers the archetype band for an effort-only pin", () => {
+    const pinned = run("answer", "one_reply", "low", { effort: "low" });
+    assert.equal(pinned.tier, "micro");
+    assert.equal(pinned.route.effort, "low");
+    assert.equal(pinned.route.relativeIntelligence, 19);
   });
 
   it("selects existing variants for pins instead of creating unscored or forbidden combinations", () => {

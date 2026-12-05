@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
+import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { quotaGroupFor } from "./core/config.ts";
 import type { RouterConfig } from "./core/config.ts";
 import type { Candidate } from "./core/decide.ts";
@@ -18,11 +18,15 @@ export type CandidateRegistry = {
 /** Leave headroom so a routed model is not forced to compact immediately. */
 const CONTEXT_FILL = 0.9;
 
-export function supportsRoute(model: Model<Api>, route: RouteRef): boolean {
-  return (
-    !isForbiddenRoute(route) &&
-    (route.relativeIntelligence === undefined || getSupportedThinkingLevels(model).includes(route.effort))
-  );
+/** Match Pi's effective effort for legacy routes without changing the meaning of a scored pairing. */
+export function resolveRouteEffort(model: Model<Api>, route: RouteRef): RouteRef | undefined {
+  if (isForbiddenRoute(route)) return undefined;
+  if (route.relativeIntelligence !== undefined) {
+    return getSupportedThinkingLevels(model).includes(route.effort) ? route : undefined;
+  }
+  const effort = clampThinkingLevel(model, route.effort);
+  const resolved = effort === route.effort ? route : { ...route, effort };
+  return isForbiddenRoute(resolved) ? undefined : resolved;
 }
 
 function exclusionFor(
@@ -35,7 +39,7 @@ function exclusionFor(
 ): string | undefined {
   if (!model) return "not in catalog";
   if (!registry.hasAuth(model)) return "no credentials";
-  if (!supportsRoute(model, route)) return "effort unavailable";
+  if (!resolveRouteEffort(model, route)) return "effort unavailable";
   if (cooldown) return `cooling down until ${new Date(cooldown.until).toISOString()} (${cooldown.reason})`;
   if (fraction !== undefined && fraction >= QUOTA_ASYMPTOTE) return "quota exhausted";
   if (options.contextTokens > model.contextWindow * CONTEXT_FILL) return "context too large";

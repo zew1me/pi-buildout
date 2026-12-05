@@ -67,22 +67,16 @@ before deletion to avoid removing content changed during installation.
 The patch is **generated, not hand-authored**. Reviewed TypeScript in [`pi-overlay`](pi-overlay) is the source of truth;
 each `patches/pi-<version>/*` is produced from it.
 
-The repository retains the latest patched Pi release and up to four previous releases, plus Pi 1.0.3 as the test
-baseline when it falls outside that window. The retained patches are 1.6.0, 1.5.2, 1.4.0, 1.3.0, 1.1.0, and 1.0.3. When
-the window advances, retire the oldest non-baseline patch directory and its `pi-overlay/versions/<version>` inputs. The
-installer refuses to patch any pi release without a patch directory; use `--skip-skill-loading-patch` to install only
-the extensions for those releases.
+The repository retains the latest patched Pi release and up to four previous releases, none older than the supported
+floor, Pi 1.6.0. The retained patch is 1.6.0. When the window advances, retire the oldest patch directory and its
+`pi-overlay/versions/<version>` inputs. The installer refuses to patch any pi release without a patch directory; use
+`--skip-skill-loading-patch` to install only the extensions for those releases.
 
 Regenerate or check a patch with:
 
 ```bash
 npm run patches:build                                   # regenerate every versioned patch and its checksum manifests
 npm run patches:check                                   # check every versioned patch in pi-overlay/versions
-node scripts/build-pi-patch.mjs --version 1.0.3 --check # check only the 1.0.3 patch
-node scripts/build-pi-patch.mjs --version 1.1.0 --check # check only the 1.1.0 patch
-node scripts/build-pi-patch.mjs --version 1.3.0 --check # check only the 1.3.0 patch
-node scripts/build-pi-patch.mjs --version 1.4.0 --check # check only the 1.4.0 patch
-node scripts/build-pi-patch.mjs --version 1.5.2 --check # check only the 1.5.2 patch
 node scripts/build-pi-patch.mjs --version 1.6.0 --check # check only the 1.6.0 patch
 ```
 
@@ -94,13 +88,12 @@ workspace packages, so it runs in its own scheduled CI job rather than on every 
 
 ## Development and quality checks
 
-Use Node.js 22.19 or newer and Pi 1.0.3 or newer. The authored extensions, overlay, and scripts are developed and tested
-against the minimum supported release, Pi `1.0.3`, with every `@earendil-works/*` package held at `1.0.3`. Do not use Pi
-APIs introduced after 1.0.3. The one exception is the model router (`extensions/router`), which needs Pi `1.6.0` or
-newer at runtime for virtual-model routing; it still typechecks against the `1.0.3` development dependency. The
-installed-baseline patch tests use that same development dependency; no separate baseline alias is needed. Releases
-before 1.0.3 are unsupported and have no retained patch artifacts. Install [ShellCheck](https://www.shellcheck.net/) and
-the pinned npm dependencies, which also installs the repository's Git hooks:
+Use Node.js 22.19 or newer and Pi 1.6.0 or newer. The authored extensions, overlay, and scripts are developed and tested
+against the minimum supported release, Pi `1.6.0`, with every `@earendil-works/*` package held at `1.6.0`. Do not use Pi
+APIs introduced after 1.6.0. The installed-baseline patch tests use that same development dependency; no separate
+baseline alias is needed. Releases before 1.6.0 are unsupported and have no retained patch artifacts. Install
+[ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the repository's Git
+hooks:
 
 ```bash
 brew install shellcheck # macOS; use the equivalent package on other platforms
