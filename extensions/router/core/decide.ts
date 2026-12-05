@@ -258,11 +258,11 @@ function pickForArchetype(turn: Turn, tier: Tier, archetype = turn.archetype): C
 }
 
 function decidePinned(turn: Turn, tier: Tier, newTask: boolean): Decision {
-  const { candidates, config, pin, gate } = turn.input;
+  const { candidates, config, pin } = turn.input;
   const picked = pickCandidate(candidates, tier);
   if (!picked) return result(turn, "no_candidate", tier, withEffort(config.baseline, pin?.effort), newTask);
   const route = withEffort(picked.route, turn.desiredEffort ?? picked.route.effort);
-  return result(turn, "pinned", picked.tier, route, gate.action === "new_task");
+  return result(turn, "pinned", picked.tier, route, newTask);
 }
 
 /** No usable classification: keep the current route, or fall back within its tier. */

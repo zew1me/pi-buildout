@@ -150,6 +150,30 @@ describe("decide", () => {
     assert.equal(d.lease.failureFloor, "high");
   });
 
+  it("starts a new task under a tier pin when the classifier marks a new task", () => {
+    const d = run({
+      lease: lease("medium", { failureFloor: "high" }),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step", { continuity: "new" }),
+      pin: { tier: "low" },
+    });
+    assert.equal(d.reason, "pinned");
+    assert.equal(d.route.modelId, "low");
+    assert.equal(d.lease.taskId, "t2");
+    assert.equal(d.lease.failureFloor, undefined);
+  });
+
+  it("keeps the task under a tier pin when the classifier marks a continuation", () => {
+    const d = run({
+      lease: lease("medium"),
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "multi_step", { continuity: "continue" }),
+      pin: { tier: "low" },
+    });
+    assert.equal(d.reason, "pinned");
+    assert.equal(d.lease.taskId, "t1");
+  });
+
   it("holds the current route when the classifier gives nothing", () => {
     const d = run({ lease: lease("medium"), gate: { action: "classify", reason: "x" } });
     assert.equal(d.reason, "hold");
