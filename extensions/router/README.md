@@ -9,9 +9,10 @@ later.
 The engine never asks an LLM to choose a model. A classifier only answers fixed questions about the task (intent,
 horizon, risk, context shape, tool use and continuity), and deterministic code turns the answers into a route:
 
-1. **Boundary gate.** Rules run first. Steering messages and phrases such as "go ahead" continue the current task; "new
-   task: …" or implementing after a plan starts a new one; compaction, a new session and `/route reset` are hard
-   boundaries. Only the remaining turns call the classifier.
+1. **Boundary gate.** Rules run first. Steering messages and phrases such as "go ahead" continue the current task
+   without calling the classifier. "new task: …" or implementing after a plan starts a new one, and compaction, a new
+   session and `/route reset` are hard boundaries; these still call the classifier for their features. Other turns call
+   it to decide whether they continue the task.
 2. **Classifier chain** (feature extraction only), first to answer wins:
    1. `opencode/jev-1.13-free` (System One classifier; uses the OpenCode key, see below)
    2. `openai/gpt-6-luna` through the OpenAI Decisions API (only when `OPENAI_API_KEY` is set)
