@@ -238,6 +238,7 @@ test("packPackages validates npm pack output and writes release-assets.json", (c
     clear: "1.0.0",
     effort: "1.0.0-alpha.1",
     "markdown-backlinks": "1.0.0-beta.2",
+    router: "1.1.0",
     subagents: "1.0.0-rc.3",
     "skills-patch": "2.0.0",
   };
@@ -277,6 +278,7 @@ test("packPackages validates npm pack output and writes release-assets.json", (c
       { name: "@zew1me/pi-clear", tag: "latest" },
       { name: "@zew1me/pi-effort", tag: "alpha" },
       { name: "@zew1me/pi-markdown-backlinks", tag: "beta" },
+      { name: "@zew1me/pi-router", tag: "latest" },
       { name: "@zew1me/pi-skills-patch", tag: "latest" },
       { name: "@zew1me/pi-subagents", tag: "rc" },
     ],

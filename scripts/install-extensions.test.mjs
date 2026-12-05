@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const installerPath = join(repositoryRoot, "scripts", "install-extensions.sh");
-const managedExtensions = ["clear", "effort", "markdown-backlinks", "subagents"];
+const managedExtensions = ["clear", "effort", "markdown-backlinks", "router", "subagents"];
 
 async function exists(path) {
   try {

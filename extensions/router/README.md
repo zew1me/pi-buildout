@@ -1,0 +1,147 @@
+# `router/auto`
+
+A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, and OpenAI.
+Select it with `/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or
+later.
+
+## How it decides
+
+The engine never asks an LLM to choose a model. A classifier only answers fixed questions about the task (intent,
+horizon, risk, context shape, tool use and continuity), and deterministic code turns the answers into a route:
+
+1. **Boundary gate.** Rules run first. Steering messages and phrases such as "go ahead" continue the current task
+   without calling the classifier. "new task: …" or implementing after a plan starts a new one, and compaction, a new
+   session and `/route reset` are hard boundaries; these still call the classifier for their features. Other turns call
+   it to decide whether they continue the task.
+2. **Classifier chain** (feature extraction only), first to answer wins:
+   1. `opencode/jev-1.13-free` (System One classifier; uses the OpenCode key, see below)
+   2. `openai/gpt-6-luna` through the OpenAI Decisions API (only when `OPENAI_API_KEY` is set)
+   3. Luna as a chat model with a forced structured answer: `openai-codex/gpt-6-luna`, then `opencode-go/gpt-6-luna`
+   4. Rules only
+
+   Each stage has a 4 s deadline and the chain 10 s. Answers are cached by request, session synopsis and policy version.
+   A low-confidence, uncertain or missing answer is a **hold**: the current route stays.
+
+3. **Archetype → tier and relative intelligence.** An ordered if-chain maps features to one of six archetypes. The tier
+   is raised to the highest tier whose probability, marginalized over the classifier's distributions, clears θ = 1/R,
+   with a fixed rework penalty R = 3. A higher tier from that calculation or a failure floor takes precedence over the
+   original archetype's score range.
+4. **Is switching worth it?**
+   - Never between tool calls of one prompt (`continuation` requests keep the previous model and cache).
+   - Within a task the tier only rises, and only when the expected rework cost of staying beats the cold-cache penalty.
+   - A downgrade needs two consecutive decisive lower decisions at task boundaries, a cold prompt cache (5 minutes since
+     the last message) and a cheaper horizon cost.
+   - Effort-only changes on the same model are free only for OpenAI-provided models.
+5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
+   routes at or above its minimum before going below it. Within those choices a candidate ranks by
+   `multiplier / position`; built-in tiers are ordered by ascending relative intelligence. The quota multiplier is
+   `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 % and 0.06 at 90
+   %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 % of quota, too
+   small for the context, without image input when needed, or without the scored effort in Pi's model catalog are
+   skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
+
+| Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
+| ------------ | ------ | ---------------------------------- | --------------------- |
+| `trivial`    | micro  | low                                | 18–33                 |
+| `quick`      | low    | low                                | 34–44                 |
+| `light_edit` | low    | medium                             | 45–55                 |
+| `standard`   | medium | medium                             | 51–55                 |
+| `review`     | medium | high                               | 55–56                 |
+| `deep`       | high   | high                               | 57–65                 |
+
+The [built-in model set](core/model-policy.ts) scores exact model–effort pairs. The bands intentionally overlap, so one
+pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified).
+
+For compaction and other out-of-loop (`direct`) requests, shadow mode uses the configured baseline. Active mode starts
+with the highest-ranked eligible micro route, without applying an archetype score band. In the built-in order that's
+Luna Low (score 10, below the trivial band) when it remains eligible and ranks first; quota or custom tier lists can
+change the pick. If no micro route is eligible, active mode looks in higher tiers from lowest to highest, then tries the
+baseline. If the chosen route and baseline can't be resolved, the router can use the previous model if available.
+
+On `retry`, context overflow keeps the failed model without a cooldown so Pi can compact and retry. Other failures cool
+down the failing model, or its quota group for quota and rate-limit errors. Shadow mode then retries the same model.
+Active mode tries another eligible pair; if candidates are exhausted it tries the baseline, then the failed model if the
+baseline is unavailable.
+
+Cooldowns normally start at 60 s, but a first quota or client error starts at backoff step 2 (16 minutes). The backoff
+multiplies by four on each repeat failure. A longer provider `Retry-After` can extend the cooldown, but the wait is
+capped at one week. A successful response clears the responding model's cooldown and its quota group's cooldown, but not
+another model's cooldown.
+
+Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
+exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
+custom config.
+
+## Quota tipping
+
+Neither OpenCode Go nor ChatGPT/Codex exposes remaining quota, so the router keeps a local ledger
+(`~/.pi/agent/router/quota.json`) of requests per model and quota group over rolling 5-hour, weekly and monthly windows.
+Configure per-group budgets and per-model request weights (OpenCode Go's "relative request allowance") to turn the
+ledger into a usage fraction. OpenAI `x-ratelimit-*` headers and quota or rate-limit errors correct it.
+
+## Modes and commands
+
+The router starts in **shadow** mode: it classifies and logs what it would do, but dispatches the baseline route
+(`openai-codex/gpt-6.2-sol` at medium effort) and shows the would-be route in the status line.
+
+| Command                       | Effect                                                          |
+| ----------------------------- | --------------------------------------------------------------- |
+| `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
+| `/route active`               | Apply decisions                                                 |
+| `/route shadow`               | Log decisions but dispatch the baseline                         |
+| `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
+| `/route pin <tier\|auto>`     | Force a tier                                                    |
+| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
+| `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
+
+`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
+session branch.
+
+## Credentials
+
+- `openai-codex`: `/login` with a ChatGPT account (baseline, Codex models and the Luna chat classifier).
+- OpenCode: set `OPENCODE_API_KEY`, or log in to **both** `opencode` and `opencode-go`. The same key serves OpenCode Go
+  models and the free Jev classifier, which Pi lists under the `opencode` provider.
+- `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
+
+Routes and classifiers without credentials are skipped; `/route status` lists them.
+
+## Configuration
+
+Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
+`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. Invalid values are ignored with a warning. Tier lists replace the default
+list for that tier.
+
+```json
+{
+  "mode": "active",
+  "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
+  "tiers": {
+    "high": [
+      { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "max", "relativeIntelligence": 57 },
+      { "provider": "openai-codex", "modelId": "gpt-6.2-astra", "effort": "xhigh", "relativeIntelligence": 62 }
+    ]
+  },
+  "archetypes": { "review": { "tier": "high", "effort": "high", "intelligenceRange": [57, 62] } },
+  "quotaGroups": {
+    "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
+  },
+  "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 }
+}
+```
+
+Custom tier entries can omit `relativeIntelligence`. Unscored routes are not filtered by the score range and retain
+legacy effort overrides, clamped to an effort Pi supports for the model. A scored entry always uses its configured
+effort. An archetype override can optionally replace the inclusive `intelligenceRange`; changing a range doesn't move
+custom tier entries.
+
+## Telemetry
+
+Each decision, outcome and cooldown is appended to `~/.pi/agent/router/events.jsonl` (no prompt or response text). A
+failed or slow (> 250 ms) write switches active mode back to shadow.
+
+## Test
+
+```bash
+node --test extensions/router/*.test.mjs extensions/router/*/*.test.mjs
+```

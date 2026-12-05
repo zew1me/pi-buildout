@@ -6,7 +6,7 @@ AGENT_DIR=${PI_AGENT_DIR:-"${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"}
 EXTENSION_DIR="$AGENT_DIR/extensions"
 APPLY_SKILLS_PATCH=1
 INSTALL_EXTENSIONS=1
-EXTENSIONS=(clear effort markdown-backlinks subagents)
+EXTENSIONS=(clear effort markdown-backlinks router subagents)
 # The standalone npm package exposes this script as a `pi-skills-patch` bin symlink.
 # Resolve data paths from BASH_SOURCE but use the invocation name to default to patch-only mode.
 if [[ "$(basename "$0")" == "pi-skills-patch" ]]; then
