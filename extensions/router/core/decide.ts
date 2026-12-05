@@ -48,6 +48,7 @@ export type DecideInput = {
 
 export type Decision = {
   route: RouteRef;
+  /** Selected route's tier when known; the lease can retain a higher task tier. */
   tier: Tier;
   reason: ReasonCode;
   notes: string[];
@@ -132,6 +133,17 @@ function isEligible(candidates: readonly Candidate[], route: RouteRef): boolean 
   return !isForbiddenRoute(route) && candidates.some((c) => c.eligible && matchesCandidate(c, route));
 }
 
+/** A held route may be a lower-tier fallback, or be configured in more than one tier. */
+function heldTier(candidates: readonly Candidate[], route: RouteRef, leaseTier: Tier): Tier {
+  let tier: Tier | undefined;
+  for (const candidate of candidates) {
+    if (!candidate.eligible || !matchesCandidate(candidate, route)) continue;
+    if (tier && tier !== candidate.tier) return leaseTier;
+    tier = candidate.tier;
+  }
+  return tier ?? leaseTier;
+}
+
 /** Everything a decision branch needs, computed once per turn. */
 type Turn = {
   input: DecideInput;
@@ -149,7 +161,7 @@ type Turn = {
 type Incumbent = { lease: Lease; route: RouteRef; usable: boolean };
 
 function makeLease(turn: Turn, tier: Tier, route: RouteRef, fresh: boolean, lowerStreak: number): Lease {
-  const { lease, now, newTaskId } = turn.input;
+  const { lease, now, newTaskId, pin } = turn.input;
   const intent = turn.features?.intent ?? lease?.intent;
   const keep = !fresh && lease !== undefined;
   return {
@@ -158,7 +170,8 @@ function makeLease(turn: Turn, tier: Tier, route: RouteRef, fresh: boolean, lowe
     startedAt: keep ? lease.startedAt : now,
     archetype: turn.archetype ?? lease?.archetype ?? "baseline",
     ...(intent ? { intent } : {}),
-    tier,
+    // A fallback can serve a lower tier without lowering the task's tier. An explicit tier pin can override it.
+    tier: keep && !pin?.tier ? maxTier(lease.tier, tier) : tier,
     route,
     lowerStreak,
     ...(keep && lease.failureFloor ? { failureFloor: lease.failureFloor } : {}),
@@ -265,7 +278,8 @@ function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   }
   if (lease && turn.current && turn.currentUsable) {
     // A hold is not a decisive lower decision, so it breaks any downgrade streak.
-    return result(turn, "hold", lease.tier, turn.current, newTask);
+    const tier = newTask ? lease.tier : heldTier(candidates, turn.current, lease.tier);
+    return result(turn, "hold", tier, turn.current, newTask);
   }
   const tier = lease?.tier ?? "medium";
   const archetype = lease?.archetype === "baseline" ? undefined : lease?.archetype;
@@ -281,7 +295,8 @@ function escalateOrHold(turn: Turn, incumbent: Incumbent, picked: Candidate, pro
     return result(turn, fresh ? "new_task" : "escalate", picked.tier, proposed, fresh);
   }
   turn.notes.push(`switch gate: ${check.reason}`);
-  return result(turn, "hold", incumbent.lease.tier, incumbent.route, fresh);
+  const tier = fresh ? incumbent.lease.tier : heldTier(turn.input.candidates, incumbent.route, incumbent.lease.tier);
+  return result(turn, "hold", tier, incumbent.route, fresh);
 }
 
 /** Downgrades need a streak of decisive lower decisions, a cold cache, and a cheaper horizon. */
@@ -339,7 +354,7 @@ function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | und
 }
 
 /**
- * Same task: the tier only rises; otherwise stay, or fall back within the tier. A repeated-failure
+ * Same task: the lease tier only rises, even if the selected route falls back below it. A repeated-failure
  * floor above the leased tier is binding: the switch gate cannot hold the route below it, and since
  * that switch pays the cold-cache penalty anyway, the desired tier above the floor goes ungated too.
  */
@@ -369,7 +384,16 @@ function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): De
       return escalateOrHold(turn, incumbent, recovered, withEffort(recovered.route, turn.desiredEffort), false);
     }
   }
-  if (usable) return result(turn, "continue", lease.tier, route, false, lease.lowerStreak);
+  if (usable) {
+    return result(
+      turn,
+      "continue",
+      heldTier(turn.input.candidates, route, lease.tier),
+      route,
+      false,
+      lease.lowerStreak,
+    );
+  }
   const replacement = pickForArchetype(turn, lease.tier);
   if (!replacement) return result(turn, "no_candidate", lease.tier, config.baseline, false);
   turn.notes.push("current route ineligible");
@@ -423,7 +447,8 @@ export function decideDirect(candidates: readonly Candidate[], baseline: RouteRe
 
 /**
  * Next route after a failed request: the next eligible candidate in the lease tier (same model's
- * other endpoints come first by config order), else the nearest tier.
+ * other endpoints come first by config order), else the nearest tier. The returned tier is the
+ * retained lease tier, not necessarily the selected route's tier.
  */
 export function decideRetry(
   candidates: readonly Candidate[],
