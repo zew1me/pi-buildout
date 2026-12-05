@@ -7,6 +7,10 @@ Pi releases before 1.6.0 are unsupported. The latest patched release and up to f
 floor keep a `versions/<version>/` directory here (see the root README). Retiring a version removes that directory and
 its `patches/pi-<version>/` artifacts in the same change.
 
+Repository and directory scopes require Git 2.20 or newer; older Git is unsupported. Checkout discovery uses
+`git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
+output.
+
 ## Layout
 
 | Path                                   | What it is                                                                                                                                                                       |
@@ -39,17 +43,18 @@ the shell should only bind and forward.
 
 ## Minimal seam policy
 
-New logic goes in `skill-management*.ts`. Upstream files get imports and a call site, nothing more.
+Keep behavior in `skill-management*.ts` where possible. The resource loader keeps activation warnings separate from its
+own diagnostics so extending its skill paths cannot clear them before the next reload.
 
 Measured against each clean package, edits to pre-existing upstream files:
 
 | Pre-existing upstream file                   | All retained versions |
 | -------------------------------------------- | --------------------- |
-| `dist/core/resource-loader.js`               | 16                    |
+| `dist/core/resource-loader.js`               | 19                    |
 | `dist/core/slash-commands.js`                | 1                     |
 | `dist/main.js`                               | 5                     |
 | `dist/modes/interactive/interactive-mode.js` | 26                    |
-| **Total**                                    | **48**                |
+| **Total**                                    | **51**                |
 
 The seams make the same calls across these releases. Each one extends the existing `getCwdRelativePath` import from
 `utils/paths.ts` with `resolvePath` in `interactive-mode.ts`, rather than adding a second import from the same module.
@@ -82,8 +87,9 @@ state, and upgrade migrations. A second copy mechanism would duplicate that mach
 
 Repository-relative activations follow a repository's remote identity across clones and worktrees, but loading them
 requires trust in the current checkout. Trust is not inherited from the checkout that enabled the skill. An untrusted
-checkout leaves the entry in place and reports why it was skipped. The `pre-checkout-trust` migrations recognize the
-exact previously shipped patched state for each retained Pi version.
+checkout leaves the entry in place and reports why it was skipped. The Pi 1.6.0 migrations recognize the original
+`pre-checkout-trust` patch, the trust-aware `pre-error-cause` patch at `21c1c9c`, and the `pre-directory-scope` patch at
+`030acda` that added error causes before directory scope.
 
 Registering `/skills` from a Pi **extension** was evaluated and rejected. The extension API does offer
 `registerCommand()` and `ctx.reload()`, but `ExtensionContext` exposes no resource loader, no `getSkills`, and no
