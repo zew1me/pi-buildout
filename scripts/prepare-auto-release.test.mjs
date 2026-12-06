@@ -9,6 +9,8 @@ import { PACKAGE_KINDS, planReleases } from "./release-packages.mjs";
 
 test("maps runtime and common release inputs to affected packages", () => {
   assert.deepEqual(affectedPackages(["extensions/clear/index.ts"]), ["clear"]);
+  assert.deepEqual(affectedPackages(["extensions/router/index.ts", "packages/pi-router/package.json"]), []);
+  assert.ok(!PACKAGE_KINDS.includes("router"));
   assert.deepEqual(affectedPackages(["extensions/clear/index.test.ts"]), []);
   assert.deepEqual(affectedPackages(["patches/pi-1/file.patch"]), ["skills-patch"]);
   assert.deepEqual(affectedPackages(["scripts/install-extensions.sh"]), ["skills-patch"]);

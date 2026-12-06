@@ -110,6 +110,18 @@ again.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
 
+## Artificial Analysis credential check
+
+In the repository root, put `ARTIFICIAL_ANALYSIS_API_KEY=<your key>` in `.env.artificial-analysis`. The file is
+gitignored; keep its permissions at `0600` and do not commit it. Then run:
+
+```bash
+node scripts/check-artificial-analysis.mjs
+```
+
+If `ARTIFICIAL_ANALYSIS_API_KEY` is already exported, it takes precedence over the file. The check exits with status 1
+if the key is missing or blank. It never prints the key, calls the API, or changes routing behavior.
+
 ## Configuration
 
 Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
