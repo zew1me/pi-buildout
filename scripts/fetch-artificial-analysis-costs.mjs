@@ -130,9 +130,14 @@ export function deriveBandWeights(costs, bands) {
   return weights;
 }
 
+const ATTRIBUTION =
+  "Weights derived by this repository from Artificial Analysis data; they are not Artificial Analysis values, " +
+  "and Artificial Analysis does not endorse them.";
+
 export function buildSnapshot(bands, { fetchedAt, intelligenceIndexVersion }) {
   return {
     source: "Artificial Analysis (https://artificialanalysis.ai): cost to run the Intelligence Index, per task",
+    attribution: ATTRIBUTION,
     fetchedAt,
     intelligenceIndexVersion: intelligenceIndexVersion ?? null,
     method:

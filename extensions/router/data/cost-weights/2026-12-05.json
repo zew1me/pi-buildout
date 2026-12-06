@@ -1,5 +1,6 @@
 {
   "source": "Artificial Analysis (https://artificialanalysis.ai): cost to run the Intelligence Index, per task",
+  "attribution": "Weights derived by this repository from Artificial Analysis data; they are not Artificial Analysis values, and Artificial Analysis does not endorse them.",
   "fetchedAt": "2026-12-06T04:13:07.351Z",
   "intelligenceIndexVersion": 5,
   "method": "Derived weights only, relative within each archetype band: 1 = the band's cheapest route per task, halved for each rounded doubling of cost.",

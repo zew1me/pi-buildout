@@ -110,6 +110,7 @@ describe("deriveBandWeights", () => {
       fetchedAt: "2026-12-05T00:00:00.000Z",
       intelligenceIndexVersion: 5,
     });
+    assert.match(snapshot.attribution, /does not endorse/);
     const text = JSON.stringify(snapshot);
     for (const cost of [1.3, 4.2, 30]) assert.ok(!text.includes(String(cost)));
   });
@@ -134,6 +135,7 @@ describe("route slugs and committed snapshots", () => {
       assert.match(file, /^\d{4}-\d{2}-\d{2}\.json$/);
       const snapshot = JSON.parse(readFileSync(new URL(file, dir), "utf8"));
       assert.equal(typeof snapshot.fetchedAt, "string");
+      assert.match(snapshot.attribution, /derived .* Artificial Analysis does not endorse/);
       for (const weights of Object.values(snapshot.bands)) {
         const values = Object.values(weights);
         assert.ok(values.includes(1));
