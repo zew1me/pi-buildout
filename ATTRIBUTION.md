@@ -60,6 +60,16 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
+## Artificial Analysis credential check
+
+- Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), MIT.
+- Revision reviewed:
+  [`302ead7`](https://github.com/nigel-upstart/pi-buildout/commit/302ead7b293367753e90e8e9d60d59cf2d8dfc93).
+
+The fork's standalone router evidence scripts were reviewed for CLI conventions only. No fork code, endpoint probes,
+benchmark data, or evidence-generation logic was adopted. The credential check uses this repository's existing Node CLI
+conventions and does not call [Artificial Analysis](https://artificialanalysis.ai).
+
 ## Published-package skills smoke tests
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)
