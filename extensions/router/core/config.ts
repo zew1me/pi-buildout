@@ -50,7 +50,10 @@ export type RouterConfig = {
   openCodeUsagePollMs: number;
   /** Band-relative cost weights per archetype; the newest committed snapshot by default. */
   costWeights: CostWeights;
-  /** Within an archetype band a weighted route scores `weight ** costExponent` instead of its position; 0 disables. */
+  /**
+   * Within an archetype band a weighted route scores `weight ** costExponent` instead of its position. An archetype's
+   * own `costExponent` overrides it; 0 here turns cost scoring off everywhere.
+   */
   costExponent: number;
   /** JSONL decision log; empty string disables it. */
   telemetryPath: string;
@@ -165,6 +168,13 @@ function parseIntelligenceRange(value: unknown): IntelligenceRange | undefined {
   return min !== undefined && max !== undefined && min <= max ? [min, max] : undefined;
 }
 
+/** A cost exponent >= 0, or undefined (with a warning when one was given but invalid). */
+function parseCostExponent(value: unknown, warn: Warn, where: string): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (value !== undefined) warn(`${where} needs a costExponent >= 0`);
+  return undefined;
+}
+
 function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void {
   if (!isObject(value)) {
     warn("archetypes must be an object");
@@ -186,10 +196,13 @@ function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void
       warn(`archetype ${name} needs an ascending intelligenceRange of two positive scores`);
     }
     const intelligenceRange = range ?? config.archetypes[archetype].intelligenceRange;
+    const costExponent =
+      parseCostExponent(policy.costExponent, warn, `archetype ${name}`) ?? config.archetypes[archetype].costExponent;
     config.archetypes[archetype] = {
       tier: policy.tier,
       effort: policy.effort,
       ...(intelligenceRange ? { intelligenceRange } : {}),
+      ...(costExponent === undefined ? {} : { costExponent }),
     };
   }
 }
@@ -305,8 +318,7 @@ const APPLIERS: Record<string, Applier> = {
     } else warn("openCodeUsagePollMs must be 0 or an integer of at least 10000");
   },
   costExponent: (config, value, warn) => {
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) config.costExponent = value;
-    else warn("costExponent must be a number >= 0");
+    config.costExponent = parseCostExponent(value ?? Number.NaN, warn, "global setting") ?? config.costExponent;
   },
   minConfidence: (config, value, warn) => {
     if (typeof value === "number" && value >= 0 && value <= 1) config.minConfidence = value;

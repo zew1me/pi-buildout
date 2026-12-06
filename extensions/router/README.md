@@ -35,13 +35,13 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
    routes at or above its minimum before going below it. Within those choices a candidate ranks by `base × multiplier`.
    Inside the archetype's band, a route with a [cost weight](#artificial-analysis-cost-weights) uses
-   `weight ^ costExponent` (default 0.5) as its base, so each doubling of cost per task costs about the same as 55 %
-   quota use. Unweighted routes and out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending
-   relative intelligence. The quota multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused,
-   about 0.77 at 50 %, 0.33 at 80 % and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without
-   credentials, in cooldown, at or past 98 % of quota, too small for the context, without image input when needed, or
-   without the scored effort in Pi's model catalog are skipped. Pi must be able to dispatch the exact effort; a lower
-   effort does not inherit its score.
+   `weight ^ costExponent` as its base. The global default is 0.5, so each doubling of cost per task costs about the
+   same as 55 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
+   out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending relative intelligence. The quota
+   multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 %
+   and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 %
+   of quota, too small for the context, without image input when needed, or without the scored effort in Pi's model
+   catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
 
 | Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
 | ------------ | ------ | ---------------------------------- | --------------------- |
@@ -160,8 +160,21 @@ rounded doubling of its cost. Bands are normalized independently. `--dry-run` pr
 
 The router loads the newest dated snapshot at startup and applies it in candidate order (step 5) when the decision's
 archetype band is in play: new tasks, escalations, effort pins and retries. Compaction (`direct`) requests, tier pins
-and out-of-band fallbacks keep position order. Set `"costExponent": 0` to turn cost scoring off; higher values weigh
-cost more heavily. A missing or unreadable snapshot also falls back to position order.
+and out-of-band fallbacks keep position order. Set `"costExponent": 0` to turn cost scoring off everywhere. Higher
+values weigh cost more heavily, and an archetype's own `costExponent` overrides the global value for its band. A missing
+or unreadable snapshot also falls back to position order.
+
+A pricier route on another provider wins once the cheaper route's quota multiplier falls below `weight ^ exponent`. This
+table assumes the 2026-12-05 snapshot, an unused opencode-go, and configured openai-codex budgets (see
+[Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used.
+
+| Band         | Exponent | First non-Codex route (weight)      | Takes over at Codex use        |
+| ------------ | -------- | ----------------------------------- | ------------------------------ |
+| `light_edit` | 0.05     | `opencode-go/kimi-k3.1-pro` (1/8)   | ~29 %                          |
+| `standard`   | 0.5      | `opencode-go/gemini-4-argon` (1/16) | ~83 %                          |
+| `deep`       | 0.5      | `opencode/claude-fable-5-2` (1/32)  | ~86 %                          |
+| `trivial`    | 0.5      | `opencode-go/claude-haiku-5-5` (1)  | any recorded use (tie on cost) |
+| `review`     | 0.5      | none in band                        | only when Codex is ineligible  |
 
 ## Configuration
 
@@ -180,7 +193,10 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
       { "provider": "openai-codex", "modelId": "gpt-6.2-astra", "effort": "xhigh", "relativeIntelligence": 62 }
     ]
   },
-  "archetypes": { "review": { "tier": "high", "effort": "high", "intelligenceRange": [57, 62] } },
+  "archetypes": {
+    "review": { "tier": "high", "effort": "high", "intelligenceRange": [57, 62] },
+    "light_edit": { "tier": "low", "effort": "medium", "costExponent": 0.1 }
+  },
   "quotaGroups": {
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
@@ -191,8 +207,8 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
 
 Custom tier entries can omit `relativeIntelligence`. Unscored routes are not filtered by the score range and retain
 legacy effort overrides, clamped to an effort Pi supports for the model. A scored entry always uses its configured
-effort. An archetype override can optionally replace the inclusive `intelligenceRange`; changing a range doesn't move
-custom tier entries.
+effort. An archetype override can optionally replace the inclusive `intelligenceRange` and its `costExponent`; changing
+a range doesn't move custom tier entries.
 
 ## Telemetry
 

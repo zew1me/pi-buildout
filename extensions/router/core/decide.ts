@@ -61,11 +61,15 @@ export type Decision = {
 /** Cost scoring for one archetype band: band-relative weights and the exponent that softens them. */
 export type BandCost = { weights: Readonly<Record<string, number>>; exponent: number };
 
-/** The band's cost scoring, or undefined when the archetype has no weights or the exponent is 0. */
+/**
+ * The band's cost scoring: its own exponent, else the global one. Undefined when the archetype has no weights,
+ * its exponent is 0, or the global exponent is 0 (which turns cost scoring off everywhere).
+ */
 export function bandCost(config: RouterConfig, archetype: Archetype | "baseline" | undefined): BandCost | undefined {
   if (!archetype || archetype === "baseline" || config.costExponent <= 0) return undefined;
   const weights = config.costWeights[archetype];
-  return weights ? { weights, exponent: config.costExponent } : undefined;
+  const exponent = config.archetypes[archetype].costExponent ?? config.costExponent;
+  return weights && exponent > 0 ? { weights, exponent } : undefined;
 }
 
 /** Base score before quota tipping: band cost weight when known, else the configured position. */

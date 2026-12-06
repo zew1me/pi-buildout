@@ -9,12 +9,19 @@ import type { Effort, IntelligenceRange, Tier } from "./types.ts";
 export const ARCHETYPES = ["trivial", "quick", "light_edit", "standard", "review", "deep"] as const;
 export type Archetype = (typeof ARCHETYPES)[number];
 
-export type ArchetypePolicy = { tier: Tier; effort: Effort; intelligenceRange?: IntelligenceRange };
+export type ArchetypePolicy = {
+  tier: Tier;
+  effort: Effort;
+  intelligenceRange?: IntelligenceRange;
+  /** Overrides the global cost exponent for this band. */
+  costExponent?: number;
+};
 
 export const DEFAULT_ARCHETYPE_POLICIES = {
   trivial: { tier: "micro", effort: "low", intelligenceRange: [18, 33] },
   quick: { tier: "low", effort: "low", intelligenceRange: [34, 44] },
-  light_edit: { tier: "low", effort: "medium", intelligenceRange: [45, 55] },
+  // A low exponent lets opencode-go (Kimi K3.1 Pro, 1/8 the weight) take over at ~29 % openai-codex quota use.
+  light_edit: { tier: "low", effort: "medium", intelligenceRange: [45, 55], costExponent: 0.05 },
   standard: { tier: "medium", effort: "medium", intelligenceRange: [51, 55] },
   review: { tier: "medium", effort: "high", intelligenceRange: [55, 56] },
   deep: { tier: "high", effort: "high", intelligenceRange: [57, 65] },
