@@ -123,18 +123,22 @@ export class QuotaStore {
     this.requested += 1;
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
-      while (this.served < this.requested) {
-        this.served = this.requested;
-        // Also retries events an earlier append failed to write.
-        this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
-        await this.writeTail;
-        await this.fold().catch(() => undefined);
-        await this.measureUnmeasured().catch(() => undefined);
-        await this.load().catch(() => undefined);
+      try {
+        while (this.served < this.requested) {
+          this.served = this.requested;
+          // Also retries events an earlier append failed to write.
+          this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
+          await this.writeTail;
+          await this.fold().catch(() => undefined);
+          await this.measureUnmeasured().catch(() => undefined);
+          await this.load().catch(() => undefined);
+        }
+      } finally {
+        // In the same step as the last loop check: a request arriving after it starts a new worker instead of
+        // joining one that is already done.
+        this.refreshing = undefined;
       }
-    })().finally(() => {
-      this.refreshing = undefined;
-    });
+    })();
     return this.refreshing;
   }
 
