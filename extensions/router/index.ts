@@ -12,7 +12,7 @@ import { POLICY_VERSION } from "./classifier/questions.ts";
 import { nextTierUp } from "./core/archetype.ts";
 import { loadConfig, quotaGroupFor } from "./core/config.ts";
 import type { RouterConfig } from "./core/config.ts";
-import { decide, decideDirect, decideRetry } from "./core/decide.ts";
+import { bandCost, decide, decideDirect, decideRetry } from "./core/decide.ts";
 import type { Candidate, Decision } from "./core/decide.ts";
 import { classifyFailure, failureSignature } from "./core/fallback.ts";
 import { rulesFeatures } from "./core/features.ts";
@@ -465,8 +465,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const needsImage = lastUser(request.messages).image;
     const archetype = state.lease?.archetype;
     const policy = archetype && archetype !== "baseline" ? config.archetypes[archetype] : undefined;
-    const range = policy?.tier === state.lease?.tier ? policy?.intelligenceRange : undefined;
-    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range);
+    const inBand = policy?.tier === state.lease?.tier;
+    const range = inBand ? policy?.intelligenceRange : undefined;
+    const cost = inBand ? bandCost(config, archetype) : undefined;
+    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range, cost);
     const resolved = resolve(ctx, next.route, {
       model: failed.model,
       ...(failed.thinkingLevel ? { thinkingLevel: failed.thinkingLevel } : {}),

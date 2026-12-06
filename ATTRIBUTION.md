@@ -78,9 +78,10 @@ benchmark data, or evidence-generation logic was adopted.
 `scripts/fetch-artificial-analysis-costs.mjs` reads
 `artificial_analysis_intelligence_index_cost.cost_per_task.total_cost` and the intelligence index (for a drift warning
 only). The committed `extensions/router/data/cost-weights/*.json` files contain only weights derived from cost per task:
-normalized within each archetype band and rounded to powers of two. No absolute Artificial Analysis values (only coarse
-power-of-two ratios within each band), pricing, performance or benchmark fields are committed or used. No Artificial
-Analysis code or client library was used.
+normalized within each archetype band and rounded to powers of two. The router (`core/cost-weights.ts`, `rankTier` in
+`core/decide.ts`) applies them as a base score before the quota multiplier inside each archetype band. No absolute
+Artificial Analysis values (only coarse power-of-two ratios within each band), pricing, performance or benchmark fields
+are committed or used. No Artificial Analysis code or client library was used.
 
 ## OpenCode Go usage polling
 

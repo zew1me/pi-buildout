@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { ARCHETYPES, DEFAULT_ARCHETYPE_POLICIES } from "./archetype.ts";
 import type { Archetype, ArchetypePolicy } from "./archetype.ts";
+import { loadCostWeights } from "./cost-weights.ts";
+import type { CostWeights } from "./cost-weights.ts";
 import { defaultRoutes } from "./model-policy.ts";
 import { isEffort, isForbiddenRoute, isRouterMode, isTier } from "./types.ts";
 import type { Effort, IntelligenceRange, RouteRef, RouterMode, Tier } from "./types.ts";
@@ -46,6 +48,10 @@ export type RouterConfig = {
   switchHorizon: number;
   /** Minimum interval between native Go usage refreshes; zero disables polling. */
   openCodeUsagePollMs: number;
+  /** Band-relative cost weights per archetype; the newest committed snapshot by default. */
+  costWeights: CostWeights;
+  /** Within an archetype band a weighted route scores `weight ** costExponent` instead of its position; 0 disables. */
+  costExponent: number;
   /** JSONL decision log; empty string disables it. */
   telemetryPath: string;
 };
@@ -80,6 +86,8 @@ export const DEFAULT_CONFIG: RouterConfig = {
   warmCacheMs: 5 * 60_000,
   switchHorizon: 5,
   openCodeUsagePollMs: 60_000,
+  costWeights: loadCostWeights().weights,
+  costExponent: 0.5,
   telemetryPath: "",
 };
 
@@ -295,6 +303,10 @@ const APPLIERS: Record<string, Applier> = {
     if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
       config.openCodeUsagePollMs = value;
     } else warn("openCodeUsagePollMs must be 0 or an integer of at least 10000");
+  },
+  costExponent: (config, value, warn) => {
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) config.costExponent = value;
+    else warn("costExponent must be a number >= 0");
   },
   minConfidence: (config, value, warn) => {
     if (typeof value === "number" && value >= 0 && value <= 1) config.minConfidence = value;
