@@ -286,6 +286,19 @@ describe("quota store", () => {
     assert.equal(aggregate().usage[0].count, 1);
   });
 
+  it("releases the lease of a fold still running when the shutdown wait times out", async () => {
+    const { dir, store } = setup();
+    const a = store("a");
+    a.record([usage("1")]);
+    const refresh = a.refresh();
+    const lease = join(dir, "aggregate.lease");
+    while (!existsSync(lease)) await new Promise((resolve) => setImmediate(resolve));
+    await a.close(0);
+    assert.equal(existsSync(lease), false);
+    await refresh;
+    assert.equal(count(a), 1);
+  });
+
   it("reads the shared aggregate before its first fold, and reports each load", async () => {
     const { dir, store } = setup();
     const a = store("a");
