@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -186,6 +187,32 @@ describe("quota store", () => {
     a.record([usage("1")]);
     await a.refresh();
     assert.ok(statSync(join(dir, "aggregate.json")).isDirectory());
+    assert.equal(count(a), 1);
+  });
+
+  it("never writes an event twice when the stat after its write fails", async (t) => {
+    const { dir, store } = setup();
+    const probe = await open(join(dir, "..", "probe"), "w");
+    const proto = Object.getPrototypeOf(probe);
+    await probe.close();
+    const original = proto.stat;
+    let failures = 1;
+    proto.stat = function (/** @type {any[]} */ ...args) {
+      if (failures-- > 0) return Promise.reject(new Error("EIO"));
+      return original.apply(this, args);
+    };
+    t.after(() => {
+      proto.stat = original;
+    });
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    proto.stat = original;
+    await a.refresh();
+    const lines = readFileSync(join(dir, "journals", a.journalName), "utf8")
+      .trim()
+      .split("\n");
+    assert.equal(lines.length, 1);
     assert.equal(count(a), 1);
   });
 
