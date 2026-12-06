@@ -105,6 +105,13 @@ request weights to turn the ledger into a usage fraction. A fresh native Go mete
 local request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale.
 Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
 
+The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
+subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
+effects (failure cooldowns, escalation floors and telemetry). All Pi processes on the machine share the file. Each
+process merges it in the background (after a change, every 30 s while idle, and once more at shutdown) and never
+overwrites another process's records. A record lost to a concurrent write comes back on its owner's next merge. Ledger
+I/O never blocks a request, and failures are silent: the ledger is only an approximation, retried on the next merge.
+
 ## Modes and commands
 
 Selecting `router/auto` applies routing decisions by default (**active** mode). Use `/route shadow` to classify and log

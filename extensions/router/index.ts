@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
@@ -22,14 +23,17 @@ import type { HardBoundary, Lease, RouterState } from "./core/lease.ts";
 import {
   applyCooldown,
   clearCooldowns,
+  cooldownSnapshot,
   emptyQuotaState,
   groupCooldownKey,
+  mergeQuotaStates,
   normalizeQuotaState,
   omitKeys,
   parseRateLimitUsedFraction,
   parseRetryAfterMs,
   recordObservedFraction,
   recordUsage,
+  syncedBaseline,
   usedFraction,
 } from "./core/quota.ts";
 import type { QuotaState } from "./core/quota.ts";
@@ -109,6 +113,9 @@ function parseSettings(value: unknown): Settings | undefined {
   return settings;
 }
 
+/** How often an idle process merges other processes' usage from the shared ledger. */
+const QUOTA_REFRESH_MS = 30_000;
+
 export default function routerExtension(pi: ExtensionAPI, options: RouterOptions = {}) {
   const agentDir = options.agentDir ?? getAgentDir();
   const env = options.env ?? process.env;
@@ -140,36 +147,155 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const processedFailures = new Set<number>();
   const failureCounts = new Map<string, { count: number; editSince: boolean }>();
   let saveTimer: NodeJS.Timeout | undefined;
+  let refreshTimer: NodeJS.Timeout | undefined;
+  /** Ledger changes made in memory, and how many of them have reached the file. */
+  let changes = 0;
+  let written = 0;
+  /** Set at shutdown so an in-flight background write never lands after the final one. */
+  let closed = false;
+  let syncing: Promise<void> | undefined;
+  /** Cooldowns as of the last merge, to tell local clears from other processes' new cooldowns. */
+  let synced: Record<string, number> = {};
 
   const mode = (): RouterMode => settings.mode ?? config.mode;
 
-  function loadQuota(): void {
-    // Write a pending debounced save first, so a reload never discards unsaved usage or cooldowns.
-    if (saveTimer) saveQuotaNow();
+  // The ledger is shared by every Pi process on this machine and is an approximation. All file work is
+  // best effort and asynchronous, off the request path; failures are silent and retried on the next sync.
+  // Merging (never replacing) means a record lost to a concurrent write returns on its owner's next sync, which
+  // shutdown always runs.
+
+  function parseLedger(text: string): QuotaState {
     try {
-      quota = existsSync(quotaPath)
-        ? normalizeQuotaState(JSON.parse(readFileSync(quotaPath, "utf8")))
-        : emptyQuotaState();
+      return normalizeQuotaState(JSON.parse(text));
     } catch {
-      quota = emptyQuotaState();
+      return emptyQuotaState();
     }
   }
 
-  function saveQuotaNow(): void {
+  function tempPath(): string {
+    return `${quotaPath}.${String(process.pid)}.${randomUUID()}.tmp`;
+  }
+
+  type LedgerRead = { disk: QuotaState; exists: boolean } | undefined;
+
+  /** A missing file is an empty ledger; any other read failure skips this sync rather than overwrite the file. */
+  function ledgerRead(read: () => string): LedgerRead {
+    try {
+      return { disk: parseLedger(read()), exists: true };
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | null)?.code === "ENOENT"
+        ? { disk: emptyQuotaState(), exists: false }
+        : undefined;
+    }
+  }
+
+  async function readLedger(): Promise<LedgerRead> {
+    let text: string;
+    try {
+      text = await readFile(quotaPath, "utf8");
+    } catch (error) {
+      return ledgerRead(() => {
+        throw error;
+      });
+    }
+    return ledgerRead(() => text);
+  }
+
+  /** Read through a call: shutdown can set `closed` while a sync awaits I/O. */
+  const isClosed = (): boolean => closed;
+
+  /** Merge the file into memory and, when the result differs from it, write the union back. */
+  async function syncQuota(): Promise<void> {
+    while (syncing) {
+      await syncing;
+      if (changes === written) return;
+    }
+    if (closed) return;
+    syncing = (async () => {
+      const read = await readLedger();
+      if (!read || isClosed()) return;
+      quota = mergeQuotaStates(quota, read.disk, now(), synced);
+      // Unwritten local cooldown changes keep their old baseline until a write lands; otherwise, after a failed
+      // write, the next merge would misread a local cooldown as cleared elsewhere, or a local clear as renewed
+      // elsewhere. Keys the file already agrees on advance now, so a clear of an imported cooldown sticks.
+      const merged = cooldownSnapshot(quota);
+      synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
+      const target = changes;
+      const json = JSON.stringify(quota);
+      const differs = read.exists ? json !== JSON.stringify(read.disk) : target !== written;
+      if (!differs) {
+        written = target;
+        synced = merged;
+        return;
+      }
+      const temp = tempPath();
+      try {
+        await mkdir(dirname(quotaPath), { recursive: true });
+        await writeFile(temp, json, "utf8");
+        // Synchronous, with no await between the check and the rename: shutdown's final write cannot land
+        // first and then be replaced by this older snapshot.
+        if (isClosed()) return;
+        renameSync(temp, quotaPath);
+        written = target;
+        synced = merged;
+      } finally {
+        await unlink(temp).catch(() => undefined);
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        syncing = undefined;
+      });
+    await syncing;
+  }
+
+  /**
+   * Final merge at shutdown: synchronous so it completes, still silent. It reads and merges even with nothing
+   * pending: another process may have renamed an older snapshot over this one's records, and after shutdown
+   * there is no next sync to bring them back. It writes only when the merge differs from the file.
+   */
+  function syncQuotaNow(): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
+    closed = true;
+    const temp = tempPath();
     try {
-      mkdirSync(dirname(quotaPath), { recursive: true });
-      writeFileSync(quotaPath, JSON.stringify(quota), "utf8");
+      const read = ledgerRead(() => readFileSync(quotaPath, "utf8"));
+      if (!read) return;
+      quota = mergeQuotaStates(quota, read.disk, now(), synced);
+      const merged = cooldownSnapshot(quota);
+      synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
+      const json = JSON.stringify(quota);
+      const differs = read.exists ? json !== JSON.stringify(read.disk) : changes !== written;
+      if (differs) {
+        mkdirSync(dirname(quotaPath), { recursive: true });
+        writeFileSync(temp, json, "utf8");
+        renameSync(temp, quotaPath);
+      }
+      written = changes;
+      synced = merged;
     } catch {
-      // The ledger is an approximation; losing one write only loses accuracy.
+      rmSync(temp, { force: true });
     }
   }
 
   function saveQuota(): void {
-    if (saveTimer) return;
-    saveTimer = setTimeout(saveQuotaNow, 1_000);
+    changes += 1;
+    if (saveTimer || closed) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      void syncQuota();
+    }, 1_000);
     saveTimer.unref();
+  }
+
+  /** Picks up other processes' usage in the background while this one is idle. */
+  function startQuotaRefresh(): void {
+    closed = false;
+    clearInterval(refreshTimer);
+    void syncQuota();
+    refreshTimer = setInterval(() => void syncQuota(), QUOTA_REFRESH_MS);
+    refreshTimer.unref();
   }
 
   async function emit(event: Omit<RouterEvent, "v" | "ts">, ctx?: ExtensionContext): Promise<void> {
@@ -544,7 +670,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     config = loaded.config;
     warnings = loaded.warnings;
     telemetry = new JsonlTelemetry(config.telemetryPath);
-    loadQuota();
+    startQuotaRefresh();
     settings = branchSettings(ctx);
     pendingBoundary =
       event.reason === "startup" || event.reason === "resume" || event.reason === "reload" ? undefined : "new_session";
@@ -576,7 +702,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   pi.on("session_shutdown", () => {
     sessionGeneration += 1;
     goUsage.stop();
-    if (saveTimer) saveQuotaNow();
+    clearInterval(refreshTimer);
+    syncQuotaNow();
   });
 
   pi.on("input", (event, ctx) => {
@@ -631,7 +758,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("agent_end", (event, ctx) => {
-    if (!isRouterModel(ctx.model)) return;
+    // Every response counts against its provider's quota, whichever model the user selected.
+    const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {
       if ((message as { role?: string }).role !== "assistant") continue;
       const assistant = message as AssistantMessage;
@@ -642,6 +770,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         modelId: assistant.model,
         tokens: assistant.usage.totalTokens,
       });
+      if (!routed) continue;
       const promptTokens = assistant.usage.input + assistant.usage.cacheRead;
       if (promptTokens > 0) {
         lastCache = {
@@ -661,6 +790,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       }
     }
     saveQuota();
+    if (!routed) return;
     void emit({ kind: "outcome", outcome: "agent_end", taskId: last?.decision.lease.taskId }, ctx);
   });
 
