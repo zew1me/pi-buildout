@@ -33,6 +33,7 @@ import {
   parseRetryAfterMs,
   recordObservedFraction,
   recordUsage,
+  syncedBaseline,
   usedFraction,
 } from "./core/quota.ts";
 import type { QuotaState } from "./core/quota.ts";
@@ -213,9 +214,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       const read = await readLedger();
       if (!read || isClosed()) return;
       quota = mergeQuotaStates(quota, read.disk, now(), synced);
-      // The baseline only advances once the file matches the merge; after a failed write the next merge would
-      // misread a local cooldown as cleared elsewhere, or a local clear as renewed elsewhere.
+      // Unwritten local cooldown changes keep their old baseline until a write lands; otherwise, after a failed
+      // write, the next merge would misread a local cooldown as cleared elsewhere, or a local clear as renewed
+      // elsewhere. Keys the file already agrees on advance now, so a clear of an imported cooldown sticks.
       const merged = cooldownSnapshot(quota);
+      synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
       const target = changes;
       const json = JSON.stringify(quota);
       const differs = read.exists ? json !== JSON.stringify(read.disk) : target !== written;
@@ -255,6 +258,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (!read) return;
     quota = mergeQuotaStates(quota, read.disk, now(), synced);
     const merged = cooldownSnapshot(quota);
+    synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
     const temp = tempPath();
     try {
       mkdirSync(dirname(quotaPath), { recursive: true });

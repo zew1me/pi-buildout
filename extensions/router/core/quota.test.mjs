@@ -16,6 +16,7 @@ import {
   quotaMultiplier,
   recordObservedFraction,
   recordUsage,
+  syncedBaseline,
   usedFraction,
 } from "./quota.ts";
 
@@ -195,6 +196,25 @@ describe("shared ledger merge", () => {
       now,
     );
     assert.deepEqual(merged.observed, { g: { usedFraction: 0.5, at: 5 }, h: { usedFraction: 0.9, at: 9 } });
+  });
+
+  it("advances the cooldown baseline only where memory and the file agree", () => {
+    const merged = { agreed: 5, local: 7, renewed: 9 };
+    const disk = { agreed: 5, cleared: 3, renewed: 8, stale: 4 };
+    const previous = { cleared: 3, local: 1, renewed: 8, gone: 2 };
+    // agreed: on both sides, so it is in the file. cleared/renewed/local: changed here but not yet written, so
+    // the old baseline stays. gone: on neither side any more, so it is dropped.
+    assert.deepEqual(syncedBaseline(previous, merged, disk), { agreed: 5, cleared: 3, local: 1, renewed: 8 });
+  });
+
+  it("keeps a clear of a cooldown imported by a sync whose write failed", () => {
+    const imported = { until: now + 5_000, streak: 1, reason: "quota" };
+    const disk = state({ cooldowns: { a: imported } });
+    const afterImport = mergeQuotaStates(state({}), disk, now, {});
+    // The write fails, so only the keys the file already agrees on advance.
+    const synced = syncedBaseline({}, cooldownSnapshot(afterImport), cooldownSnapshot(disk));
+    const cleared = { ...afterImport, cooldowns: {} };
+    assert.deepEqual(mergeQuotaStates(cleared, disk, now, synced).cooldowns, {});
   });
 
   it("drops malformed observations so a merge cannot throw on them", () => {

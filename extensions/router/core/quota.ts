@@ -306,6 +306,24 @@ export function mergeQuotaStates(
   };
 }
 
+/**
+ * The cooldown baseline after a merge, whether or not the write that follows succeeds. A key advances to the
+ * merged value only where the file already holds that value (or neither side holds it); a key that differs is a
+ * local change not yet written, so it keeps its old baseline until a write lands.
+ */
+export function syncedBaseline(
+  previous: Readonly<Record<string, number>>,
+  merged: Readonly<Record<string, number>>,
+  disk: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const baseline: Record<string, number> = {};
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(merged), ...Object.keys(disk)])) {
+    const value = merged[key] === disk[key] ? merged[key] : previous[key];
+    if (value !== undefined) baseline[key] = value;
+  }
+  return baseline;
+}
+
 /** Cooldown `until` per key: the view a later merge compares against to tell local clears from remote news. */
 export function cooldownSnapshot(state: QuotaState): Record<string, number> {
   return Object.fromEntries(Object.entries(state.cooldowns).map(([key, cooldown]) => [key, cooldown.until]));
