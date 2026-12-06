@@ -116,7 +116,7 @@ In the repository root, put `ARTIFICIAL_ANALYSIS_API_KEY=<your key>` in `.env.ar
 gitignored; keep its permissions at `0600` and do not commit it. Then run:
 
 ```bash
-npm run router:check-artificial-analysis
+node scripts/check-artificial-analysis.mjs
 ```
 
 If `ARTIFICIAL_ANALYSIS_API_KEY` is already exported, it takes precedence over the file. The check exits with status 1

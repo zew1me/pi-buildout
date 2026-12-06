@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs, parseEnv } from "node:util";
 
 const envFile = ".env.artificial-analysis";
-const usage = "Usage: npm run router:check-artificial-analysis [-- --help]";
+const usage = "Usage: node scripts/check-artificial-analysis.mjs [--help]";
 
 function loadApiKey() {
   if (process.env.ARTIFICIAL_ANALYSIS_API_KEY !== undefined) return process.env.ARTIFICIAL_ANALYSIS_API_KEY;

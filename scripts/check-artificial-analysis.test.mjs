@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const fixtureValue = "fake-fixture-value";
 
@@ -67,8 +68,9 @@ describe("check-artificial-analysis CLI", () => {
     assert.equal(stderr, "");
   });
 
-  it("rejects unexpected arguments without echoing them", (t) => {
-    const { status, stdout, stderr } = run(fixture(t), { args: [fixtureValue] });
+  it("rejects unexpected arguments without echoing them through the documented entrypoint", () => {
+    const script = fileURLToPath(new URL("./check-artificial-analysis.mjs", import.meta.url));
+    const { status, stdout, stderr } = run(script, { args: [fixtureValue] });
     assert.equal(status, 1);
     assert.equal(stdout, "");
     assert.match(stderr, /^Usage:/);
