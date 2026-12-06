@@ -96,6 +96,8 @@ export class QuotaStore {
   /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
   private torn = false;
   private loaded = false;
+  /** The newest cooldown time this instance has journaled, per key. */
+  private readonly cooldownAt = new Map<string, number>();
 
   /** Called after each reload of the aggregate, so the caller can take a fresh `view()` without waiting. */
   private readonly onLoad: (() => void) | undefined;
@@ -127,10 +129,13 @@ export class QuotaStore {
     );
   }
 
-  /** Journals local events in the background. They count in `view()` immediately. */
+  /**
+   * Journals local events in the background. They count in `view()` immediately. Each key's cooldown events get
+   * strictly increasing times, so a hold and the clear that follows it in the same millisecond keep their order.
+   */
   record(events: readonly QuotaEvent[]): void {
     if (!events.length) return;
-    this.own.push(...events.map((event) => ({ event })));
+    this.own.push(...events.map((event) => ({ event: this.ordered(event) })));
     this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
   }
 
@@ -204,6 +209,13 @@ export class QuotaStore {
         entry.sent = false;
       }
     }
+  }
+
+  private ordered(event: QuotaEvent): QuotaEvent {
+    if (event.t !== "cooldown") return event;
+    const at = Math.max(event.at, (this.cooldownAt.get(event.key) ?? -Infinity) + 1);
+    this.cooldownAt.set(event.key, at);
+    return at === event.at ? event : { ...event, at };
   }
 
   private unfolded(): OwnEvent[] {
