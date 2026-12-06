@@ -96,6 +96,8 @@ export class QuotaStore {
   /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
   private torn = false;
   private loaded = false;
+  /** The lease held by a fold in progress, so shutdown can release it. */
+  private held: Lease | undefined;
   /** Set by `close()`: the refresh worker finishes what it is doing but starts no fold. */
   private closing = false;
   /** The newest cooldown time this instance has journaled, per key. */
@@ -175,8 +177,9 @@ export class QuotaStore {
 
   /**
    * At shutdown. Starts no fold. Waits, at most `timeoutMs`, for an append already issued and for a fold already
-   * running (which releases its lease when it ends), then journals whatever is still pending synchronously. Pi awaits shutdown handlers;
-   * if the wait times out, a lease left behind expires on its own.
+   * running, then journals whatever is still pending synchronously. Pi awaits shutdown handlers. If the wait
+   * times out, a lease still held is released, so the fold left running cannot commit and others need not wait
+   * for it to expire.
    */
   async close(timeoutMs = SHUTDOWN_DRAIN_MS): Promise<void> {
     this.closing = true;
@@ -187,6 +190,7 @@ export class QuotaStore {
     });
     await Promise.race([Promise.all([this.writeTail, this.refreshing]), deadline]);
     clearTimeout(timer);
+    if (this.held) this.releaseLease(this.held);
     this.flushSync();
   }
 
@@ -306,6 +310,7 @@ export class QuotaStore {
   private async fold(): Promise<void> {
     const lease = this.acquireLease();
     if (!lease) return;
+    this.held = lease;
     const temp = `${this.aggregatePath}.${lease.token}.tmp`;
     try {
       let base: QuotaAggregate;
@@ -347,6 +352,7 @@ export class QuotaStore {
     } finally {
       await rm(temp, { force: true }).catch(() => undefined);
       this.releaseLease(lease);
+      if (this.held === lease) this.held = undefined;
     }
   }
 
