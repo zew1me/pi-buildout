@@ -57,6 +57,13 @@ describe("relative intelligence policy", () => {
     );
   });
 
+  it("scores hy4, step-5, and qwen4-max only at high effort", () => {
+    const ids = ["hy4", "qwen4-max", "step-5"];
+    const routes = pool.filter(({ route }) => ids.includes(route.modelId));
+    assert.deepEqual([...new Set(routes.map(({ route }) => route.modelId))].sort(), ids);
+    assert.deepEqual([...new Set(routes.map(({ route }) => route.effort))], ["high"]);
+  });
+
   it("selects the intended model-effort pair for each score band", () => {
     // These are independent policy expectations, not a score list derived from the configured routes.
     /** @type {Array<[number, string, string, string]>} */

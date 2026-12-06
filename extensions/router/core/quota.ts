@@ -97,12 +97,18 @@ export function recordUsage(
 }
 
 /**
- * Highest used fraction across the group's budgeted windows, or a fresh provider-reported value if
- * larger. Undefined when the group has no budget and no observation, meaning "no signal".
+ * Highest used fraction across budgeted windows (or an authoritative subscription meter) and any
+ * fresh rate-limit observation. Undefined means no signal.
  */
-export function usedFraction(state: QuotaState, config: RouterConfig, group: string, now: number): number | undefined {
-  let fraction: number | undefined;
-  const budgets = config.quotaGroups[group]?.budgets ?? {};
+export function usedFraction(
+  state: QuotaState,
+  config: RouterConfig,
+  group: string,
+  now: number,
+  subscriptionFraction?: number,
+): number | undefined {
+  let fraction = subscriptionFraction;
+  const budgets = subscriptionFraction === undefined ? (config.quotaGroups[group]?.budgets ?? {}) : {};
   for (const window of QUOTA_WINDOWS) {
     const budget = budgets[window];
     if (!budget) continue;

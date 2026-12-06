@@ -70,6 +70,20 @@ The fork's standalone router evidence scripts were reviewed for CLI conventions 
 benchmark data, or evidence-generation logic was adopted. The credential check uses this repository's existing Node CLI
 conventions and does not call [Artificial Analysis](https://artificialanalysis.ai).
 
+## OpenCode Go usage polling
+
+- Source: [OpenCode Go API documentation](https://opencode.ai/docs/console/go/#usage), reviewed November 2026;
+  documentation license not verified. Used the published endpoint, bearer authentication, and three-meter response
+  contract. The Console MCP `get_usage` schema was reviewed but not adopted because it reports spend rather than Go
+  allowance. No OpenCode code or documentation text was copied.
+- Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
+  bundled model registry, provider composer, and built-in Go provider were reviewed for auth precedence and safe
+  metadata reads. Both model-level and provider-only request auth can resolve synchronous `!command` headers. The poller
+  requires explicit opt-in to use Pi's auth-status metadata and the native `OPENCODE_API_KEY` environment value; it does
+  not use Pi's request auth, read credential files, or forward custom headers. The complete GPT-6 Luna entry from
+  `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
+  `opencode-usage.test.mjs`; no other Pi catalog data or implementation code was copied.
+
 ## Published-package skills smoke tests
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)

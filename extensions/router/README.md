@@ -74,10 +74,33 @@ custom config.
 
 ## Quota tipping
 
-Neither OpenCode Go nor ChatGPT/Codex exposes remaining quota, so the router keeps a local ledger
-(`~/.pi/agent/router/quota.json`) of requests per model and quota group over rolling 5-hour, weekly and monthly windows.
-Configure per-group budgets and per-model request weights (OpenCode Go's "relative request allowance") to turn the
-ledger into a usage fraction. OpenAI `x-ratelimit-*` headers and quota or rate-limit errors correct it.
+For native OpenCode Go models using Pi's default `OPENCODE_API_KEY` environment credential, the router reads the
+[official Go usage endpoint](https://opencode.ai/docs/console/go/#usage). It uses the highest of the 5-hour, weekly, and
+monthly meters. Console MCP is not required: its `get_usage` reports spend and workspace budgets, not these subscription
+windows.
+
+Polling is off by default. Set `PI_ROUTER_OPENCODE_USAGE=1` in Pi's environment to opt in, and only do so if Go uses
+Pi's built-in provider with `OPENCODE_API_KEY` and no Go auth, endpoint, or header overrides. Pi does not expose enough
+metadata to rule out every override. The poller never calls Pi's auth resolvers (even the provider-only resolver can run
+command-backed headers), reads credential files, or forwards custom headers. If Pi reports stored (`/login`), runtime,
+or other credentials instead of the native environment source, or the provider is registered by an extension or routes
+through a proxy, the router uses the local ledger. This does not change auth for actual model requests.
+
+Once opted in, the router refreshes in the background when selected and while in use, normally once a minute or at a
+window reset. It never waits for the poll or polls while idle. Set `openCodeUsagePollMs` in `router.json` to change the
+interval (minimum `10000`) or `0` to disable it. `/route status` shows the API meter when fresh.
+
+Samples are memory-only and checked against the current key at each routing decision. A fresh same-key sample remains
+usable on a rule-only user continuation, even when a refresh is pending. An unavailable or changed key clears the sample
+and cancels its request. A same-key sample can survive a same-process `session_start`; disabling polling, switching away
+from `router/auto`, and session shutdown clear it and cancel any in-flight refresh. Samples expire at the earliest meter
+reset or after two poll intervals, whichever comes first.
+
+When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota.json`): requests per
+model and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model
+request weights to turn the ledger into a usage fraction. A fresh native Go meter is authoritative and supersedes those
+local request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale.
+Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
 
 ## Modes and commands
 
@@ -125,12 +148,13 @@ if the key is missing or blank. It never prints the key, calls the API, or chang
 ## Configuration
 
 Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
-`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. Invalid values are ignored with a warning. Tier lists replace the default
-list for that tier.
+`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` opt-in is separate from these settings.
+Invalid values are ignored with a warning. Tier lists replace the default list for that tier.
 
 ```json
 {
   "mode": "active",
+  "openCodeUsagePollMs": 60000,
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [

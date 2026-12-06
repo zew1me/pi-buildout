@@ -31,7 +31,7 @@ const CATALOG = [
   model("openai-codex", "gpt-6-luna", { cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.1 } }),
   model("opencode-go", "gemini-4-argon"),
   model("opencode-go", "deepseek-v4.1-flash", { thinkingLevelMap: { max: "max" } }),
-  model("opencode-go", "hy4", { thinkingLevelMap: { max: null } }),
+  model("opencode-go", "hy4", { thinkingLevelMap: { high: "high" } }),
   model("opencode", "muse-ember-1.0", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
 ];
 
@@ -41,12 +41,13 @@ function answer(choice) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], now?: () => number }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
   const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
   const authed = new Set(options.authed ?? ["openai-codex", "opencode-go", "opencode"]);
+  const catalog = options.catalog ?? CATALOG;
   /** @type {Record<string, Function[]>} */
   const handlers = {};
   /** @type {any} */
@@ -60,6 +61,11 @@ function harness(options = {}) {
   /** @type {string[]} */
   const notes = [];
   let classifyCalls = 0;
+  let credentialCalls = 0;
+  function forbiddenCredentialLookup() {
+    credentialCalls++;
+    throw new Error("Polling must not call Pi's request-time auth resolvers");
+  }
   const pi = {
     registerVirtualModel: (/** @type {any} */ definition) => {
       virtualModel = definition;
@@ -86,10 +92,21 @@ function harness(options = {}) {
     },
     sessionManager: { getBranch: () => entries },
     modelRegistry: {
-      find: (/** @type {string} */ provider, /** @type {string} */ id) =>
-        CATALOG.find((m) => m.provider === provider && m.id === id),
+      find: (/** @type {string} */ provider, /** @type {string} */ id) => {
+        const found = catalog.find((m) => m.provider === provider && m.id === id);
+        if (!found || !options.usageFetch || provider !== "opencode-go") return found;
+        return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
+      },
+      getApiKeyAndHeaders: forbiddenCredentialLookup,
+      getApiKeyForProvider: forbiddenCredentialLookup,
+      getProviderAuth: forbiddenCredentialLookup,
+      getRegisteredProviderIds: () => [],
+      getProvider: () => ({ baseUrl: options.goBaseUrl }),
       hasConfiguredAuth: (/** @type {any} */ m) => authed.has(m.provider),
-      getProviderAuthStatus: (/** @type {string} */ provider) => ({ configured: authed.has(provider) }),
+      getProviderAuthStatus: (/** @type {string} */ provider) => ({
+        configured: authed.has(provider),
+        ...(provider === "opencode-go" && { source: options.goAuthSource ?? "environment", label: "OPENCODE_API_KEY" }),
+      }),
       findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
         provider,
         id,
@@ -101,7 +118,13 @@ function harness(options = {}) {
       streamSimple: () => ({ result: async () => ({ stopReason: "error", errorMessage: "unused", content: [] }) }),
     },
   };
-  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: options.now ?? (() => 1_000_000_000) });
+  if (options.config) writeFileSync(join(agentDir, "router.json"), JSON.stringify(options.config));
+  routerExtension(/** @type {any} */ (pi), {
+    agentDir,
+    env: options.env ?? {},
+    now: options.now ?? (() => 1_000_000_000),
+    ...(options.usageFetch && { usageFetch: options.usageFetch }),
+  });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
     for (const handler of handlers[event] ?? []) await handler(payload, ctx);
   };
@@ -114,6 +137,9 @@ function harness(options = {}) {
     fire,
     get classifyCalls() {
       return classifyCalls;
+    },
+    get credentialCalls() {
+      return credentialCalls;
     },
     virtualModel: () => virtualModel,
     command: () => command,
@@ -131,6 +157,47 @@ const IMPLEMENT = {
   continuity: answer("new"),
 };
 
+function exhaustedUsage() {
+  const meter = { status: "rate-limited", percent: 100, resetsAt: new Date(1_000_120_000).toISOString() };
+  return Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } });
+}
+
+function usageHarness() {
+  let now = 1_000_000_000;
+  const env = { OPENCODE_API_KEY: "fake-go-key", PI_ROUTER_OPENCODE_USAGE: "1" };
+  /** @type {{ respond: (response: Response) => void, signal: AbortSignal | null | undefined, authorization: string | null }[]} */
+  const requests = [];
+  const h = harness({
+    env,
+    now: () => now,
+    answers: IMPLEMENT,
+    config: { mode: "active" },
+    usageFetch: (_url, options) =>
+      new Promise((respond) =>
+        requests.push({
+          respond,
+          signal: options?.signal,
+          authorization: new Headers(options?.headers).get("Authorization"),
+        }),
+      ),
+  });
+  return { h, env, requests, advance: () => (now += 60_000) };
+}
+
+/** @param {ReturnType<typeof usageHarness>} fixture */
+async function publishExhausted({ h, requests }) {
+  assert.ok(requests[0]);
+  requests[0].respond(exhaustedUsage());
+  const expected = /OpenCode Go allowance \(API\): 100% used/;
+  // Response.json() can take several event-loop turns under load.
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await h.command().handler("status", h.ctx);
+    if (expected.test(h.notes.at(-1))) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.match(h.notes.at(-1), expected);
+}
+
 describe("router extension", () => {
   it("registers router/auto and /route", () => {
     const h = harness();
@@ -138,6 +205,82 @@ describe("router extension", () => {
     assert.equal(h.virtualModel().id, "auto");
     assert.equal(h.command().name, "route");
   });
+
+  it("falls back from an exhausted Go incumbent on a rule-only continue turn without waiting for its poll", async () => {
+    const u = usageHarness();
+    const { h } = u;
+    await h.fire("session_start", { reason: "startup" });
+    const incumbent = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(incumbent.model.provider, "opencode-go");
+    await publishExhausted(u);
+    u.advance();
+    const classifyCalls = h.classifyCalls;
+    const request = { reason: "user", messages: h.user("go ahead"), state: incumbent.state };
+    const next = await h.route(request);
+    assert.equal(next.model.provider, "openai-codex");
+    assert.equal(next.state.lease.taskId, incumbent.state.lease.taskId);
+    assert.equal(h.classifyCalls, classifyCalls);
+    assert.equal(u.requests.length, 2); // The second fetch has not responded.
+    assert.equal(h.credentialCalls, 0);
+
+    u.env.OPENCODE_API_KEY = "other-test-key";
+    const rotated = await h.route(request);
+    assert.equal(rotated.model.provider, "opencode-go");
+    assert.equal(u.requests[1]?.signal?.aborted, true);
+    assert.equal(u.requests[2]?.authorization, "Bearer other-test-key");
+    await h.fire("session_shutdown");
+  });
+
+  it("disabling Go polling clears the live sample and aborts an in-flight refresh on reload", async () => {
+    const u = usageHarness();
+    const { h } = u;
+    await h.fire("session_start", { reason: "startup" });
+    await publishExhausted(u);
+    u.advance();
+    await h.fire("session_start", { reason: "reload" });
+    assert.equal(u.requests.length, 2);
+    const pending = u.requests[1];
+    assert.ok(pending?.signal);
+    assert.equal(pending.signal.aborted, false);
+
+    const configPath = join(h.agentDir, "router.json");
+    writeFileSync(configPath, JSON.stringify({ mode: "active", openCodeUsagePollMs: 0 }));
+    await h.fire("session_start", { reason: "reload" });
+    assert.equal(pending.signal.aborted, true);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /OpenCode Go allowance \(API\)/);
+    pending.respond(exhaustedUsage()); // The test fetch deliberately ignores AbortSignal.
+    await new Promise(setImmediate);
+
+    writeFileSync(configPath, JSON.stringify({ mode: "active" }));
+    await h.fire("session_start", { reason: "reload" });
+    assert.equal(u.requests.length, 3);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /OpenCode Go allowance \(API\)/);
+    await h.fire("session_shutdown");
+  });
+
+  for (const scenario of ["command key", "no opt-in", "stored key", "provider proxy"]) {
+    it(`skips Go polling with ${scenario} without calling a Pi auth resolver`, async () => {
+      let usageCalls = 0;
+      const h = harness({
+        env: { OPENCODE_API_KEY: "fake-go-key", PI_ROUTER_OPENCODE_USAGE: scenario === "no opt-in" ? "" : "1" },
+        ...(scenario === "command key" && { goAuthSource: "models_json_command" }),
+        ...(scenario === "stored key" && { goAuthSource: "stored" }),
+        ...(scenario === "provider proxy" && { goBaseUrl: "https://proxy.example/inference/go/openai/v1" }),
+        usageFetch: async () => {
+          usageCalls++;
+          return Response.json({});
+        },
+      });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("input", { text: "show status" });
+      const route = await h.route({ reason: "user", messages: h.user("show status") });
+      assert.ok(route.model);
+      assert.equal(h.credentialCalls, 0);
+      assert.equal(usageCalls, 0);
+    });
+  }
 
   it("only downgrades the session that started the failed telemetry write", async (t) => {
     const h = harness();
@@ -245,10 +388,24 @@ describe("router extension", () => {
     assert.equal(route.thinkingLevel, "low");
   });
 
+  it("dispatches hy4 at high effort", async () => {
+    const answers = { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") };
+    const h = harness({ answers, authed: ["opencode-go", "openai-codex"] });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("research this feature") });
+    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/hy4");
+    assert.equal(route.thinkingLevel, "high");
+  });
+
   it("does not dispatch a scored effort unsupported by the registry", async () => {
+    const catalog = CATALOG.map((entry) =>
+      entry.id === "hy4" ? model("opencode-go", "hy4", { thinkingLevelMap: { high: null } }) : entry,
+    );
     const h = harness({
       answers: { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") },
       authed: ["opencode-go", "openai-codex"],
+      catalog,
     });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
@@ -256,7 +413,7 @@ describe("router extension", () => {
     assert.equal(route.model.id, "gpt-6.1-terra");
     assert.equal(route.thinkingLevel, "medium");
     await h.command().handler("status", h.ctx);
-    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@max \(effort unavailable\)/);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@high \(effort unavailable\)/);
   });
 
   it("reports the effective effort when Pi would clamp an unscored route or fallback", async () => {
@@ -499,6 +656,11 @@ describe("Pi contract canary", () => {
     assert.match(registry, /classify\(model: ClassifierModel/);
     assert.match(registry, /findOfType</);
     assert.match(registry, /getProviderAuthStatus\(provider: string\)/);
+    assert.match(registry, /hasConfiguredAuth\(model: Model<Api>\)/);
+    assert.match(registry, /getProvider\(provider: string\)/);
+    assert.match(registry, /getRegisteredProviderIds\(\)/);
+    const providerComposer = readFileSync(join(root, "dist/core/provider-composer.d.ts"), "utf8");
+    assert.match(providerComposer, /"models_json_command"/);
     const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
     assert.match(types, /registerVirtualModel<TState/);
     assert.match(types, /on\(event: "after_provider_response"/);
