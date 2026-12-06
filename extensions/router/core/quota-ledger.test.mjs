@@ -31,17 +31,41 @@ describe("quota ledger fold", () => {
     assert.equal(a.usage[0]?.count, 3);
   });
 
-  it("keeps the latest cooldown write per key, a clear included", () => {
-    const folded = applyQuotaEvents(
-      emptyAggregate(),
-      [cooldown("a", 5, NOW + 9), cooldown("a", 2, NOW + 1), cooldown("b", 1, NOW + 1), cooldown("b", 3, null)],
-      NOW,
-    );
-    assert.equal(folded.cooldowns.a?.value?.until, NOW + 9);
+  it("lets a newer clear remove a hold, but not an older set revive it", () => {
+    const folded = applyQuotaEvents(emptyAggregate(), [cooldown("b", 1, NOW + 1), cooldown("b", 3, null)], NOW);
     assert.equal(folded.cooldowns.b?.value, null);
-    // An older set from a slower journal cannot revive a newer clear.
     const late = applyQuotaEvents(folded, [cooldown("b", 2, NOW + 50)], NOW);
     assert.equal(late.cooldowns.b?.value, null);
+    const renewed = applyQuotaEvents(folded, [cooldown("b", 4, NOW + 50)], NOW);
+    assert.equal(renewed.cooldowns.b?.value?.until, NOW + 50);
+  });
+
+  it("keeps the longer of two holds, whichever was written last", () => {
+    const week = cooldown("g", 1, NOW + COOLDOWN_CAP_MS);
+    const minute = cooldown("g", 2, NOW + 60_000);
+    for (const order of [
+      [week, minute],
+      [minute, week],
+    ]) {
+      const folded = applyQuotaEvents(emptyAggregate(), order, NOW);
+      assert.equal(folded.cooldowns.g?.value?.until, NOW + COOLDOWN_CAP_MS);
+      assert.equal(folded.cooldowns.g?.at, 2);
+    }
+  });
+
+  it("resolves equal timestamps the same way in any order", () => {
+    const hold = cooldown("k", 5, NOW + 9);
+    const clear = cooldown("k", 5, null);
+    /** @type {import("./quota-ledger.ts").QuotaEvent} */
+    const low = { t: "observed", at: 5, group: "g", usedFraction: 0.2 };
+    /** @type {import("./quota-ledger.ts").QuotaEvent} */
+    const high = { t: "observed", at: 5, group: "g", usedFraction: 0.7 };
+    const a = applyQuotaEvents(emptyAggregate(), [hold, clear, low, high], NOW);
+    const b = applyQuotaEvents(emptyAggregate(), [clear, hold, high, low], NOW);
+    assert.deepEqual(a.cooldowns, b.cooldowns);
+    assert.equal(a.cooldowns.k?.value?.until, NOW + 9);
+    assert.deepEqual(a.observed, b.observed);
+    assert.equal(a.observed.g?.usedFraction, 0.7);
   });
 
   it("keeps the newest observation per group", () => {
