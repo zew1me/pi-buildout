@@ -133,17 +133,27 @@ again.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
 
-## Artificial Analysis credential check
+## Artificial Analysis cost weights
 
-In the repository root, put `ARTIFICIAL_ANALYSIS_API_KEY=<your key>` in `.env.artificial-analysis`. The file is
-gitignored; keep its permissions at `0600` and do not commit it. Then run:
+Cost data comes from [Artificial Analysis](https://artificialanalysis.ai): the cost to run its Intelligence Index, per
+task. In the repository root, put `ARTIFICIAL_ANALYSIS_API_KEY=<your key>` in `.env.artificial-analysis`. The file is
+gitignored; keep its permissions at `0600` and do not commit it. If `ARTIFICIAL_ANALYSIS_API_KEY` is already exported,
+it takes precedence over the file.
 
 ```bash
-node scripts/check-artificial-analysis.mjs
+node scripts/check-artificial-analysis.mjs       # key present? never calls the API
+node scripts/fetch-artificial-analysis-costs.mjs # writes data/cost-weights/<UTC date>.json
 ```
 
-If `ARTIFICIAL_ANALYSIS_API_KEY` is already exported, it takes precedence over the file. The check exits with status 1
-if the key is missing or blank. It never prints the key, calls the API, or changes routing behavior.
+The fetch reads the free `GET /api/v2/language/models/free` list (one request per page, about four; the free tier allows
+100 a day) and maps each built-in route to an Artificial Analysis model slug (`ROUTE_SLUGS` in the script). It fails if
+a mapped slug disappears and warns when a route has no cost or its intelligence index differs from
+[`model-policy.ts`](core/model-policy.ts).
+
+Snapshots are dated so they accumulate over time. They hold **derived weights only**, never Artificial Analysis values:
+for each archetype's score band, the band's cheapest route per task gets 1 and every other route is halved for each
+rounded doubling of its cost. Bands are normalized independently. `--dry-run` prints the snapshot instead of writing it;
+`--date` and `--out-dir` override the file name and folder. The weights do not change routing yet.
 
 ## Configuration
 

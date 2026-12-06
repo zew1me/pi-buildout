@@ -15,6 +15,7 @@ function fixture(t, contents) {
   mkdirSync(scripts);
   const script = join(scripts, "check-artificial-analysis.mjs");
   copyFileSync(new URL("./check-artificial-analysis.mjs", import.meta.url), script);
+  copyFileSync(new URL("./artificial-analysis-key.mjs", import.meta.url), join(scripts, "artificial-analysis-key.mjs"));
   if (contents !== undefined) writeFileSync(join(dir, ".env.artificial-analysis"), contents, { mode: 0o600 });
   return script;
 }

@@ -60,15 +60,26 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
-## Artificial Analysis credential check
+## Artificial Analysis credential check and cost weights
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), MIT.
 - Revision reviewed:
   [`302ead7`](https://github.com/nigel-upstart/pi-buildout/commit/302ead7b293367753e90e8e9d60d59cf2d8dfc93).
 
 The fork's standalone router evidence scripts were reviewed for CLI conventions only. No fork code, endpoint probes,
-benchmark data, or evidence-generation logic was adopted. The credential check uses this repository's existing Node CLI
-conventions and does not call [Artificial Analysis](https://artificialanalysis.ai).
+benchmark data, or evidence-generation logic was adopted.
+
+- Data source: [Artificial Analysis](https://artificialanalysis.ai) Data API V2, free tier,
+  `GET https://artificialanalysis.ai/api/v2/language/models/free`, documented at
+  <https://artificialanalysis.ai/data-api/docs> (reviewed 2026-12-05, Intelligence Index version 5).
+- Terms: free-tier data is for internal use with attribution
+  ([Terms of Use](https://artificialanalysis.ai/terms-of-use)).
+
+`scripts/fetch-artificial-analysis-costs.mjs` reads
+`artificial_analysis_intelligence_index_cost.cost_per_task.total_cost` and the intelligence index (for a drift warning
+only). The committed `extensions/router/data/cost-weights/*.json` files contain only weights derived from cost per task:
+normalized within each archetype band and rounded to powers of two. No Artificial Analysis values, global cost ordering,
+pricing, performance or benchmark fields are committed or used. No Artificial Analysis code or client library was used.
 
 ## OpenCode Go usage polling
 

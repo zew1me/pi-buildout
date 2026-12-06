@@ -1,0 +1,48 @@
+{
+  "source": "Artificial Analysis (https://artificialanalysis.ai): cost to run the Intelligence Index, per task",
+  "fetchedAt": "2026-12-06T04:13:07.351Z",
+  "intelligenceIndexVersion": 5,
+  "method": "Derived weights only, relative within each archetype band: 1 = the band's cheapest route per task, halved for each rounded doubling of cost.",
+  "bands": {
+    "trivial": {
+      "openai-codex/gpt-6-luna:medium": 1,
+      "opencode-go/claude-haiku-5-5:low": 1,
+      "openai-codex/gpt-6.1-terra:low": 0.5,
+      "opencode-go/mimo-v2.6-flash:off": 0.25,
+      "opencode-go/mimo-v2.6-pro:off": 0.125,
+      "opencode-go/deepseek-v4.1-flash:max": 0.0625
+    },
+    "quick": {
+      "opencode/muse-ember-1.0:max": 1,
+      "opencode/muse-ember-1.0:xhigh": 1,
+      "openai-codex/gpt-6.1-terra:high": 0.5,
+      "openai-codex/gpt-6.1-terra:medium": 0.5,
+      "openai-codex/gpt-6.2-sol:low": 0.5,
+      "opencode-go/hy4:max": 0.125,
+      "opencode-go/step-5:max": 0.0625,
+      "opencode-go/qwen4-max:max": 0.03125
+    },
+    "light_edit": {
+      "openai-codex/gpt-6.1-sol:medium": 1,
+      "openai-codex/gpt-6.2-sol:medium": 1,
+      "openai-codex/gpt-6.2-sol:high": 0.5,
+      "opencode-go/kimi-k3.1-pro:max": 0.125,
+      "opencode-go/gemini-4-argon:high": 0.0625
+    },
+    "standard": {
+      "openai-codex/gpt-6.2-sol:high": 1,
+      "openai-codex/gpt-6.2-sol:medium": 1,
+      "opencode-go/gemini-4-argon:high": 0.0625
+    },
+    "review": {
+      "openai-codex/gpt-6.2-sol:high": 1,
+      "openai-codex/gpt-6.2-sol:xhigh": 1
+    },
+    "deep": {
+      "openai-codex/gpt-6.2-sol:max": 1,
+      "openai-codex/gpt-6.2-astra:high": 0.5,
+      "openai-codex/gpt-6.2-astra:xhigh": 0.5,
+      "opencode/claude-fable-5-2:max": 0.03125
+    }
+  }
+}
