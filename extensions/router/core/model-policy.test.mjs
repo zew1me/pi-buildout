@@ -96,7 +96,8 @@ describe("relative intelligence policy", () => {
         ["trivial", "micro", "medium", 18],
         ["quick", "low", "xhigh", 34],
         ["light_edit", "low", "medium", 46],
-        ["standard", "medium", "high", 51],
+        // Cost weights: Sol Medium is far cheaper per task than Gemini 4 Argon (51) in the standard band.
+        ["standard", "medium", "medium", 52],
         ["review", "medium", "high", 55],
         ["deep", "high", "max", 57],
       ],

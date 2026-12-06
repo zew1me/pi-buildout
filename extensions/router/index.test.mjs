@@ -324,7 +324,7 @@ describe("router extension", () => {
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.id, "gpt-6.2-sol");
     assert.equal(route.thinkingLevel, "medium");
-    assert.match(h.status.router ?? "", /shadow → would medium:gemini-4-argon@high/);
+    assert.match(h.status.router ?? "", /shadow → would medium:gpt-6.2-sol@medium/);
     assert.equal(route.state.lease.tier, "medium");
   });
 
@@ -335,9 +335,10 @@ describe("router extension", () => {
     assert.match(h.notes.at(-1) ?? "", /^mode: active/);
     assert.equal(h.entries.length, 0);
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
-    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/gemini-4-argon");
-    assert.equal(route.thinkingLevel, "high");
-    assert.equal(route.state.lease.route.relativeIntelligence, 51);
+    // Band cost weights rank Sol Medium ahead of the pricier Gemini 4 Argon in the standard band.
+    assert.equal(`${route.model.provider}/${route.model.id}`, "openai-codex/gpt-6.2-sol");
+    assert.equal(route.thinkingLevel, "medium");
+    assert.equal(route.state.lease.route.relativeIntelligence, 52);
     const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
     const next = await h.route({ reason: "continuation", previous, state: route.state });
     assert.equal(next.model, route.model);
@@ -439,7 +440,8 @@ describe("router extension", () => {
   });
 
   it("holds the whole quota group after a quota error and falls back across providers", async () => {
-    const h = harness({ answers: IMPLEMENT });
+    // Position order starts on opencode-go, so the fallback crosses providers.
+    const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
@@ -461,7 +463,8 @@ describe("router extension", () => {
   });
 
   it("keeps context overflow out of cooldowns during both retry and agent_end", async () => {
-    const h = harness({ answers: IMPLEMENT });
+    // Position order starts on opencode-go, so the fallback crosses providers.
+    const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
@@ -494,7 +497,8 @@ describe("router extension", () => {
   });
 
   it("keeps an unsaved cooldown when a new session starts within the save delay", async () => {
-    const h = harness({ answers: IMPLEMENT });
+    // Position order starts on opencode-go, so the fallback crosses providers.
+    const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });

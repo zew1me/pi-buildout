@@ -33,12 +33,15 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
      the last message) and a cheaper horizon cost.
    - Effort-only changes on the same model are free only for OpenAI-provided models.
 5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
-   routes at or above its minimum before going below it. Within those choices a candidate ranks by
-   `multiplier / position`; built-in tiers are ordered by ascending relative intelligence. The quota multiplier is
-   `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 % and 0.06 at 90
-   %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 % of quota, too
-   small for the context, without image input when needed, or without the scored effort in Pi's model catalog are
-   skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
+   routes at or above its minimum before going below it. Within those choices a candidate ranks by `base × multiplier`.
+   Inside the archetype's band, a route with a [cost weight](#artificial-analysis-cost-weights) uses
+   `weight ^ costExponent` (default 0.5) as its base, so each doubling of cost per task costs about the same as 55 %
+   quota use. Unweighted routes and out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending
+   relative intelligence. The quota multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused,
+   about 0.77 at 50 %, 0.33 at 80 % and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without
+   credentials, in cooldown, at or past 98 % of quota, too small for the context, without image input when needed, or
+   without the scored effort in Pi's model catalog are skipped. Pi must be able to dispatch the exact effort; a lower
+   effort does not inherit its score.
 
 | Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
 | ------------ | ------ | ---------------------------------- | --------------------- |
@@ -153,7 +156,12 @@ a mapped slug disappears and warns when a route has no cost or its intelligence 
 Snapshots are dated so they accumulate over time. They hold **derived weights only**, never Artificial Analysis values:
 for each archetype's score band, the band's cheapest route per task gets 1 and every other route is halved for each
 rounded doubling of its cost. Bands are normalized independently. `--dry-run` prints the snapshot instead of writing it;
-`--date` and `--out-dir` override the file name and folder. The weights do not change routing yet.
+`--date` and `--out-dir` override the file name and folder.
+
+The router loads the newest dated snapshot at startup and applies it in candidate order (step 5) when the decision's
+archetype band is in play: new tasks, escalations, effort pins and retries. Compaction (`direct`) requests, tier pins
+and out-of-band fallbacks keep position order. Set `"costExponent": 0` to turn cost scoring off; higher values weigh
+cost more heavily. A missing or unreadable snapshot also falls back to position order.
 
 ## Configuration
 
@@ -176,7 +184,8 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
   "quotaGroups": {
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
-  "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 }
+  "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 },
+  "costExponent": 0.5
 }
 ```
 
