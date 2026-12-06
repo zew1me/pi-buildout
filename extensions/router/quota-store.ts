@@ -10,7 +10,6 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -143,7 +142,8 @@ export class QuotaStore {
       mkdirSync(this.journalsDir, { recursive: true });
       const fd = openSync(this.journalPath, "a");
       try {
-        writeSync(fd, this.lines(pending.map((entry) => entry.event)));
+        // writeFileSync on a descriptor loops until every byte is written; a bare writeSync may stop short.
+        writeFileSync(fd, this.lines(pending.map((entry) => entry.event)));
         const { ino, size } = fstatSync(fd);
         for (const entry of pending) entry.written = { ino, offset: size };
         this.torn = false;
@@ -179,7 +179,8 @@ export class QuotaStore {
         pending = this.own.filter((entry) => !entry.written && !entry.sent);
         if (!pending.length) return;
         for (const entry of pending) entry.sent = true;
-        await handle.write(this.lines(pending.map((entry) => entry.event)));
+        // FileHandle.writeFile loops until every byte is written; a bare write may stop short.
+        await handle.writeFile(this.lines(pending.map((entry) => entry.event)));
         const { ino, size } = await handle.stat();
         for (const entry of pending) entry.written = { ino, offset: size };
         this.torn = false;
