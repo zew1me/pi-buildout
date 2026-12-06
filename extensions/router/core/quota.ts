@@ -80,7 +80,16 @@ export function normalizeQuotaState(value: unknown): QuotaState {
           Number.isFinite(entry[1].streak),
       ),
     ),
-    observed: plainObject<{ usedFraction: number; at: number }>(candidate.observed),
+    observed: Object.fromEntries(
+      Object.entries(plainObject<{ usedFraction: number; at: number } | null>(candidate.observed)).filter(
+        (entry): entry is [string, { usedFraction: number; at: number }] =>
+          typeof entry[1] === "object" &&
+          entry[1] !== null &&
+          Number.isFinite(entry[1].usedFraction) &&
+          Number.isFinite(entry[1].at) &&
+          Math.abs(entry[1].at) <= MAX_DATE_MS,
+      ),
+    ),
   };
 }
 

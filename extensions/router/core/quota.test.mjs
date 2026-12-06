@@ -197,6 +197,17 @@ describe("shared ledger merge", () => {
     assert.deepEqual(merged.observed, { g: { usedFraction: 0.5, at: 5 }, h: { usedFraction: 0.9, at: 9 } });
   });
 
+  it("drops malformed observations so a merge cannot throw on them", () => {
+    const good = { usedFraction: 0.4, at: 7 };
+    const disk = normalizeQuotaState({
+      version: 1,
+      records: [],
+      observed: { g: good, n: null, s: { usedFraction: 0.5, at: "x" }, f: { usedFraction: Infinity, at: 1 } },
+    });
+    assert.deepEqual(disk.observed, { g: good });
+    assert.deepEqual(mergeQuotaStates(state({}), disk, now).observed, { g: good });
+  });
+
   it("gives records written before ids existed stable, distinct ids", () => {
     const row = { at: 1, group: "g", key: "k", units: 1, tokens: 2 };
     const legacy = { version: 1, records: [row, { ...row }] };
