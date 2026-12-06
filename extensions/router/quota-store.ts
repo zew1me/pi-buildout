@@ -36,8 +36,8 @@ const AGGREGATE_MAINTENANCE_MS = 3_600_000;
 const SHUTDOWN_DRAIN_MS = 1_000;
 /**
  * A fully folded journal untouched this long, whose process is gone, is deleted. Past the longest quota window
- * none of its usage counts any more, so the aggregate can always be rebuilt from the journals left, plus the
- * archived legacy snapshot.
+ * none of its usage counts any more, so the aggregate can always be rebuilt from the journals left. Legacy usage
+ * is in no journal: a rebuild recovers only what the last archived snapshot holds, if it is readable.
  */
 const JOURNAL_GC_MS = QUOTA_WINDOW_MS.month + 86_400_000;
 
@@ -424,7 +424,8 @@ export class QuotaStore {
    * Imports the single-file ledger of earlier versions. The file is first renamed to a unique staging name, so
    * the snapshot imported is exactly the one archived later, even if an older process writes a new `quota.json`
    * meanwhile; that new file is staged and imported by a later fold. An aggregate rebuilt from scratch imports
-   * the archived snapshot again first: its usage was never journaled.
+   * the archived snapshot again first: its usage was never journaled. Each snapshot archived, a corrupt one
+   * included, replaces the last, so this is best effort; usage only an earlier snapshot held is not recovered.
    */
   private async foldLegacy(
     aggregate: QuotaAggregate,
