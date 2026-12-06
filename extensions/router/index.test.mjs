@@ -712,11 +712,12 @@ describe("router extension", () => {
         0,
       );
       assert.equal(usage, 3);
+      // The holder releases the lease just after its commit.
+      assert.deepEqual(
+        readdirSync(join(a.agentDir, "router", "quota")).filter((f) => f.endsWith(".tmp") || f.includes("lease")),
+        [],
+      );
     });
-    assert.deepEqual(
-      readdirSync(join(a.agentDir, "router", "quota")).filter((f) => f.endsWith(".tmp") || f.includes("lease")),
-      [],
-    );
     await c.fire("session_shutdown");
   });
 
