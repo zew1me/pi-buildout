@@ -23,6 +23,15 @@ export type JournalMark = { ino: number; offset: number };
 
 type CooldownRegister = { at: number; value: Cooldown | null };
 
+/**
+ * `importedThrough` is the newest record imported. Records near it are tracked by id, so a record with the same
+ * timestamp, or one an older process wrote a little late, is still imported once and only once.
+ */
+type LegacyProgress = { importedThrough: number; recent: Record<string, number> };
+
+/** How late an older process may write a record and still have it imported. #126 syncs every 30 s. */
+const LEGACY_LOOKBACK_MS = 3_600_000;
+
 export type QuotaAggregate = {
   version: 2;
   generation: number;
@@ -33,7 +42,7 @@ export type QuotaAggregate = {
   cooldowns: Record<string, CooldownRegister>;
   observed: Record<string, { usedFraction: number; at: number }>;
   /** Import progress for the single-file ledger that preceded the journals. */
-  legacy?: { importedThrough: number };
+  legacy?: LegacyProgress;
 };
 
 /** Largest timestamp a JavaScript Date can hold. */
@@ -163,7 +172,18 @@ export function normalizeAggregate(value: unknown): QuotaAggregate {
     usage: Array.isArray(candidate.usage) ? candidate.usage.filter(isBucket) : [],
     cooldowns: normalizeRegisters(candidate.cooldowns),
     observed: normalizeObserved(candidate.observed),
-    ...(legacy && finite(legacy.importedThrough) ? { legacy: { importedThrough: legacy.importedThrough } } : {}),
+    ...(legacy && finite(legacy.importedThrough)
+      ? {
+          legacy: {
+            importedThrough: legacy.importedThrough,
+            recent: Object.fromEntries(
+              Object.entries(object(legacy.recent) ?? {}).filter((entry): entry is [string, number] =>
+                finite(entry[1]),
+              ),
+            ),
+          },
+        }
+      : {}),
   };
 }
 
@@ -285,47 +305,73 @@ export function parseJournal(bytes: Uint8Array, offset: number): { events: Quota
   return { events, end: offset + last + 1 };
 }
 
-function legacyRecord(value: unknown, index: number): UsageEvent | undefined {
-  const record = object(value);
-  if (!record || !finite(record.at) || typeof record.group !== "string" || typeof record.key !== "string") {
-    return undefined;
+/** Records written before ids existed get the same content-derived id #126 gave them. */
+function legacyRecords(records: readonly unknown[]): UsageEvent[] {
+  const seen = new Map<string, number>();
+  const events: UsageEvent[] = [];
+  for (const value of records) {
+    const record = object(value);
+    if (!record || !timestamp(record.at) || typeof record.group !== "string" || typeof record.key !== "string") {
+      continue;
+    }
+    if (!finite(record.units) || !finite(record.tokens)) continue;
+    let id = typeof record.id === "string" && record.id ? record.id : undefined;
+    if (!id) {
+      const content = `${String(record.at)}:${record.key}:${String(record.tokens)}`;
+      const ordinal = seen.get(content) ?? 0;
+      seen.set(content, ordinal + 1);
+      id = `${content}:${String(ordinal)}`;
+    }
+    events.push({
+      t: "usage",
+      id,
+      at: record.at,
+      group: record.group,
+      key: record.key,
+      units: record.units,
+      tokens: record.tokens,
+    });
   }
-  if (!finite(record.units) || !finite(record.tokens)) return undefined;
-  return {
-    t: "usage",
-    id: typeof record.id === "string" ? record.id : `legacy:${String(index)}`,
-    at: record.at,
-    group: record.group,
-    key: record.key,
-    units: record.units,
-    tokens: record.tokens,
-  };
+  return events;
+}
+
+/** Ids of imported records within the lookback of the newest, old and new. */
+function recentLegacyIds(
+  previous: Readonly<Record<string, number>>,
+  events: readonly QuotaEvent[],
+  importedThrough: number,
+): Record<string, number> {
+  const floor = importedThrough - LEGACY_LOOKBACK_MS;
+  const recent: Record<string, number> = {};
+  for (const [id, recordAt] of Object.entries(previous)) if (recordAt > floor) recent[id] = recordAt;
+  for (const event of events) if (event.t === "usage" && event.at > floor) recent[event.id] = event.at;
+  return recent;
 }
 
 /**
- * Events from the single-file ledger (`quota.json`, version 1) that predates the journals: records newer
- * than `importedThrough`, and, on the first import only, its cooldowns as of `at`.
+ * Events from the single-file ledger (`quota.json`, version 1) that predates the journals: records not imported
+ * before, and, on the first import only, its cooldowns as of `at`.
  */
 export function legacyQuotaEvents(
   value: unknown,
-  importedThrough: number | undefined,
+  progress: LegacyProgress | undefined,
   at: number,
-): { events: QuotaEvent[]; through: number } | undefined {
+): { events: QuotaEvent[]; progress: LegacyProgress } | undefined {
   const legacy = object(value);
   if (legacy?.version !== 1 || !Array.isArray(legacy.records)) return undefined;
-  const events: QuotaEvent[] = legacy.records
-    .map(legacyRecord)
-    .filter(
-      (record): record is UsageEvent => !!record && (importedThrough === undefined || record.at > importedThrough),
-    );
+  const floor = progress ? progress.importedThrough - LEGACY_LOOKBACK_MS : -Infinity;
+  const events: QuotaEvent[] = legacyRecords(legacy.records).filter(
+    (record) => record.at > floor && !(progress && record.id in progress.recent),
+  );
   // Reduced rather than spread: a month of records can exceed the argument limit.
-  const newest = events.reduce((max, event) => Math.max(max, event.at), importedThrough ?? -Infinity);
-  const through = Number.isFinite(newest) ? newest : at;
-  if (importedThrough === undefined) {
+  const newest = events.reduce((max, event) => Math.max(max, event.at), progress?.importedThrough ?? -Infinity);
+  const importedThrough = Number.isFinite(newest) ? newest : at;
+  const recent = recentLegacyIds(progress?.recent ?? {}, events, importedThrough);
+  if (!progress) {
     for (const [key, cooldown] of Object.entries(object(legacy.cooldowns) ?? {})) {
       const value = cooldownValue(cooldown);
       if (value) events.push({ t: "cooldown", at, key, value });
     }
   }
-  return { events, through };
+  return { events, progress: { importedThrough, recent } };
 }
