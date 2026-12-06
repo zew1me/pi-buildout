@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { QUOTA_WINDOWS, QUOTA_WINDOW_MS, quotaGroupFor } from "./config.ts";
 import type { RouterConfig } from "./config.ts";
 import { routeKey } from "./types.ts";
@@ -5,10 +6,11 @@ import type { RouteRef } from "./types.ts";
 
 /**
  * Local quota ledger. Neither OpenCode Go nor ChatGPT/Codex exposes remaining quota, so usage is
- * approximated from requests the router saw, weighted by configured per-model request cost, and
- * corrected by provider signals (rate-limit headers, quota errors) whenever they appear.
+ * approximated from every response Pi processes on this machine received, weighted by configured per-model
+ * request cost, and corrected by provider signals (rate-limit headers, quota errors) whenever they appear.
+ * Processes share one file and merge it best effort, so records carry an id.
  */
-type UsageRecord = { at: number; group: string; key: string; units: number; tokens: number };
+type UsageRecord = { id: string; at: number; group: string; key: string; units: number; tokens: number };
 
 export type Cooldown = { until: number; streak: number; reason: string };
 
@@ -33,7 +35,7 @@ export function emptyQuotaState(): QuotaState {
   return { version: 1, records: [], cooldowns: {}, observed: {} };
 }
 
-function isUsageRecord(value: unknown): value is UsageRecord {
+function isUsageRecord(value: unknown): value is Omit<UsageRecord, "id"> & { id?: unknown } {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   return (
@@ -49,13 +51,25 @@ function plainObject<T>(value: unknown): Record<string, T> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, T>) : {};
 }
 
+/** Records written before ids existed get a stable id from their content and occurrence. */
+function withIds(records: (Omit<UsageRecord, "id"> & { id?: unknown })[]): UsageRecord[] {
+  const seen = new Map<string, number>();
+  return records.map((record) => {
+    if (typeof record.id === "string" && record.id) return { ...record, id: record.id };
+    const content = `${String(record.at)}:${record.key}:${String(record.tokens)}`;
+    const ordinal = seen.get(content) ?? 0;
+    seen.set(content, ordinal + 1);
+    return { ...record, id: `${content}:${String(ordinal)}` };
+  });
+}
+
 export function normalizeQuotaState(value: unknown): QuotaState {
   if (typeof value !== "object" || value === null) return emptyQuotaState();
   const candidate = value as Record<string, unknown>;
   if (candidate.version !== 1 || !Array.isArray(candidate.records)) return emptyQuotaState();
   return {
     version: 1,
-    records: candidate.records.filter(isUsageRecord),
+    records: withIds(candidate.records.filter(isUsageRecord)),
     cooldowns: Object.fromEntries(
       Object.entries(plainObject<Cooldown | null>(candidate.cooldowns)).filter(
         (entry): entry is [string, Cooldown] =>
@@ -66,7 +80,16 @@ export function normalizeQuotaState(value: unknown): QuotaState {
           Number.isFinite(entry[1].streak),
       ),
     ),
-    observed: plainObject<{ usedFraction: number; at: number }>(candidate.observed),
+    observed: Object.fromEntries(
+      Object.entries(plainObject<{ usedFraction: number; at: number } | null>(candidate.observed)).filter(
+        (entry): entry is [string, { usedFraction: number; at: number }] =>
+          typeof entry[1] === "object" &&
+          entry[1] !== null &&
+          Number.isFinite(entry[1].usedFraction) &&
+          Number.isFinite(entry[1].at) &&
+          Math.abs(entry[1].at) <= MAX_DATE_MS,
+      ),
+    ),
   };
 }
 
@@ -83,10 +106,11 @@ function modelWeight(config: RouterConfig, route: Pick<RouteRef, "provider" | "m
 export function recordUsage(
   state: QuotaState,
   config: RouterConfig,
-  entry: { now: number; provider: string; modelId: string; tokens: number },
+  entry: { now: number; provider: string; modelId: string; tokens: number; id?: string },
 ): QuotaState {
   const horizon = entry.now - QUOTA_WINDOW_MS.month;
   const record: UsageRecord = {
+    id: entry.id ?? randomUUID(),
     at: entry.now,
     group: quotaGroupFor(config, entry.provider),
     key: routeKey(entry),
@@ -234,4 +258,73 @@ export function parseRateLimitUsedFraction(headers: Record<string, string>): num
     }
   }
   return fraction;
+}
+
+function mergeCooldowns(
+  local: Readonly<Record<string, Cooldown>>,
+  other: Readonly<Record<string, Cooldown>>,
+  synced: Readonly<Record<string, number>>,
+): Record<string, Cooldown> {
+  const cooldowns: Record<string, Cooldown> = {};
+  for (const [key, ours] of Object.entries(local)) {
+    // Gone from the file though unchanged here since the last merge: another process cleared it.
+    if (key in other || synced[key] !== ours.until) cooldowns[key] = ours;
+  }
+  for (const [key, theirs] of Object.entries(other)) {
+    const ours = local[key];
+    if (!ours) {
+      if (synced[key] !== theirs.until) cooldowns[key] = theirs;
+    } else if (theirs.until > ours.until) cooldowns[key] = theirs;
+  }
+  return cooldowns;
+}
+
+/**
+ * Merges another process's ledger (read from disk) into this one. Records are a union by id within the
+ * longest window. `synced` is each cooldown's `until` at the last merge: a cooldown one side cleared since then
+ * stays cleared unless the other side renewed it; otherwise the later `until` wins. Observations keep the newest.
+ */
+export function mergeQuotaStates(
+  local: QuotaState,
+  other: QuotaState,
+  now: number,
+  synced: Readonly<Record<string, number>> = {},
+): QuotaState {
+  const horizon = now - QUOTA_WINDOW_MS.month;
+  const records = new Map<string, UsageRecord>();
+  for (const record of [...other.records, ...local.records]) if (record.at >= horizon) records.set(record.id, record);
+  const cooldowns = mergeCooldowns(local.cooldowns, other.cooldowns, synced);
+  const observed = { ...local.observed };
+  for (const [group, value] of Object.entries(other.observed)) {
+    if ((observed[group]?.at ?? -Infinity) < value.at) observed[group] = value;
+  }
+  return {
+    version: 1,
+    records: [...records.values()].sort((a, b) => a.at - b.at),
+    cooldowns,
+    observed,
+  };
+}
+
+/**
+ * The cooldown baseline after a merge, whether or not the write that follows succeeds. A key advances to the
+ * merged value only where the file already holds that value (or neither side holds it); a key that differs is a
+ * local change not yet written, so it keeps its old baseline until a write lands.
+ */
+export function syncedBaseline(
+  previous: Readonly<Record<string, number>>,
+  merged: Readonly<Record<string, number>>,
+  disk: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const baseline: Record<string, number> = {};
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(merged), ...Object.keys(disk)])) {
+    const value = merged[key] === disk[key] ? merged[key] : previous[key];
+    if (value !== undefined) baseline[key] = value;
+  }
+  return baseline;
+}
+
+/** Cooldown `until` per key: the view a later merge compares against to tell local clears from remote news. */
+export function cooldownSnapshot(state: QuotaState): Record<string, number> {
+  return Object.fromEntries(Object.entries(state.cooldowns).map(([key, cooldown]) => [key, cooldown.until]));
 }
