@@ -135,12 +135,25 @@ describe("quota store", () => {
     assert.equal(count(a), 3);
   });
 
+  it("keeps a dead process's journal while its usage can still count", async () => {
+    const { dir, store } = setup();
+    const journal = join(dir, "journals", "999999-recent.jsonl");
+    mkdirSync(join(dir, "journals"), { recursive: true });
+    writeFileSync(journal, `${JSON.stringify(usage("1"))}\n`);
+    const old = (Date.now() - 2 * 86_400_000) / 1000;
+    utimesSync(journal, old, old);
+    const a = store("a");
+    await a.refresh();
+    await a.refresh();
+    assert.ok(existsSync(journal));
+  });
+
   it("collects fully folded journals of exited processes", async () => {
     const { dir, store, aggregate } = setup();
     const journal = join(dir, "journals", "999999-gone.jsonl");
     mkdirSync(join(dir, "journals"), { recursive: true });
     writeFileSync(journal, `${JSON.stringify(usage("1"))}\n`);
-    const old = (Date.now() - 2 * 86_400_000) / 1000;
+    const old = (Date.now() - 32 * 86_400_000) / 1000; // past the month window, so none of it still counts
     utimesSync(journal, old, old);
     const a = store("a");
     await a.refresh(); // folds it

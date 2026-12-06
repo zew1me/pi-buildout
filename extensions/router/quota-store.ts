@@ -23,6 +23,7 @@ import {
   quotaView,
 } from "./core/quota-ledger.ts";
 import type { JournalMark, QuotaAggregate, QuotaEvent } from "./core/quota-ledger.ts";
+import { QUOTA_WINDOW_MS } from "./core/config.ts";
 import type { QuotaState } from "./core/quota.ts";
 
 /** How long a lease holds without renewal: a fold takes milliseconds, a crash must not block others long. */
@@ -33,8 +34,11 @@ const LEASE_COMMIT_MARGIN_MS = 5_000;
 const AGGREGATE_MAINTENANCE_MS = 3_600_000;
 /** The longest shutdown waits for an append or fold already in flight. */
 const SHUTDOWN_DRAIN_MS = 1_000;
-/** A fully folded journal untouched this long, whose process is gone, is deleted. */
-const JOURNAL_GC_MS = 24 * 3_600_000;
+/**
+ * A fully folded journal untouched this long, whose process is gone, is deleted. Past the longest quota window
+ * none of its usage counts any more, so the aggregate can always be rebuilt from the journals left.
+ */
+const JOURNAL_GC_MS = QUOTA_WINDOW_MS.month + 86_400_000;
 
 /**
  * `sent`: a write carrying the event has been issued; until then shutdown may write it instead.
