@@ -34,8 +34,22 @@ function aggregate(agentDir) {
   return JSON.parse(readFileSync(join(agentDir, "router", "quota", "aggregate.json"), "utf8"));
 }
 
-/** Lets a background ledger refresh finish. */
+/** Lets a background ledger refresh finish. Only for asserting that something did not happen. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+/** Polls until `check` passes, for background ledger work that has no completion signal. @param {() => void} check */
+async function eventually(check, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
 
 /** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
 function model(provider, id, extra = {}) {
@@ -692,12 +706,13 @@ describe("router extension", () => {
     // A later process folds both journals at startup.
     const c = harness({ agentDir: a.agentDir });
     await c.fire("session_start", { reason: "startup" });
-    await settle();
-    const usage = aggregate(a.agentDir).usage.reduce(
-      (/** @type {number} */ sum, /** @type {any} */ b) => sum + b.count,
-      0,
-    );
-    assert.equal(usage, 3);
+    await eventually(() => {
+      const usage = aggregate(a.agentDir).usage.reduce(
+        (/** @type {number} */ sum, /** @type {any} */ b) => sum + b.count,
+        0,
+      );
+      assert.equal(usage, 3);
+    });
     assert.deepEqual(
       readdirSync(join(a.agentDir, "router", "quota")).filter((f) => f.endsWith(".tmp") || f.includes("lease")),
       [],
@@ -731,8 +746,7 @@ describe("router extension", () => {
     // Once the directory is writable the same instance journals it.
     chmodSync(dir, 0o700);
     await h.fire("session_start", { reason: "new" });
-    await settle();
-    assert.ok(journaled(h.agentDir).some((e) => e.key === "group:opencode-go"));
+    await eventually(() => assert.ok(journaled(h.agentDir).some((e) => e.key === "group:opencode-go")));
     await h.fire("session_shutdown");
   });
 
@@ -757,8 +771,7 @@ describe("router extension", () => {
     await h.fire("agent_end", { messages: [codexReply(1)] });
     await h.fire("session_shutdown");
     await h.fire("session_start", { reason: "new" });
-    await settle();
-    assert.equal(aggregate(h.agentDir).usage[0].count, 1);
+    await eventually(() => assert.equal(aggregate(h.agentDir).usage[0]?.count, 1));
     assert.deepEqual(h.notes, []);
     await h.fire("session_shutdown");
   });
@@ -777,9 +790,8 @@ describe("router extension", () => {
     };
     writeFileSync(legacy, JSON.stringify({ version: 1, records: [record], cooldowns: {}, observed: {} }));
     await h.fire("session_start", { reason: "startup" });
-    await settle();
+    await eventually(() => assert.ok(existsSync(`${legacy}.migrated`)));
     assert.equal(aggregate(h.agentDir).usage[0].count, 1);
-    assert.ok(existsSync(`${legacy}.migrated`));
     await h.fire("session_shutdown");
   });
 

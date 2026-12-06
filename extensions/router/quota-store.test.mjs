@@ -10,9 +10,11 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { QUOTA_LEASE_TTL_MS, QuotaStore } from "./quota-store.ts";
 
 const NOW = 10 * 86_400_000;
@@ -179,6 +181,43 @@ describe("quota store", () => {
         .trim()
         .split("\n").length,
       1,
+    );
+  });
+
+  it("counts every event exactly once when separate processes contend for the lease", async () => {
+    const { dir } = setup();
+    const processes = 4;
+    const rounds = 25;
+    const module = pathToFileURL(join(import.meta.dirname, "quota-store.ts")).href;
+    // Each child records and refreshes in a loop, with real time, so leases are contended and stolen for real.
+    const child = `
+      import { QuotaStore } from ${JSON.stringify(module)};
+      const store = new QuotaStore({ dir: process.argv[1], now: Date.now });
+      for (let i = 0; i < ${String(rounds)}; i++) {
+        store.record([{ t: "usage", id: process.pid + ":" + i, at: Date.now(), group: "g", key: "p/m", units: 1, tokens: 1 }]);
+        if (i % 3 === 0) await store.refresh();
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 3));
+      }
+      await store.refresh();
+      store.flushSync();
+    `;
+    const runs = Array.from(
+      { length: processes },
+      () =>
+        new Promise((resolve, reject) => {
+          const proc = spawn(process.execPath, ["--input-type=module", "-e", child, dir], { stdio: "inherit" });
+          proc.on("error", reject);
+          proc.on("exit", (code) => (code === 0 ? resolve(code) : reject(new Error(`child exited ${String(code)}`))));
+        }),
+    );
+    await Promise.all(runs);
+    const last = new QuotaStore({ dir, now: Date.now, instanceId: "final" });
+    await last.refresh();
+    assert.equal(count(last), processes * rounds);
+    assert.equal(readdirSync(join(dir, "journals")).length, processes);
+    assert.deepEqual(
+      readdirSync(dir).filter((f) => f.endsWith(".tmp") || f.endsWith(".stale") || f.endsWith(".lease")),
+      [],
     );
   });
 });

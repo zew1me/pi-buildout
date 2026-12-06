@@ -39,6 +39,14 @@ type Lease = { token: string; text: string };
 
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
 
+function sameMarks(a: Record<string, JournalMark>, b: Record<string, JournalMark>): boolean {
+  const names = Object.keys(a);
+  return (
+    names.length === Object.keys(b).length &&
+    names.every((name) => a[name]?.ino === b[name]?.ino && a[name]?.offset === b[name]?.offset)
+  );
+}
+
 function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -209,6 +217,16 @@ export class QuotaStore {
       const now = this.now();
       const journals = await this.foldJournals(base, now);
       const legacy = await this.foldLegacy(journals.aggregate, now);
+      // Nothing new: leave the file alone, so idle instances don't keep rewriting what every other one re-reads.
+      const idle =
+        base.generation > 0 &&
+        !legacy.migrated &&
+        !journals.collectable.length &&
+        sameMarks(base.journals, journals.aggregate.journals);
+      if (idle) {
+        this.aggregate = base;
+        return;
+      }
       const next = pruneAggregate({ ...legacy.aggregate, generation: base.generation + 1, writtenAt: now }, now);
       await mkdir(this.dir, { recursive: true });
       await writeFile(temp, JSON.stringify(next), "utf8");
