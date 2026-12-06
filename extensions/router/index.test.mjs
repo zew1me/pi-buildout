@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -38,6 +38,19 @@ const CATALOG = [
 /** @param {string} choice */
 function answer(choice) {
   return { type: "choice", choice, probabilities: { [choice]: 0.95 }, confidence: 0.95 };
+}
+
+/** @param {number} timestamp */
+function codexReply(timestamp) {
+  return {
+    role: "assistant",
+    provider: "openai-codex",
+    model: "gpt-6.2-sol",
+    stopReason: "stop",
+    content: [],
+    timestamp,
+    usage: { input: 10, output: 10, cacheRead: 80, cacheWrite: 0, totalTokens: 100 },
+  };
 }
 
 /**
@@ -622,6 +635,50 @@ describe("router extension", () => {
     });
     await h.fire("session_shutdown");
     assert.equal(existsSync(join(h.agentDir, "router", "quota.json")), false);
+  });
+
+  it("records usage while another model is selected, without routing side effects", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
+    await h.fire("agent_end", { messages: [codexReply(1)] });
+    await h.fire("session_shutdown");
+    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
+    assert.deepEqual(
+      quota.records.map((/** @type {any} */ r) => [r.key, r.tokens]),
+      [["openai-codex/gpt-6.2-sol", 100]],
+    );
+    assert.deepEqual(quota.cooldowns, {});
+    assert.equal(existsSync(join(h.agentDir, "router", "events.jsonl")), false);
+  });
+
+  it("merges the ledger with other processes instead of overwriting it", async () => {
+    const a = harness();
+    const b = harness();
+    const shared = join(a.agentDir, "router", "quota.json");
+    await a.fire("session_start", { reason: "startup" });
+    await a.fire("agent_end", { messages: [codexReply(1)] });
+    await a.fire("session_shutdown");
+    mkdirSync(join(b.agentDir, "router"), { recursive: true });
+    writeFileSync(join(b.agentDir, "router", "quota.json"), readFileSync(shared, "utf8"));
+    // b started before a's write landed: its in-memory ledger lacks a's record until a merge.
+    await b.fire("session_start", { reason: "startup" });
+    await b.fire("agent_end", { messages: [codexReply(2), codexReply(3)] });
+    await b.fire("session_shutdown");
+    const quota = JSON.parse(readFileSync(join(b.agentDir, "router", "quota.json"), "utf8"));
+    assert.equal(quota.records.length, 3);
+  });
+
+  it("ignores a corrupt ledger silently", async () => {
+    const h = harness();
+    mkdirSync(join(h.agentDir, "router"), { recursive: true });
+    writeFileSync(join(h.agentDir, "router", "quota.json"), "{not json");
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("agent_end", { messages: [codexReply(1)] });
+    await h.fire("session_shutdown");
+    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
+    assert.equal(quota.records.length, 1);
+    assert.deepEqual(h.notes, []);
   });
 
   it("loads the new branch's settings on /tree navigation", async () => {

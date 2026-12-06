@@ -7,7 +7,9 @@ import {
   applyCooldown,
   backoffMs,
   clearCooldowns,
+  cooldownSnapshot,
   emptyQuotaState,
+  mergeQuotaStates,
   normalizeQuotaState,
   parseRateLimitUsedFraction,
   parseRetryAfterMs,
@@ -137,5 +139,64 @@ describe("header parsing", () => {
     };
     assert.equal(parseRateLimitUsedFraction(headers), 0.9);
     assert.equal(parseRateLimitUsedFraction({}), undefined);
+  });
+});
+
+/** @param {any} partial */
+function state(partial) {
+  return { ...emptyQuotaState(), ...partial };
+}
+
+describe("shared ledger merge", () => {
+  const now = 10 * 86_400_000;
+  /** @param {string} id @param {number} at */
+  const record = (id, at = now) => ({ id, at, group: "g", key: "p/m", units: 1, tokens: 5 });
+
+  it("unions records by id and drops those older than a month", () => {
+    const merged = mergeQuotaStates(
+      state({ records: [record("a"), record("b")] }),
+      state({ records: [record("b"), record("c", now - 1), record("old", now - 31 * 86_400_000)] }),
+      now,
+    );
+    assert.deepEqual(merged.records.map((r) => r.id).sort(), ["a", "b", "c"]);
+  });
+
+  it("keeps the later cooldown and adopts cooldowns this process never saw", () => {
+    const ours = { until: now + 1_000, streak: 1, reason: "quota" };
+    const theirs = { until: now + 5_000, streak: 2, reason: "quota" };
+    const merged = mergeQuotaStates(
+      state({ cooldowns: { a: ours, b: theirs } }),
+      state({ cooldowns: { a: theirs, b: ours, c: theirs } }),
+      now,
+    );
+    assert.deepEqual(merged.cooldowns, { a: theirs, b: theirs, c: theirs });
+  });
+
+  it("keeps a local clear unless the other process set a new cooldown since", () => {
+    const old = { until: now + 1_000, streak: 1, reason: "quota" };
+    const synced = cooldownSnapshot(state({ cooldowns: { a: old, b: old } }));
+    const renewed = { ...old, until: now + 9_000 };
+    const merged = mergeQuotaStates(state({}), state({ cooldowns: { a: old, b: renewed } }), now, synced);
+    assert.deepEqual(merged.cooldowns, { b: renewed });
+  });
+
+  it("keeps the newest observation per group", () => {
+    const merged = mergeQuotaStates(
+      state({ observed: { g: { usedFraction: 0.2, at: 2 }, h: { usedFraction: 0.9, at: 9 } } }),
+      state({ observed: { g: { usedFraction: 0.5, at: 5 }, h: { usedFraction: 0.1, at: 1 } } }),
+      now,
+    );
+    assert.deepEqual(merged.observed, { g: { usedFraction: 0.5, at: 5 }, h: { usedFraction: 0.9, at: 9 } });
+  });
+
+  it("gives records written before ids existed stable, distinct ids", () => {
+    const row = { at: 1, group: "g", key: "k", units: 1, tokens: 2 };
+    const legacy = { version: 1, records: [row, { ...row }] };
+    const once = normalizeQuotaState(legacy).records.map((r) => r.id);
+    assert.equal(new Set(once).size, 2);
+    assert.deepEqual(
+      normalizeQuotaState(legacy).records.map((r) => r.id),
+      once,
+    );
   });
 });
