@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { envFile, loadApiKey } from "./artificial-analysis-key.mjs";
+import { envFile, loadApiKey, missingApiKeyMessage } from "./artificial-analysis-key.mjs";
 
 const usage = "Usage: node scripts/check-artificial-analysis.mjs [--help]";
 
@@ -28,9 +28,7 @@ function main() {
   }
 
   if (!apiKey?.trim()) {
-    console.error(
-      `check-artificial-analysis: ARTIFICIAL_ANALYSIS_API_KEY is not set. Add it to ${envFile} or export it.`,
-    );
+    console.error(`check-artificial-analysis: ${missingApiKeyMessage()}`);
     return 1;
   }
 

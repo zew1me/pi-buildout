@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { envFile, loadApiKey } from "./artificial-analysis-key.mjs";
+import { envFile, loadApiKey, missingApiKeyMessage } from "./artificial-analysis-key.mjs";
 
 const name = "fetch-artificial-analysis-costs";
 const usage = `Usage: node scripts/${name}.mjs [--date YYYY-MM-DD] [--out-dir DIR] [--dry-run] [--help]`;
@@ -204,7 +204,7 @@ async function main() {
     return 1;
   }
   if (!apiKey?.trim()) {
-    console.error(`${name}: ARTIFICIAL_ANALYSIS_API_KEY is not set. Add it to ${envFile} or export it.`);
+    console.error(`${name}: ${missingApiKeyMessage()}`);
     return 1;
   }
 
