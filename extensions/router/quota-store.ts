@@ -79,6 +79,9 @@ export class QuotaStore {
   private aggregate: QuotaAggregate = emptyAggregate();
   private writeTail: Promise<void> = Promise.resolve();
   private refreshing: Promise<void> | undefined;
+  /** Refresh requests so far, and how many the running refresh has served. */
+  private requested = 0;
+  private served = 0;
   /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
   private torn = false;
 
@@ -109,15 +112,22 @@ export class QuotaStore {
     this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
   }
 
-  /** Writes pending events, folds if the lease is free, and reloads the aggregate. Never throws. */
+  /**
+   * Writes pending events, folds if the lease is free, and reloads the aggregate. Never throws. A call made
+   * while a refresh runs gets one more run after it, since the running one may have started too early.
+   */
   async refresh(): Promise<void> {
+    this.requested += 1;
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
-      // Also retries events an earlier append failed to write.
-      this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
-      await this.writeTail;
-      await this.fold().catch(() => undefined);
-      await this.load().catch(() => undefined);
+      while (this.served < this.requested) {
+        this.served = this.requested;
+        // Also retries events an earlier append failed to write.
+        this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
+        await this.writeTail;
+        await this.fold().catch(() => undefined);
+        await this.load().catch(() => undefined);
+      }
     })().finally(() => {
       this.refreshing = undefined;
     });
