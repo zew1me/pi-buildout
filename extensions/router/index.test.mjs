@@ -1,0 +1,507 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import routerExtension from "./index.ts";
+import { JsonlTelemetry } from "./telemetry.ts";
+
+/** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
+function model(provider, id, extra = {}) {
+  return {
+    provider,
+    id,
+    contextWindow: 200_000,
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 1.25 },
+    ...extra,
+  };
+}
+
+const CATALOG = [
+  model("openai-codex", "gpt-6.2-sol", {
+    cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+    thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+  }),
+  model("openai-codex", "gpt-6.2-astra", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
+  model("openai-codex", "gpt-6.1-sol"),
+  model("openai-codex", "gpt-6.1-terra"),
+  model("openai-codex", "gpt-6-luna", { cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.1 } }),
+  model("opencode-go", "gemini-4-argon"),
+  model("opencode-go", "deepseek-v4.1-flash", { thinkingLevelMap: { max: "max" } }),
+  model("opencode-go", "hy4", { thinkingLevelMap: { max: null } }),
+  model("opencode", "muse-ember-1.0", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
+];
+
+/** @param {string} choice */
+function answer(choice) {
+  return { type: "choice", choice, probabilities: { [choice]: 0.95 }, confidence: 0.95 };
+}
+
+/**
+ * @param {{ answers?: Record<string, any>, authed?: string[], now?: () => number }} [options]
+ * @returns {any}
+ */
+function harness(options = {}) {
+  const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+  const authed = new Set(options.authed ?? ["openai-codex", "opencode-go", "opencode"]);
+  /** @type {Record<string, Function[]>} */
+  const handlers = {};
+  /** @type {any} */
+  let virtualModel;
+  /** @type {any} */
+  let command;
+  /** @type {any[]} */
+  const entries = [];
+  /** @type {Record<string, string | undefined>} */
+  const status = {};
+  /** @type {string[]} */
+  const notes = [];
+  let classifyCalls = 0;
+  const pi = {
+    registerVirtualModel: (/** @type {any} */ definition) => {
+      virtualModel = definition;
+    },
+    registerCommand: (/** @type {string} */ name, /** @type {any} */ options) => {
+      command = { name, ...options };
+    },
+    on: (/** @type {string} */ event, /** @type {Function} */ handler) => {
+      (handlers[event] ??= []).push(handler);
+    },
+    appendEntry: (/** @type {string} */ customType, /** @type {any} */ data) => {
+      entries.push({ type: "custom", customType, data });
+    },
+  };
+  const ctx = {
+    cwd: agentDir,
+    model: { provider: "router", id: "auto" },
+    getContextUsage: () => ({ tokens: 30_000, contextWindow: 200_000, percent: 15 }),
+    ui: {
+      setStatus: (/** @type {string} */ key, /** @type {string | undefined} */ text) => {
+        status[key] = text;
+      },
+      notify: (/** @type {string} */ message) => notes.push(message),
+    },
+    sessionManager: { getBranch: () => entries },
+    modelRegistry: {
+      find: (/** @type {string} */ provider, /** @type {string} */ id) =>
+        CATALOG.find((m) => m.provider === provider && m.id === id),
+      hasConfiguredAuth: (/** @type {any} */ m) => authed.has(m.provider),
+      getProviderAuthStatus: (/** @type {string} */ provider) => ({ configured: authed.has(provider) }),
+      findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
+        provider,
+        id,
+      }),
+      classify: async () => {
+        classifyCalls++;
+        return { stopReason: "stop", answers: options.answers ?? {} };
+      },
+      streamSimple: () => ({ result: async () => ({ stopReason: "error", errorMessage: "unused", content: [] }) }),
+    },
+  };
+  routerExtension(/** @type {any} */ (pi), { agentDir, env: {}, now: options.now ?? (() => 1_000_000_000) });
+  const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
+    for (const handler of handlers[event] ?? []) await handler(payload, ctx);
+  };
+  return {
+    agentDir,
+    ctx,
+    entries,
+    status,
+    notes,
+    fire,
+    get classifyCalls() {
+      return classifyCalls;
+    },
+    virtualModel: () => virtualModel,
+    command: () => command,
+    /** @param {Record<string, any>} request */
+    route: (request) => virtualModel.route({ thinkingLevel: "off", messages: [], ...request }, ctx),
+    /** @param {string} text */
+    user: (text) => [{ role: "user", content: text }],
+  };
+}
+
+const IMPLEMENT = {
+  intent: answer("implement"),
+  horizon: answer("multi_step"),
+  risk: answer("low"),
+  continuity: answer("new"),
+};
+
+describe("router extension", () => {
+  it("registers router/auto and /route", () => {
+    const h = harness();
+    assert.equal(h.virtualModel().provider, "router");
+    assert.equal(h.virtualModel().id, "auto");
+    assert.equal(h.command().name, "route");
+  });
+
+  it("only downgrades the session that started the failed telemetry write", async (t) => {
+    const h = harness();
+    /** @type {{ fail?: () => void }} */
+    const previousWrite = {};
+    /** @type {Promise<boolean>} */
+    let write = new Promise((resolve) => {
+      previousWrite.fail = () => resolve(false);
+    });
+    const append = t.mock.method(JsonlTelemetry.prototype, "append", () => write);
+
+    await h.fire("session_start", { reason: "startup" });
+    const pendingCommand = h.command().handler("active", h.ctx);
+    assert.equal(append.mock.callCount(), 1);
+
+    await h.fire("session_shutdown");
+    h.entries.length = 0;
+    await h.fire("session_start", { reason: "new" });
+    write = Promise.resolve(true);
+    await h.command().handler("active", h.ctx);
+
+    assert.ok(previousWrite.fail);
+    previousWrite.fail();
+    await pendingCommand;
+    assert.doesNotMatch(h.notes.join("\n"), /telemetry write failed/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: active/);
+
+    write = Promise.resolve(false);
+    await h.command().handler("pin high", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /telemetry write failed; switched to shadow mode/);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: shadow/);
+  });
+
+  it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("shadow", h.ctx);
+    assert.deepEqual(h.entries.at(-1)?.data, { mode: "shadow", pin: {} });
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(route.model.id, "gpt-6.2-sol");
+    assert.equal(route.thinkingLevel, "medium");
+    assert.match(h.status.router ?? "", /shadow → would medium:gemini-4-argon@high/);
+    assert.equal(route.state.lease.tier, "medium");
+  });
+
+  it("applies decisions by default and keeps continuations on the previous model", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: active/);
+    assert.equal(h.entries.length, 0);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/gemini-4-argon");
+    assert.equal(route.thinkingLevel, "high");
+    assert.equal(route.state.lease.route.relativeIntelligence, 51);
+    const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
+    const next = await h.route({ reason: "continuation", previous, state: route.state });
+    assert.equal(next.model, route.model);
+    assert.deepEqual(next.state, { version: 1, lease: { ...route.state.lease, lastMessageAt: 1_000_000_000 } });
+  });
+
+  it("restarts the cache clock on tool-call continuations without re-routing", async () => {
+    let clock = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, now: () => clock });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const previous = { model: route.model, thinkingLevel: route.thinkingLevel };
+    clock += 10 * 60_000;
+    const next = await h.route({ reason: "continuation", previous, state: route.state });
+    assert.equal(next.model, route.model);
+    assert.equal(next.thinkingLevel, route.thinkingLevel);
+    assert.deepEqual(next.state.lease, { ...route.state.lease, lastMessageAt: clock });
+  });
+
+  it("honors an explicit shadow override when resuming a session", async () => {
+    const h = harness();
+    h.entries.push({ type: "custom", customType: "router-settings", data: { mode: "shadow", pin: {} } });
+    await h.fire("session_start", { reason: "resume" });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: shadow/);
+  });
+
+  it("restores session settings from the branch", async () => {
+    const h = harness();
+    h.entries.push({
+      type: "custom",
+      customType: "router-settings",
+      data: { mode: "active", pin: { tier: "high", effort: "xhigh" } },
+    });
+    await h.fire("session_start", { reason: "resume" });
+    const route = await h.route({ reason: "user", messages: h.user("hi") });
+    assert.equal(route.model.id, "gpt-6.2-astra");
+    assert.equal(route.thinkingLevel, "xhigh");
+  });
+
+  it("routes compaction requests to the cheapest tier", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "direct" });
+    assert.equal(route.model.id, "gpt-6-luna");
+    assert.equal(route.thinkingLevel, "low");
+  });
+
+  it("does not dispatch a scored effort unsupported by the registry", async () => {
+    const h = harness({
+      answers: { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") },
+      authed: ["opencode-go", "openai-codex"],
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("research this feature") });
+    assert.equal(route.model.id, "gpt-6.1-terra");
+    assert.equal(route.thinkingLevel, "medium");
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/hy4@max \(effort unavailable\)/);
+  });
+
+  it("reports the effective effort when Pi would clamp an unscored route or fallback", async () => {
+    const h = harness({ authed: ["opencode-go"] });
+    writeFileSync(
+      join(h.agentDir, "router.json"),
+      JSON.stringify({
+        mode: "active",
+        tiers: { micro: [{ provider: "opencode-go", modelId: "hy4", effort: "max" }] },
+      }),
+    );
+    await h.fire("session_start", { reason: "startup" });
+    const direct = await h.route({ reason: "direct" });
+    assert.equal(direct.model.id, "hy4");
+    assert.equal(direct.thinkingLevel, "high");
+
+    const previous = model("opencode-go", "non-reasoning", { reasoning: false });
+    const fallback = harness({ authed: [] });
+    await fallback.fire("session_start", { reason: "startup" });
+    const route = await fallback.route({ reason: "direct", previous: { model: previous } });
+    assert.equal(route.model, previous);
+    assert.equal(route.thinkingLevel, "off");
+  });
+
+  it("holds the whole quota group after a quota error and falls back across providers", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    assert.equal(retry.model.provider, "openai-codex");
+    assert.equal(retry.thinkingLevel, "medium");
+    assert.equal(retry.state.lease.route.relativeIntelligence, 52);
+    await h.fire("session_shutdown");
+    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
+    assert.ok(quota.cooldowns["group:opencode-go"]);
+  });
+
+  it("keeps context overflow out of cooldowns during both retry and agent_end", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const overflow = {
+      role: "assistant",
+      provider: first.model.provider,
+      model: first.model.id,
+      stopReason: "error",
+      errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
+      timestamp: 1,
+      usage: { input: 0, cacheRead: 0, totalTokens: 0 },
+    };
+    await h.fire("agent_end", { messages: [overflow] });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /cooldowns:/);
+
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: { model: first.model, thinkingLevel: first.thinkingLevel, message: overflow },
+    });
+    assert.equal(retry.model, first.model);
+    assert.equal(retry.thinkingLevel, first.thinkingLevel);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /cooldowns:/);
+
+    await h.fire("agent_end", { messages: [{ ...overflow, timestamp: 2, errorMessage: "gateway timeout" }] });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /cooldowns: opencode-go\/gemini-4-argon/);
+  });
+
+  it("keeps an unsaved cooldown when a new session starts within the save delay", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    await h.fire("session_start", { reason: "new" });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
+  });
+
+  it("drops candidates without credentials and reports them", async () => {
+    const h = harness({ answers: IMPLEMENT, authed: ["openai-codex"] });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(route.model.provider, "openai-codex");
+    await h.command().handler("", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /opencode-go\/gemini-4-argon@high \(no credentials\)/);
+    assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
+  });
+
+  it("reuses the classification started by the input hook", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("input", { text: "add a retry flag across the client", source: "interactive" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(h.classifyCalls, 1);
+  });
+
+  it("skips the classifier when the rules pre-pass settles the turn", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: first.state },
+    });
+    const calls = h.classifyCalls;
+    await h.fire("input", { text: "go ahead", source: "interactive" });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(h.classifyCalls, calls);
+    assert.equal(next.state.lease.taskId, first.state.lease.taskId);
+  });
+
+  it("writes JSONL route events without prompt text", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("secret prompt text") });
+    const path = join(h.agentDir, "router", "events.jsonl");
+    for (
+      let attempt = 0;
+      attempt < 100 && !(existsSync(path) && readFileSync(path, "utf8").includes('"kind":"route"'));
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const log = readFileSync(path, "utf8");
+    assert.match(log, /"kind":"route"/);
+    assert.doesNotMatch(log, /secret prompt text/);
+  });
+
+  it("logs classifier failures as fixed kinds, never raw error text", async () => {
+    const h = harness();
+    h.ctx.modelRegistry.classify = async () => ({
+      stopReason: "error",
+      errorMessage: "429 echo: secret prompt",
+      answers: {},
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("secret prompt") });
+    const path = join(h.agentDir, "router", "events.jsonl");
+    // appendFile can create the file before the line lands: wait for the line itself.
+    for (
+      let attempt = 0;
+      attempt < 100 && !(existsSync(path) && readFileSync(path, "utf8").includes('"kind":"route"'));
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const log = readFileSync(path, "utf8");
+    assert.match(log, /"failure":"rate_limit"/);
+    assert.doesNotMatch(log, /secret prompt/);
+  });
+
+  it("only counts repeated tool errors and intervening edits while router/auto is selected", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const error = { toolName: "bash", isError: true, content: [{ type: "text", text: "compile failed" }] };
+    const edit = { toolName: "edit", isError: false, content: [] };
+    const resume = () => h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+
+    h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
+    for (const result of [error, edit, error]) await h.fire("tool_result", result);
+    h.ctx.model = { provider: "router", id: "auto" };
+    assert.equal((await resume()).state.lease.tier, "medium");
+
+    for (const result of [error, edit, error]) await h.fire("tool_result", result);
+    assert.equal((await resume()).state.lease.tier, "high");
+  });
+
+  it("ignores provider responses while another model is selected", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
+    await h.fire("after_provider_response", {
+      status: 200,
+      headers: { "x-ratelimit-limit-requests": "10", "x-ratelimit-remaining-requests": "0" },
+    });
+    await h.fire("session_shutdown");
+    assert.equal(existsSync(join(h.agentDir, "router", "quota.json")), false);
+  });
+
+  it("loads the new branch's settings on /tree navigation", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("pin high", h.ctx);
+    h.entries.length = 0;
+    await h.fire("session_tree", {});
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /pin: auto\/auto/);
+  });
+
+  it("reads project config from .pi/router.json", async () => {
+    const h = harness();
+    const projectDir = join(h.agentDir, ".pi");
+    (await import("node:fs")).mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(projectDir, "router.json"),
+      JSON.stringify({
+        mode: "active",
+        tiers: { micro: [{ provider: "opencode-go", modelId: "deepseek-v4.1-flash", effort: "max" }] },
+      }),
+    );
+    await h.fire("session_start", { reason: "startup" });
+    const route = await h.route({ reason: "direct" });
+    assert.equal(route.model.id, "deepseek-v4.1-flash");
+  });
+});
+
+describe("Pi contract canary", () => {
+  it("still exposes the APIs the router relies on", () => {
+    const root = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))));
+    const virtualModels = readFileSync(join(root, "dist/core/virtual-models.d.ts"), "utf8");
+    assert.match(virtualModels, /ModelRouteReason = "user" \| "continuation" \| "retry" \| "direct"/);
+    assert.match(virtualModels, /failed\?:/);
+    const registry = readFileSync(join(root, "dist/core/model-registry.d.ts"), "utf8");
+    assert.match(registry, /classify\(model: ClassifierModel/);
+    assert.match(registry, /findOfType</);
+    assert.match(registry, /getProviderAuthStatus\(provider: string\)/);
+    const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
+    assert.match(types, /registerVirtualModel<TState/);
+    assert.match(types, /on\(event: "after_provider_response"/);
+    assert.match(types, /streamingBehavior\?: "steer" \| "followUp"/);
+  });
+});

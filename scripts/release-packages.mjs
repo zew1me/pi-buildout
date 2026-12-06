@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 export const REGISTRY = "https://registry.npmjs.org/";
+// Router publication is paused; its package manifest is private until explicitly re-enabled.
 export const PACKAGE_KINDS = ["clear", "effort", "markdown-backlinks", "subagents", "skills-patch"];
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 

@@ -18,6 +18,10 @@ installed by the checkout installer before loading the corresponding npm package
 patch package is separate: installing it does not modify Pi. Its CLI patches only an exactly supported Pi baseline,
 never installs extensions, and needs Bash, Node, `patch`, and a SHA-256 utility (as does the checkout installer).
 
+The router package is private and excluded from automated release for now. The Artificial Analysis credential check is a
+checkout-only script and is not packaged. Re-enabling router publication requires removing its private flag and
+restoring it to `PACKAGE_KINDS` in `scripts/release-packages.mjs`.
+
 ## Release policy
 
 The `quality` workflow in `.github/workflows/check.yml` runs checks and packs all five packages for pull requests and
@@ -79,9 +83,9 @@ These are human/admin actions, not performed by CI or repository setup:
      --registry https://registry.npmjs.org/ --access public --tag latest --ignore-scripts
    ```
 
-   Repeat for the other four reviewed archives. Use the appropriate prerelease tag if bootstrapping a prerelease. This
-   is a real public write; version contents cannot be replaced. A dummy placeholder at the same version will conflict
-   with CI's archive-integrity check.
+   Repeat for the other reviewed archives. Use the appropriate prerelease tag if bootstrapping a prerelease. This is a
+   real public write; version contents cannot be replaced. A dummy placeholder at the same version will conflict with
+   CI's archive-integrity check.
 
 3. Create/protect the GitHub environment **`npm`**, restricted to `main`; optionally require reviewer approval. Protect
    `main` with required quality checks and reviews of manifests, staging scripts, and workflows.
