@@ -81,8 +81,9 @@ ledger into a usage fraction. OpenAI `x-ratelimit-*` headers and quota or rate-l
 
 ## Modes and commands
 
-The router starts in **shadow** mode: it classifies and logs what it would do, but dispatches the baseline route
-(`openai-codex/gpt-6.2-sol` at medium effort) and shows the would-be route in the status line.
+Selecting `router/auto` applies routing decisions by default (**active** mode). Use `/route shadow` to classify and log
+decisions without applying them. Shadow mode dispatches the baseline (`openai-codex/gpt-6.2-sol` at medium effort) and
+shows the would-be route in the status line.
 
 | Command                       | Effect                                                          |
 | ----------------------------- | --------------------------------------------------------------- |

@@ -176,6 +176,8 @@ describe("router extension", () => {
   it("dispatches the baseline in shadow mode and shows the would-be route", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("shadow", h.ctx);
+    assert.deepEqual(h.entries.at(-1)?.data, { mode: "shadow", pin: {} });
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(route.model.id, "gpt-6.2-sol");
     assert.equal(route.thinkingLevel, "medium");
@@ -183,11 +185,12 @@ describe("router extension", () => {
     assert.equal(route.state.lease.tier, "medium");
   });
 
-  it("applies decisions in active mode and keeps continuations on the previous model", async () => {
+  it("applies decisions by default and keeps continuations on the previous model", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
-    await h.command().handler("active", h.ctx);
-    assert.deepEqual(h.entries.at(-1)?.data, { mode: "active", pin: {} });
+    await h.command().handler("", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: active/);
+    assert.equal(h.entries.length, 0);
     const route = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(`${route.model.provider}/${route.model.id}`, "opencode-go/gemini-4-argon");
     assert.equal(route.thinkingLevel, "high");
