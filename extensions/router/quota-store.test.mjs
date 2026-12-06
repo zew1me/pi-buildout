@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { QUOTA_LEASE_TTL_MS, QuotaStore } from "./quota-store.ts";
+
+const NOW = 10 * 86_400_000;
+const now = () => NOW;
+
+/** @param {string} id @returns {import("./core/quota-ledger.ts").QuotaEvent} */
+const usage = (id) => ({ t: "usage", id, at: NOW, group: "g", key: "p/m", units: 1, tokens: 5 });
+
+/** @param {QuotaStore} store */
+const count = (store) => store.view().usage.reduce((sum, b) => sum + b.count, 0);
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), "quota-store-"));
+  const dir = join(root, "quota");
+  /** @param {string} instanceId */
+  const store = (instanceId) => new QuotaStore({ dir, now, legacyPath: join(root, "quota.json"), instanceId });
+  const aggregate = () => JSON.parse(readFileSync(join(dir, "aggregate.json"), "utf8"));
+  return { root, dir, store, aggregate };
+}
+
+describe("quota store", () => {
+  it("shares usage between instances without counting anything twice", async () => {
+    const { store, aggregate } = setup();
+    const a = store("a");
+    const b = store("b");
+    a.record([usage("1")]);
+    b.record([usage("2"), usage("3")]);
+    assert.equal(count(a), 1); // own events count before any file work
+    await a.refresh();
+    await b.refresh();
+    await a.refresh();
+    assert.equal(count(a), 3);
+    assert.equal(count(b), 3);
+    assert.equal(aggregate().usage[0].count, 3);
+    // Folding again finds nothing new.
+    await b.refresh();
+    await a.refresh();
+    assert.equal(count(a), 3);
+    a.record([usage("4")]);
+    assert.equal(count(a), 4);
+    await a.refresh();
+    assert.equal(count(a), 4);
+  });
+
+  it("skips folding while another instance holds the lease, and never waits", async () => {
+    const { dir, store } = setup();
+    mkdirSync(dir, { recursive: true });
+    const lease = JSON.stringify({ token: "other", expiresAt: NOW + QUOTA_LEASE_TTL_MS });
+    writeFileSync(join(dir, "aggregate.lease"), lease);
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    assert.equal(existsSync(join(dir, "aggregate.json")), false);
+    assert.equal(readFileSync(join(dir, "aggregate.lease"), "utf8"), lease);
+    assert.equal(count(a), 1);
+  });
+
+  it("takes over an expired lease and releases it after folding", async () => {
+    const { dir, store, aggregate } = setup();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "aggregate.lease"), JSON.stringify({ token: "dead", expiresAt: NOW - 1 }));
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    assert.equal(aggregate().generation, 1);
+    assert.equal(count(a), 1);
+    assert.deepEqual(
+      readdirSync(dir).filter((f) => f.includes("lease") || f.endsWith(".tmp")),
+      [],
+    );
+  });
+
+  it("treats a fresh unparseable lease as busy", async () => {
+    const { dir, store } = setup();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "aggregate.lease"), "");
+    await store("a").refresh();
+    assert.equal(existsSync(join(dir, "aggregate.json")), false);
+  });
+
+  it("counts the events after a torn line", async () => {
+    const { dir, store } = setup();
+    mkdirSync(join(dir, "journals"), { recursive: true });
+    const lines = [JSON.stringify(usage("1")), '{"t":"usa', JSON.stringify(usage("2")), ""].join("\n");
+    writeFileSync(join(dir, "journals", "1-crashed.jsonl"), lines);
+    const a = store("a");
+    await a.refresh();
+    assert.equal(count(a), 2);
+  });
+
+  it("folds a recreated journal from its start", async () => {
+    const { dir, store } = setup();
+    const journal = join(dir, "journals", "1-other.jsonl");
+    mkdirSync(join(dir, "journals"), { recursive: true });
+    writeFileSync(journal, `${JSON.stringify(usage("1"))}\n${JSON.stringify(usage("2"))}\n`);
+    const a = store("a");
+    await a.refresh();
+    rmSync(journal);
+    writeFileSync(journal, `${JSON.stringify(usage("3"))}\n`);
+    await a.refresh();
+    // A new inode, or a file shorter than its watermark, is read from the start.
+    assert.equal(count(a), 3);
+  });
+
+  it("collects fully folded journals of exited processes", async () => {
+    const { dir, store, aggregate } = setup();
+    const journal = join(dir, "journals", "999999-gone.jsonl");
+    mkdirSync(join(dir, "journals"), { recursive: true });
+    writeFileSync(journal, `${JSON.stringify(usage("1"))}\n`);
+    const old = (Date.now() - 2 * 86_400_000) / 1000;
+    utimesSync(journal, old, old);
+    const a = store("a");
+    await a.refresh(); // folds it
+    assert.ok(existsSync(journal));
+    await a.refresh(); // the committed aggregate covers it, it is old, and its process is gone
+    assert.equal(existsSync(journal), false);
+    assert.ok(aggregate().journals["999999-gone.jsonl"]);
+    await a.refresh(); // the watermark goes once the file is gone
+    assert.equal(aggregate().journals["999999-gone.jsonl"], undefined);
+    assert.equal(count(a), 1);
+  });
+
+  it("migrates the single-file ledger once, and picks up records older processes add", async () => {
+    const { root, store } = setup();
+    const legacy = {
+      version: 1,
+      records: [{ id: "x", at: NOW - 1, group: "g", key: "p/m", units: 1, tokens: 1 }],
+      cooldowns: { "group:g": { until: NOW + 60_000, streak: 0, reason: "quota" } },
+      observed: {},
+    };
+    writeFileSync(join(root, "quota.json"), JSON.stringify(legacy));
+    const a = store("a");
+    await a.refresh();
+    assert.equal(count(a), 1);
+    assert.ok(a.view().cooldowns["group:g"]);
+    assert.equal(existsSync(join(root, "quota.json")), false);
+    assert.ok(existsSync(join(root, "quota.json.migrated")));
+    // An older process rewrites its whole ledger, with one new record.
+    legacy.records.push({ id: "y", at: NOW, group: "g", key: "p/m", units: 1, tokens: 1 });
+    writeFileSync(join(root, "quota.json"), JSON.stringify(legacy));
+    await a.refresh();
+    assert.equal(count(a), 2);
+  });
+
+  it("leaves an unreadable aggregate alone", async () => {
+    const { dir, store } = setup();
+    mkdirSync(join(dir, "aggregate.json"), { recursive: true });
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    assert.ok(statSync(join(dir, "aggregate.json")).isDirectory());
+    assert.equal(count(a), 1);
+  });
+
+  it("writes pending events synchronously at shutdown", () => {
+    const { dir, store } = setup();
+    const a = store("a");
+    a.record([usage("1")]);
+    a.flushSync();
+    const [name] = readdirSync(join(dir, "journals"));
+    assert.equal(name, a.journalName);
+    assert.equal(
+      readFileSync(join(dir, "journals", a.journalName), "utf8")
+        .trim()
+        .split("\n").length,
+      1,
+    );
+  });
+});
