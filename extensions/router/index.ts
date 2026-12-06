@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
@@ -228,8 +228,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       try {
         await mkdir(dirname(quotaPath), { recursive: true });
         await writeFile(temp, json, "utf8");
+        // Synchronous, with no await between the check and the rename: shutdown's final write cannot land
+        // first and then be replaced by this older snapshot.
         if (isClosed()) return;
-        await rename(temp, quotaPath);
+        renameSync(temp, quotaPath);
         written = target;
         synced = merged;
       } finally {
