@@ -15,6 +15,14 @@ export const QUOTA_WINDOW_MS: Readonly<Record<QuotaWindow, number>> = {
   month: 30 * 86_400_000,
 };
 
+/**
+ * Who serves a provider's models. A `direct` provider is the model maker's own subscription or API (OpenAI, Anthropic
+ * through Claude Code, Google through Antigravity); a `reseller` serves other makers' models through its own gateway
+ * (OpenCode, OpenCode Go). Candidates that score exactly equal prefer `direct`.
+ */
+export type ProviderKind = "direct" | "reseller";
+const PROVIDER_KINDS: readonly ProviderKind[] = ["direct", "reseller"];
+
 type QuotaGroupConfig = {
   providers: string[];
   /** Budget per window in request units (a request costs its model weight, default 1). */
@@ -33,6 +41,8 @@ export type RouterConfig = {
   tiers: Record<Tier, RouteRef[]>;
   archetypes: Record<Archetype, ArchetypePolicy>;
   quotaGroups: Record<string, QuotaGroupConfig>;
+  /** Provider kind for tie-breaking; a provider not listed has no preference either way. */
+  providerKinds: Record<string, ProviderKind>;
   /** Relative request cost per `provider/model` (OpenCode Go "relative request allowance"). */
   modelWeights: Record<string, number>;
   classifiers: ClassifierStage[];
@@ -77,6 +87,14 @@ export const DEFAULT_CONFIG: RouterConfig = {
     // Attribute usage only; budgets and native usage polling are separate work (#134-#137).
     "claude-bridge": { providers: ["claude-bridge"], budgets: {} },
     antigravity: { providers: ["antigravity"], budgets: {} },
+  },
+  providerKinds: {
+    "openai-codex": "direct",
+    openai: "direct",
+    "claude-bridge": "direct",
+    antigravity: "direct",
+    "opencode-go": "reseller",
+    opencode: "reseller",
   },
   modelWeights: {},
   classifiers: [
@@ -261,6 +279,17 @@ function applyQuotaGroups(config: RouterConfig, value: unknown, warn: Warn): voi
   }
 }
 
+function applyProviderKinds(config: RouterConfig, value: unknown, warn: Warn): void {
+  if (!isObject(value)) {
+    warn("providerKinds must be an object");
+    return;
+  }
+  for (const [provider, kind] of Object.entries(value)) {
+    if (PROVIDER_KINDS.includes(kind as ProviderKind)) config.providerKinds[provider] = kind as ProviderKind;
+    else warn(`provider kind for ${provider} must be "direct" or "reseller"`);
+  }
+}
+
 function applyModelWeights(config: RouterConfig, value: unknown, warn: Warn): void {
   if (!isObject(value)) {
     warn("modelWeights must be an object");
@@ -308,6 +337,7 @@ const APPLIERS: Record<string, Applier> = {
   tiers: applyTiers,
   archetypes: applyArchetypes,
   quotaGroups: applyQuotaGroups,
+  providerKinds: applyProviderKinds,
   modelWeights: applyModelWeights,
   classifiers: applyClassifiers,
   classifierStageTimeoutMs: positiveSetting("classifierStageTimeoutMs"),
@@ -347,6 +377,7 @@ export function mergeConfigLayer(
     tiers: { ...base.tiers },
     archetypes: { ...base.archetypes },
     quotaGroups: { ...base.quotaGroups },
+    providerKinds: { ...base.providerKinds },
     modelWeights: { ...base.modelWeights },
   };
   const warn: Warn = (message) => {

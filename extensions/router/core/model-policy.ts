@@ -28,6 +28,7 @@ const MODEL_SET = [
   scored("openai-codex", "gpt-6-luna", "medium", 18),
   scored("opencode-go", "gpt-6-luna", "medium", 18),
   scored("opencode-go", "claude-haiku-5-5", "low", 19),
+  scored("claude-bridge", "claude-haiku-5-5", "medium", 25),
   scored("opencode-go", "mimo-v2.6-flash", "off", 27),
   scored("opencode-go", "glm-5.3-flash", "max", 28),
   scored("openai-codex", "gpt-6.1-terra", "low", 29),

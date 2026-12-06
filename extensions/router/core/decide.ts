@@ -1,6 +1,6 @@
 import { deriveArchetype, probabilityAtLeast } from "./archetype.ts";
 import type { Archetype } from "./archetype.ts";
-import type { RouterConfig } from "./config.ts";
+import type { ProviderKind, RouterConfig } from "./config.ts";
 import { costWeightKey } from "./cost-weights.ts";
 import type { TaskFeatures } from "./features.ts";
 import { hasSignificantReusableCache } from "./lease.ts";
@@ -18,6 +18,8 @@ export type Candidate = {
   index: number;
   eligible: boolean;
   exclusion?: string;
+  /** Who serves the route's provider; an exact tie prefers `direct` over `reseller`. Unset means no preference. */
+  kind?: ProviderKind;
   /** Quota tipping multiplier, 1 (unused) decaying towards 0 near exhaustion. */
   multiplier: number;
   price: Price;
@@ -82,12 +84,23 @@ function baseScore(candidate: Candidate, cost: BandCost | undefined): number {
   return weight === undefined ? 1 / (candidate.index + 1) : weight ** (cost?.exponent ?? 1);
 }
 
+/** Lower sorts first: direct providers ahead of unclassified ones ahead of resellers. */
+function kindRank(kind: ProviderKind | undefined): number {
+  if (kind === "direct") return 0;
+  return kind === "reseller" ? 2 : 1;
+}
+
 /** Eligible candidates of a tier, best first: base score (cost or position) times the quota multiplier. */
 function rankTier(candidates: readonly Candidate[], tier: Tier, cost?: BandCost): Candidate[] {
   return candidates
     .filter((candidate) => candidate.tier === tier && candidate.eligible && !isForbiddenRoute(candidate.route))
     .map((candidate) => ({ candidate, score: baseScore(candidate, cost) * candidate.multiplier }))
-    .sort((a, b) => b.score - a.score || a.candidate.index - b.candidate.index)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        kindRank(a.candidate.kind) - kindRank(b.candidate.kind) ||
+        a.candidate.index - b.candidate.index,
+    )
     .map(({ candidate }) => candidate);
 }
 

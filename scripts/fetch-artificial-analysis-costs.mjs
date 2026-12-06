@@ -55,6 +55,7 @@ export const ROUTE_SLUGS = {
   "opencode-go/glm-5.3:max": "glm-5-3",
   "opencode-go/qwen3.8-max:high": "qwen3-8-max",
   "opencode-go/grok-4.7:high": "grok-4-7-high",
+  "claude-bridge/claude-haiku-5-5:medium": "claude-haiku-5-5-medium",
   "claude-bridge/claude-haiku-5-5:high": "claude-haiku-5-5-high",
   "claude-bridge/claude-haiku-5-5:max": "claude-haiku-5-5",
   "claude-bridge/claude-sonnet-5-5:medium": "claude-sonnet-5-5-medium",

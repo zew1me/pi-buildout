@@ -5,7 +5,9 @@ import { DEFAULT_ARCHETYPE_POLICIES } from "./archetype.ts";
 import { DEFAULT_CONFIG, mergeConfigLayer, quotaGroupFor } from "./config.ts";
 import { costWeightKey } from "./cost-weights.ts";
 import { bandCost, decide, decideDirect, decideRetry, pickCandidate } from "./decide.ts";
+import { emptyQuotaState } from "./quota.ts";
 import { isForbiddenRoute, sameRoute, TIERS } from "./types.ts";
+import { buildCandidates } from "../helpers.ts";
 
 const pool = TIERS.flatMap((tier) =>
   DEFAULT_CONFIG.tiers[tier].map((route, index) => ({
@@ -93,6 +95,39 @@ describe("built-in route table invariants", () => {
         );
       }
     }
+  });
+
+  it("classifies every route's provider as direct or a reseller so ties can prefer the maker's own service", () => {
+    for (const tier of TIERS) {
+      for (const { provider } of DEFAULT_CONFIG.tiers[tier]) {
+        assert.ok(
+          ["direct", "reseller"].includes(DEFAULT_CONFIG.providerKinds[provider] ?? ""),
+          `${provider} has no kind`,
+        );
+      }
+    }
+    assert.equal(DEFAULT_CONFIG.providerKinds["opencode-go"], "reseller");
+    for (const provider of ["openai-codex", "claude-bridge", "antigravity"]) {
+      assert.equal(DEFAULT_CONFIG.providerKinds[provider], "direct", provider);
+    }
+    const { config, warnings } = mergeConfigLayer(
+      DEFAULT_CONFIG,
+      { providerKinds: { "my-proxy": "reseller", "opencode-go": "direct", bad: "cheap" } },
+      "test",
+    );
+    assert.equal(config.providerKinds["my-proxy"], "reseller");
+    assert.equal(config.providerKinds["opencode-go"], "direct");
+    assert.equal(config.providerKinds.bad, undefined);
+    assert.equal(warnings.length, 1);
+    assert.equal(DEFAULT_CONFIG.providerKinds["opencode-go"], "reseller");
+  });
+
+  it("tags every built candidate with its provider's kind", () => {
+    const registry = { find: () => undefined, hasAuth: () => false };
+    const options = { now: 0, contextTokens: 0, needsImage: false, goFraction: undefined };
+    const candidates = buildCandidates(DEFAULT_CONFIG, registry, emptyQuotaState(), options);
+    assert.ok(candidates.length > 0);
+    for (const { route, kind } of candidates) assert.equal(kind, DEFAULT_CONFIG.providerKinds[route.provider]);
   });
 
   it("gives every route's provider a quota group so usage is attributed", () => {

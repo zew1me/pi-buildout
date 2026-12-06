@@ -63,6 +63,48 @@ describe("cost weight snapshots", () => {
   });
 });
 
+/**
+ * @param {string} provider @param {"direct" | "reseller" | undefined} kind @param {"micro"|"low"|"medium"|"high"} tier
+ * @param {number} index @param {number} [multiplier]
+ */
+const route = (provider, kind, tier, index, multiplier = 1) => ({
+  ...candidate("m", index, multiplier),
+  route: { provider, modelId: "m", effort: /** @type {const} */ ("high"), relativeIntelligence: 50 },
+  tier,
+  ...(kind && { kind }),
+});
+
+describe("provider kind tie-break", () => {
+  const range = /** @type {const} */ ([40, 60]);
+  const weights = { "reseller/m:high": 1, "direct/m:high": 1, "peer/m:high": 1, "unknown/m:high": 1 };
+  const cost = { weights, exponent: 0.5 };
+
+  for (const tier of /** @type {const} */ (["micro", "low", "medium", "high"])) {
+    it(`prefers a direct provider over a reseller on an exact tie in the ${tier} tier`, () => {
+      const candidates = [route("reseller", "reseller", tier, 0), route("direct", "direct", tier, 1)];
+      assert.equal(pickCandidate(candidates, tier, range, cost)?.route.provider, "direct");
+      // The configured order decides only when kinds match.
+      const same = [route("reseller", "reseller", tier, 1), route("peer", "reseller", tier, 0)];
+      assert.equal(pickCandidate(same, tier, range, cost)?.route.provider, "peer");
+    });
+  }
+
+  it("is only a tie-break: a better score or quota multiplier still wins", () => {
+    const cheaperReseller = [route("direct", "direct", "medium", 0), route("reseller", "reseller", "medium", 1)];
+    const cheaper = { weights: { "direct/m:high": 0.5, "reseller/m:high": 1 }, exponent: 0.5 };
+    assert.equal(pickCandidate(cheaperReseller, "medium", range, cheaper)?.route.provider, "reseller");
+    const tipped = [route("direct", "direct", "medium", 0, 0.5), route("reseller", "reseller", "medium", 1)];
+    assert.equal(pickCandidate(tipped, "medium", range, cost)?.route.provider, "reseller");
+  });
+
+  it("ranks an unclassified provider between direct and reseller", () => {
+    const candidates = [route("reseller", "reseller", "medium", 0), route("unknown", undefined, "medium", 1)];
+    assert.equal(pickCandidate(candidates, "medium", range, cost)?.route.provider, "unknown");
+    candidates.push(route("direct", "direct", "medium", 2));
+    assert.equal(pickCandidate(candidates, "medium", range, cost)?.route.provider, "direct");
+  });
+});
+
 describe("band cost scoring", () => {
   const weights = { "p/cheap:high": 1, "p/pricey:high": 0.25 };
   const cost = { weights, exponent: 0.5 };

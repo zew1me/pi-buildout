@@ -41,7 +41,13 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
    multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 %
    and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 %
    of quota, too small for the context, without image input when needed, or without the scored effort in Pi's model
-   catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
+   catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score. **Ties
+   go to the maker's own service.** Every provider is tagged `direct` (the maker's own subscription or API:
+   `openai-codex`, `openai`, `claude-bridge`, `antigravity`) or `reseller` (a gateway serving other makers' models:
+   `opencode-go`, `opencode`). When two candidates in a tier score exactly the same after the quota multiplier, a
+   `direct` route is chosen over a provider with no tag, and that over a `reseller`; the configured order breaks any
+   remaining tie. This is only a tie-break: a better cost weight or quota multiplier still wins, and it applies in every
+   tier and archetype. Set your own tags with `providerKinds` in `router.json`.
 
 | Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
 | ------------ | ------ | ---------------------------------- | --------------------- |
@@ -242,6 +248,7 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
   "quotaGroups": {
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
+  "providerKinds": { "my-gateway": "reseller" },
   "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 },
   "costExponent": 0.15
 }
