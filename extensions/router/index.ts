@@ -123,6 +123,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     dir: join(routerDir, "quota"),
     legacyPath: join(routerDir, "quota.json"),
     now,
+    // Routing reads `quota`; refresh it whenever the shared aggregate is read, not only when a refresh ends.
+    onLoad: () => {
+      quota = quotaStore.view();
+    },
   });
   const goUsage = new OpenCodeUsage({ now, fetch: options.usageFetch ?? globalThis.fetch });
 
@@ -167,7 +171,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     quota = quotaStore.view();
   }
 
-  /** Folds and loads at once, so the first turn sees earlier processes' usage, then keeps refreshing. */
+  /**
+   * Starts refreshing in the background; routing never waits for it. The first refresh loads the shared
+   * aggregate before folding, so usage from earlier processes usually arrives within milliseconds, but a turn
+   * routed before then sees only this instance's own events.
+   */
   function startQuotaRefresh(): void {
     clearInterval(refreshTimer);
     void refreshQuota();

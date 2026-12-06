@@ -231,6 +231,27 @@ describe("quota store", () => {
     assert.equal(existsSync(join(dir, "aggregate.lease")), false);
   });
 
+  it("reads the shared aggregate before its first fold, and reports each load", async () => {
+    const { dir, store } = setup();
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    let loads = 0;
+    let seen = 0;
+    const b = new QuotaStore({
+      dir,
+      now,
+      instanceId: "b",
+      onLoad: () => {
+        loads += 1;
+        seen = count(b);
+      },
+    });
+    await b.refresh();
+    assert.equal(seen, 1);
+    assert.equal(loads, 2); // once before folding, once after
+  });
+
   it("writes pending events synchronously at shutdown", () => {
     const { dir, store } = setup();
     const a = store("a");
