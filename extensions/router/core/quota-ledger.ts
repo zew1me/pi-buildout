@@ -29,7 +29,7 @@ export type QuotaAggregate = {
   writtenAt: number;
   journals: Record<string, JournalMark>;
   usage: UsageBucket[];
-  /** Last-writer-wins per key; `null` records a clear so an older set elsewhere cannot revive it. */
+  /** Per key: holds keep the later `until`; `null` records a clear so an older hold elsewhere cannot revive it. */
   cooldowns: Record<string, CooldownRegister>;
   observed: Record<string, { usedFraction: number; at: number }>;
   /** Import progress for the single-file ledger that preceded the journals. */
@@ -167,21 +167,43 @@ export function normalizeAggregate(value: unknown): QuotaAggregate {
 
 type Folded = Pick<QuotaAggregate, "usage" | "cooldowns" | "observed">;
 
+/**
+ * Two holds keep the later `until`, whichever was written last: an instance that had not yet seen a week-long
+ * hold must not replace it with its own one-minute backoff. A clear wins only when it is newer than the hold.
+ * Ties go to the hold, so the result never depends on the order journals are folded in.
+ */
+function mergeCooldown(current: CooldownRegister | undefined, event: CooldownEvent): CooldownRegister {
+  if (!current) return { at: event.at, value: event.value };
+  const at = Math.max(current.at, event.at);
+  if (current.value && event.value) {
+    const later =
+      event.value.until > current.value.until ||
+      (event.value.until === current.value.until && event.value.streak > current.value.streak);
+    return { at, value: later ? event.value : current.value };
+  }
+  if (event.at !== current.at) return event.at > current.at ? { at, value: event.value } : current;
+  return { at, value: current.value ?? event.value };
+}
+
 function applyRegister(state: Folded, event: CooldownEvent | ObservedEvent): Folded {
   if (event.t === "cooldown") {
-    const current = state.cooldowns[event.key];
-    if (current && current.at > event.at) return state;
-    return { ...state, cooldowns: { ...state.cooldowns, [event.key]: { at: event.at, value: event.value } } };
+    return {
+      ...state,
+      cooldowns: { ...state.cooldowns, [event.key]: mergeCooldown(state.cooldowns[event.key], event) },
+    };
   }
   const current = state.observed[event.group];
-  if (current && current.at > event.at) return state;
   const usedFraction = Math.min(1, Math.max(0, event.usedFraction));
+  // Newest wins; a tie keeps the higher fraction, so fold order never matters.
+  if (current && (current.at > event.at || (current.at === event.at && current.usedFraction >= usedFraction))) {
+    return state;
+  }
   return { ...state, observed: { ...state.observed, [event.group]: { usedFraction, at: event.at } } };
 }
 
 /**
- * Folds events into usage buckets, cooldown registers and observations. Usage adds up and registers keep the
- * latest `at`, so the order of journals does not matter.
+ * Folds events into usage buckets, cooldown registers and observations. Usage adds up, and registers merge
+ * commutatively, so the order of journals does not matter.
  */
 export function applyQuotaEvents<T extends Folded>(state: T, events: readonly QuotaEvent[], now: number): T {
   let folded: Folded = state;
