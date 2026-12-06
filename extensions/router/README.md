@@ -104,21 +104,25 @@ Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply e
 
 ## Modes and commands
 
-The router starts in **shadow** mode: it classifies and logs what it would do, but dispatches the baseline route
-(`openai-codex/gpt-6.2-sol` at medium effort) and shows the would-be route in the status line.
+Selecting `router/auto` applies routing decisions by default (**active** mode). Use `/route shadow` to classify and log
+decisions without applying them. For new prompts, shadow mode uses the configured baseline and shows the would-be route
+in the status line. The default baseline is `openai-codex/gpt-6.2-sol` at medium effort. Tool-call continuations keep
+the previously dispatched model when Pi supplies an allowed one, even after switching to shadow mode. Retries in shadow
+mode keep the failed model when Pi supplies an allowed one; otherwise they try the baseline.
 
 | Command                       | Effect                                                          |
 | ----------------------------- | --------------------------------------------------------------- |
 | `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
 | `/route active`               | Apply decisions                                                 |
-| `/route shadow`               | Log decisions but dispatch the baseline                         |
+| `/route shadow`               | Log decisions without applying them                             |
 | `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
-`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
-session branch.
+An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the
+configured default, including on resume. `/route reset` clears the session override, so the configured mode applies
+again.
 
 ## Credentials
 
@@ -128,6 +132,18 @@ session branch.
 - `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
+
+## Artificial Analysis credential check
+
+In the repository root, put `ARTIFICIAL_ANALYSIS_API_KEY=<your key>` in `.env.artificial-analysis`. The file is
+gitignored; keep its permissions at `0600` and do not commit it. Then run:
+
+```bash
+node scripts/check-artificial-analysis.mjs
+```
+
+If `ARTIFICIAL_ANALYSIS_API_KEY` is already exported, it takes precedence over the file. The check exits with status 1
+if the key is missing or blank. It never prints the key, calls the API, or changes routing behavior.
 
 ## Configuration
 

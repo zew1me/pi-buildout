@@ -9,6 +9,13 @@ import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
 import { parseVersion } from "./release-packages.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+
+test("router and the root utility package are private", () => {
+  for (const path of ["package.json", "packages/pi-router/package.json"]) {
+    const manifest = JSON.parse(readFileSync(join(root, path), "utf8"));
+    assert.equal(manifest.private, true, `${path} must not be published`);
+  }
+});
 const registry = "https://registry.npmjs.org/";
 const extensionPackages = {
   clear: "clear",

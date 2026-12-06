@@ -51,7 +51,7 @@ export type RouterConfig = {
 };
 
 export const DEFAULT_CONFIG: RouterConfig = {
-  mode: "shadow",
+  mode: "active",
   baseline: { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "medium" },
   tiers: {
     high: defaultRoutes("high"),
