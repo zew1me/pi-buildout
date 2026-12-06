@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   applyQuotaEvents,
@@ -32,8 +32,12 @@ const LEASE_COMMIT_MARGIN_MS = 5_000;
 /** A fully folded journal untouched this long, whose process is gone, is deleted. */
 const JOURNAL_GC_MS = 24 * 3_600_000;
 
-/** `sent` is set once a write carrying the event has been issued; until then shutdown may write it instead. */
-type OwnEvent = { event: QuotaEvent; written?: JournalMark; sent?: boolean };
+/**
+ * `sent`: a write carrying the event has been issued; until then shutdown may write it instead.
+ * `unmeasured`: written, but its end offset is not known yet (the stat after the write failed). It is never
+ * written again; the next successful stat of the journal gives it a conservative end offset.
+ */
+type OwnEvent = { event: QuotaEvent; written?: JournalMark; sent?: boolean; unmeasured?: boolean };
 type Lease = { token: string; text: string };
 
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
@@ -125,6 +129,7 @@ export class QuotaStore {
         this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
         await this.writeTail;
         await this.fold().catch(() => undefined);
+        await this.measureUnmeasured().catch(() => undefined);
         await this.load().catch(() => undefined);
       }
     })().finally(() => {
@@ -144,15 +149,19 @@ export class QuotaStore {
       try {
         // writeFileSync on a descriptor loops until every byte is written; a bare writeSync may stop short.
         writeFileSync(fd, this.lines(pending.map((entry) => entry.event)));
-        const { ino, size } = fstatSync(fd);
-        for (const entry of pending) entry.written = { ino, offset: size };
         this.torn = false;
+        for (const entry of pending) entry.unmeasured = true;
+        const { ino, size } = fstatSync(fd);
+        this.measured(ino, size);
       } finally {
         closeSync(fd);
       }
     } catch {
-      this.torn = true;
-      for (const entry of pending) entry.sent = false;
+      for (const entry of pending) {
+        if (entry.unmeasured) continue;
+        this.torn = true;
+        entry.sent = false;
+      }
     }
   }
 
@@ -161,6 +170,22 @@ export class QuotaStore {
     const folded = (entry: OwnEvent): boolean =>
       entry.written !== undefined && mark?.ino === entry.written.ino && mark.offset >= entry.written.offset;
     return this.own.filter((entry) => !folded(entry));
+  }
+
+  /** Gives every written event without an offset this journal size: at or past its real end, so never early. */
+  private measured(ino: number, size: number): void {
+    for (const entry of this.own) {
+      if (!entry.unmeasured) continue;
+      entry.written = { ino, offset: size };
+      entry.unmeasured = false;
+    }
+  }
+
+  /** Measures events whose stat failed when they were written, before the view is computed against a watermark. */
+  private async measureUnmeasured(): Promise<void> {
+    if (!this.own.some((entry) => entry.unmeasured)) return;
+    const info = await stat(this.journalPath);
+    this.measured(info.ino, info.size);
   }
 
   private lines(events: readonly QuotaEvent[]): string {
@@ -181,15 +206,20 @@ export class QuotaStore {
         for (const entry of pending) entry.sent = true;
         // FileHandle.writeFile loops until every byte is written; a bare write may stop short.
         await handle.writeFile(this.lines(pending.map((entry) => entry.event)));
-        const { ino, size } = await handle.stat();
-        for (const entry of pending) entry.written = { ino, offset: size };
+        // Written: whatever happens next, these events are never written again.
         this.torn = false;
+        for (const entry of pending) entry.unmeasured = true;
+        const { ino, size } = await handle.stat();
+        this.measured(ino, size);
       } finally {
         await handle.close();
       }
     } catch {
-      this.torn = true;
-      for (const entry of pending) if (!entry.written) entry.sent = false;
+      for (const entry of pending) {
+        if (entry.unmeasured) continue;
+        this.torn = true;
+        entry.sent = false;
+      }
     }
   }
 
