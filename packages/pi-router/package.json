@@ -1,6 +1,7 @@
 {
   "name": "@zew1me/pi-router",
   "version": "0.1.0",
+  "private": true,
   "type": "module",
   "description": "Pi model router: a router/auto virtual model that picks model and effort per task",
   "license": "SEE LICENSE IN dist/LICENSE",
