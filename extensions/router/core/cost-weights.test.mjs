@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { DEFAULT_CONFIG, mergeConfigLayer } from "./config.ts";
 import { costWeightKey, loadCostWeights, parseCostWeights } from "./cost-weights.ts";
 import { bandCost, pickCandidate } from "./decide.ts";
+import { quotaMultiplier } from "./quota.ts";
 
 /** @param {string} modelId @param {number} index @param {number} [multiplier] */
 function candidate(modelId, index, multiplier = 1) {
@@ -102,10 +103,62 @@ describe("band cost scoring", () => {
     assert.equal(bandCost(DEFAULT_CONFIG, "deep")?.exponent, 0.5);
     const invalid = mergeConfigLayer(DEFAULT_CONFIG, { costExponent: -1 }, "test");
     assert.equal(invalid.config.costExponent, 0.5);
-    assert.match(invalid.warnings[0] ?? "", /costExponent must be a number >= 0/);
+    assert.match(invalid.warnings[0] ?? "", /costExponent >= 0/);
   });
 
   it("keys weights by provider, model and effort", () => {
     assert.equal(costWeightKey({ provider: "a", modelId: "b", effort: "max" }), "a/b:max");
+  });
+});
+
+/** @param {"low"|"medium"} tier @param {keyof typeof DEFAULT_CONFIG.archetypes} archetype @param {number} codexUsed */
+function pickAt(tier, archetype, codexUsed) {
+  const candidates = DEFAULT_CONFIG.tiers[tier].map((route, index) => ({
+    route,
+    tier,
+    index,
+    eligible: true,
+    multiplier: route.provider === "openai-codex" ? quotaMultiplier(codexUsed) : 1,
+    price: { input: 0, cacheRead: 0, cacheWrite: 0 },
+  }));
+  const policy = DEFAULT_CONFIG.archetypes[archetype];
+  const picked = pickCandidate(candidates, tier, policy.intelligenceRange, bandCost(DEFAULT_CONFIG, archetype));
+  return `${picked?.route.provider ?? ""}/${picked?.route.modelId ?? ""}`;
+}
+
+describe("openai-codex crossover with the shipped snapshot", () => {
+  it("moves light_edit to opencode-go at about 29 % codex use", () => {
+    assert.equal(pickAt("low", "light_edit", 0.27), "openai-codex/gpt-6.1-sol");
+    assert.equal(pickAt("low", "light_edit", 0.31), "opencode-go/kimi-k3.1-pro");
+  });
+
+  it("keeps standard on codex until about 83 % use", () => {
+    assert.equal(pickAt("medium", "standard", 0.8), "openai-codex/gpt-6.2-sol");
+    assert.equal(pickAt("medium", "standard", 0.85), "opencode-go/gemini-4-argon");
+  });
+
+  it("lets an archetype override the exponent, and a global 0 still disables it", () => {
+    const layered = mergeConfigLayer(
+      DEFAULT_CONFIG,
+      { archetypes: { deep: { tier: "high", effort: "high", costExponent: 1 } } },
+      "test",
+    );
+    assert.deepEqual(layered.warnings, []);
+    assert.equal(bandCost(layered.config, "deep")?.exponent, 1);
+    assert.equal(bandCost(layered.config, "light_edit")?.exponent, 0.05);
+    const kept = mergeConfigLayer(
+      DEFAULT_CONFIG,
+      { archetypes: { light_edit: { tier: "low", effort: "medium" } } },
+      "t",
+    );
+    assert.equal(bandCost(kept.config, "light_edit")?.exponent, 0.05);
+    const off = mergeConfigLayer(layered.config, { costExponent: 0 }, "test");
+    assert.equal(bandCost(off.config, "deep"), undefined);
+    const bad = mergeConfigLayer(
+      DEFAULT_CONFIG,
+      { archetypes: { deep: { tier: "high", effort: "high", costExponent: -1 } } },
+      "t",
+    );
+    assert.match(bad.warnings[0] ?? "", /costExponent >= 0/);
   });
 });
