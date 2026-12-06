@@ -344,18 +344,20 @@ export class QuotaStore {
       if (errorCode(error) !== "ENOENT") throw error;
       names = [];
     }
-    let aggregate: QuotaAggregate = { ...base, journals: {} };
+    const journals: Record<string, JournalMark> = {};
+    const events: QuotaEvent[] = [];
     const collectable: string[] = [];
     for (const name of names) {
       const previous = base.journals[name];
       const read = await this.readJournal(name, previous).catch(() => undefined);
       // Unreadable now: keep its watermark and try again next fold.
       const mark = read?.mark ?? previous;
-      if (read) aggregate = applyQuotaEvents(aggregate, read.events, now);
+      // A loop, not push(...): a journal's first fold can exceed the argument limit.
+      if (read) for (const event of read.events) events.push(event);
       if (read?.collectable) collectable.push(join(this.journalsDir, name));
-      if (mark) aggregate = { ...aggregate, journals: { ...aggregate.journals, [name]: mark } };
+      if (mark) journals[name] = mark;
     }
-    return { aggregate, collectable };
+    return { aggregate: { ...applyQuotaEvents(base, events, now), journals }, collectable };
   }
 
   /** Complete lines past the watermark. A new inode, or a file shorter than its watermark, is read from the start. */
