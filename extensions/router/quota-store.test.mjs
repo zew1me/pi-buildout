@@ -159,6 +159,26 @@ describe("quota store", () => {
     assert.equal(count(a), 2);
   });
 
+  it("imports exactly the legacy snapshot it archives, and retries one whose commit failed", async () => {
+    const { root, dir, store } = setup();
+    const legacy = {
+      version: 1,
+      records: [{ id: "x", at: NOW - 1, group: "g", key: "p/m", units: 1, tokens: 1 }],
+      cooldowns: {},
+      observed: {},
+    };
+    // A snapshot staged by a fold that never committed.
+    writeFileSync(join(root, "quota.json.dead.staging"), JSON.stringify(legacy));
+    mkdirSync(dir, { recursive: true });
+    const a = store("a");
+    await a.refresh();
+    assert.equal(count(a), 1);
+    assert.deepEqual(
+      readdirSync(root).filter((f) => f.startsWith("quota.json")),
+      ["quota.json.migrated"],
+    );
+  });
+
   it("leaves an unreadable aggregate alone", async () => {
     const { dir, store } = setup();
     mkdirSync(join(dir, "aggregate.json"), { recursive: true });

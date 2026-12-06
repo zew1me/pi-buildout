@@ -13,7 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   applyQuotaEvents,
   emptyAggregate,
@@ -226,11 +226,11 @@ export class QuotaStore {
       }
       const now = this.now();
       const journals = await this.foldJournals(base, now);
-      const legacy = await this.foldLegacy(journals.aggregate, now);
+      const legacy = await this.foldLegacy(journals.aggregate, now, lease.token);
       // Nothing new: leave the file alone, so idle instances don't keep rewriting what every other one re-reads.
       const idle =
         base.generation > 0 &&
-        !legacy.migrated &&
+        !legacy.staged.length &&
         !journals.collectable.length &&
         sameMarks(base.journals, journals.aggregate.journals);
       if (idle) {
@@ -247,7 +247,9 @@ export class QuotaStore {
       // Only after the commit. The watermark stays until a later fold finds the file gone, so a failed delete
       // never leads to reading it again from the start.
       for (const path of journals.collectable) await rm(path, { force: true }).catch(() => undefined);
-      if (legacy.migrated && this.legacyPath) await rename(this.legacyPath, `${this.legacyPath}.migrated`);
+      // Archived only once imported: a staged snapshot whose commit failed is imported again next fold.
+      for (const path of legacy.staged)
+        await rename(path, `${this.legacyPath ?? path}.migrated`).catch(() => undefined);
     } finally {
       await rm(temp, { force: true }).catch(() => undefined);
       this.releaseLease(lease);
@@ -307,27 +309,45 @@ export class QuotaStore {
     return Number.isInteger(pid) && pid > 0 && !processAlive(pid);
   }
 
-  /** Imports the single-file ledger of earlier versions, including records still-running ones add later. */
+  /**
+   * Imports the single-file ledger of earlier versions. The file is first renamed to a unique staging name, so
+   * the snapshot imported is exactly the one archived later, even if an older process writes a new `quota.json`
+   * meanwhile; that new file is staged and imported by a later fold.
+   */
   private async foldLegacy(
     aggregate: QuotaAggregate,
     now: number,
-  ): Promise<{ aggregate: QuotaAggregate; migrated: boolean }> {
-    if (!this.legacyPath) return { aggregate, migrated: false };
-    let value: unknown;
+    token: string,
+  ): Promise<{ aggregate: QuotaAggregate; staged: string[] }> {
+    if (!this.legacyPath) return { aggregate, staged: [] };
+    const legacyPath = this.legacyPath;
+    await rename(legacyPath, `${legacyPath}.${token}.staging`).catch(() => undefined);
+    const prefix = `${basename(legacyPath)}.`;
+    let staged: string[];
     try {
-      value = JSON.parse(await readFile(this.legacyPath, "utf8"));
+      staged = (await readdir(dirname(legacyPath)))
+        .filter((name) => name.startsWith(prefix) && name.endsWith(".staging"))
+        .map((name) => join(dirname(legacyPath), name));
     } catch {
-      return { aggregate, migrated: false };
+      return { aggregate, staged: [] };
     }
-    const imported = legacyQuotaEvents(value, aggregate.legacy?.importedThrough, now);
-    if (!imported) return { aggregate, migrated: false };
-    return {
-      aggregate: {
-        ...applyQuotaEvents(aggregate, imported.events, now),
-        legacy: { importedThrough: imported.through },
-      },
-      migrated: true,
-    };
+    let next = aggregate;
+    const imported: string[] = [];
+    for (const path of staged) {
+      let value: unknown;
+      try {
+        value = JSON.parse(await readFile(path, "utf8"));
+      } catch (error) {
+        // Corrupt: archive it rather than retry forever. Unreadable: leave it staged for a later fold.
+        if (error instanceof SyntaxError) imported.push(path);
+        continue;
+      }
+      const result = legacyQuotaEvents(value, next.legacy?.importedThrough, now);
+      imported.push(path);
+      if (!result) continue;
+      next = { ...applyQuotaEvents(next, result.events, now), legacy: { importedThrough: result.through } };
+    }
+    return { aggregate: next, staged: imported };
   }
 
   /**
