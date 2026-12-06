@@ -467,7 +467,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const policy = archetype && archetype !== "baseline" ? config.archetypes[archetype] : undefined;
     const inBand = policy?.tier === state.lease?.tier;
     const range = inBand ? policy?.intelligenceRange : undefined;
-    const cost = inBand ? bandCost(config, archetype) : undefined;
+    // Like decide(), a tier pin keeps position order.
+    const cost = inBand && !settings.pin.tier ? bandCost(config, archetype) : undefined;
     const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range, cost);
     const resolved = resolve(ctx, next.route, {
       model: failed.model,
