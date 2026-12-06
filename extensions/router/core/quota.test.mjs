@@ -180,6 +180,14 @@ describe("shared ledger merge", () => {
     assert.deepEqual(merged.cooldowns, { b: renewed });
   });
 
+  it("drops a cooldown another process cleared, but keeps one renewed here", () => {
+    const old = { until: now + 1_000, streak: 1, reason: "quota" };
+    const synced = cooldownSnapshot(state({ cooldowns: { a: old, b: old } }));
+    const renewed = { ...old, until: now + 9_000 };
+    const merged = mergeQuotaStates(state({ cooldowns: { a: old, b: renewed } }), state({}), now, synced);
+    assert.deepEqual(merged.cooldowns, { b: renewed });
+  });
+
   it("keeps the newest observation per group", () => {
     const merged = mergeQuotaStates(
       state({ observed: { g: { usedFraction: 0.2, at: 2 }, h: { usedFraction: 0.9, at: 9 } } }),

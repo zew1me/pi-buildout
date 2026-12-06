@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
@@ -147,8 +147,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const failureCounts = new Map<string, { count: number; editSince: boolean }>();
   let saveTimer: NodeJS.Timeout | undefined;
   let refreshTimer: NodeJS.Timeout | undefined;
-  /** The ledger changed since the last write. */
-  let dirty = false;
+  /** Ledger changes made in memory, and how many of them have reached the file. */
+  let changes = 0;
+  let written = 0;
+  /** Set at shutdown so an in-flight background write never lands after the final one. */
+  let closed = false;
   let syncing: Promise<void> | undefined;
   /** Cooldowns as of the last merge, to tell local clears from other processes' new cooldowns. */
   let synced: Record<string, number> = {};
@@ -171,62 +174,95 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return `${quotaPath}.${String(process.pid)}.${randomUUID()}.tmp`;
   }
 
-  /** Merge the file into memory and, when this process has news, write the union back. */
+  type LedgerRead = { disk: QuotaState; exists: boolean } | undefined;
+
+  /** A missing file is an empty ledger; any other read failure skips this sync rather than overwrite the file. */
+  function ledgerRead(read: () => string): LedgerRead {
+    try {
+      return { disk: parseLedger(read()), exists: true };
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | null)?.code === "ENOENT"
+        ? { disk: emptyQuotaState(), exists: false }
+        : undefined;
+    }
+  }
+
+  async function readLedger(): Promise<LedgerRead> {
+    let text: string;
+    try {
+      text = await readFile(quotaPath, "utf8");
+    } catch (error) {
+      return ledgerRead(() => {
+        throw error;
+      });
+    }
+    return ledgerRead(() => text);
+  }
+
+  /** Read through a call: shutdown can set `closed` while a sync awaits I/O. */
+  const isClosed = (): boolean => closed;
+
+  /** Merge the file into memory and, when the result differs from it, write the union back. */
   async function syncQuota(): Promise<void> {
     while (syncing) {
       await syncing;
-      if (!dirty) return;
+      if (changes === written) return;
     }
+    if (closed) return;
     syncing = (async () => {
-      const text = await readFile(quotaPath, "utf8").catch(() => undefined);
-      const disk = text === undefined ? emptyQuotaState() : parseLedger(text);
-      quota = mergeQuotaStates(quota, disk, now(), synced);
+      const read = await readLedger();
+      if (!read || isClosed()) return;
+      quota = mergeQuotaStates(quota, read.disk, now(), synced);
       synced = cooldownSnapshot(quota);
+      const target = changes;
       const json = JSON.stringify(quota);
-      if (!dirty && json === JSON.stringify(disk)) return;
-      if (!dirty && text === undefined) return;
-      dirty = false;
+      const differs = read.exists ? json !== JSON.stringify(read.disk) : target !== written;
+      if (!differs) {
+        written = target;
+        return;
+      }
       const temp = tempPath();
-      await mkdir(dirname(quotaPath), { recursive: true });
-      await writeFile(temp, json, "utf8");
-      await rename(temp, quotaPath);
+      try {
+        await mkdir(dirname(quotaPath), { recursive: true });
+        await writeFile(temp, json, "utf8");
+        if (isClosed()) return;
+        await rename(temp, quotaPath);
+        written = target;
+      } finally {
+        await unlink(temp).catch(() => undefined);
+      }
     })()
-      .catch(() => {
-        dirty = true;
-      })
+      .catch(() => undefined)
       .finally(() => {
         syncing = undefined;
       });
     await syncing;
   }
 
-  /** Last write at shutdown: synchronous so it completes, still a merge, still silent. */
+  /** Final write at shutdown: synchronous so it completes, still a merge, still silent. */
   function syncQuotaNow(): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
-    if (!dirty) return;
+    closed = true;
+    if (changes === written) return;
+    const read = ledgerRead(() => readFileSync(quotaPath, "utf8"));
+    if (!read) return;
+    quota = mergeQuotaStates(quota, read.disk, now(), synced);
+    synced = cooldownSnapshot(quota);
+    const temp = tempPath();
     try {
-      let text: string | undefined;
-      try {
-        text = readFileSync(quotaPath, "utf8");
-      } catch {
-        text = undefined;
-      }
-      quota = mergeQuotaStates(quota, text === undefined ? emptyQuotaState() : parseLedger(text), now(), synced);
-      synced = cooldownSnapshot(quota);
       mkdirSync(dirname(quotaPath), { recursive: true });
-      const temp = tempPath();
       writeFileSync(temp, JSON.stringify(quota), "utf8");
       renameSync(temp, quotaPath);
-      dirty = false;
+      written = changes;
     } catch {
-      // Best effort.
+      rmSync(temp, { force: true });
     }
   }
 
   function saveQuota(): void {
-    dirty = true;
-    if (saveTimer) return;
+    changes += 1;
+    if (saveTimer || closed) return;
     saveTimer = setTimeout(() => {
       saveTimer = undefined;
       void syncQuota();
@@ -236,6 +272,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   /** Picks up other processes' usage in the background while this one is idle. */
   function startQuotaRefresh(): void {
+    closed = false;
     clearInterval(refreshTimer);
     void syncQuota();
     refreshTimer = setInterval(() => void syncQuota(), QUOTA_REFRESH_MS);

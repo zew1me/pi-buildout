@@ -251,10 +251,29 @@ export function parseRateLimitUsedFraction(headers: Record<string, string>): num
   return fraction;
 }
 
+function mergeCooldowns(
+  local: Readonly<Record<string, Cooldown>>,
+  other: Readonly<Record<string, Cooldown>>,
+  synced: Readonly<Record<string, number>>,
+): Record<string, Cooldown> {
+  const cooldowns: Record<string, Cooldown> = {};
+  for (const [key, ours] of Object.entries(local)) {
+    // Gone from the file though unchanged here since the last merge: another process cleared it.
+    if (key in other || synced[key] !== ours.until) cooldowns[key] = ours;
+  }
+  for (const [key, theirs] of Object.entries(other)) {
+    const ours = local[key];
+    if (!ours) {
+      if (synced[key] !== theirs.until) cooldowns[key] = theirs;
+    } else if (theirs.until > ours.until) cooldowns[key] = theirs;
+  }
+  return cooldowns;
+}
+
 /**
  * Merges another process's ledger (read from disk) into this one. Records are a union by id within the
- * longest window. A cooldown this process cleared since `synced` (its view at the last merge) stays cleared
- * unless the other side changed it since; otherwise the later `until` wins. Observations keep the newest.
+ * longest window. `synced` is each cooldown's `until` at the last merge: a cooldown one side cleared since then
+ * stays cleared unless the other side renewed it; otherwise the later `until` wins. Observations keep the newest.
  */
 export function mergeQuotaStates(
   local: QuotaState,
@@ -265,13 +284,7 @@ export function mergeQuotaStates(
   const horizon = now - QUOTA_WINDOW_MS.month;
   const records = new Map<string, UsageRecord>();
   for (const record of [...other.records, ...local.records]) if (record.at >= horizon) records.set(record.id, record);
-  const cooldowns: Record<string, Cooldown> = { ...local.cooldowns };
-  for (const [key, theirs] of Object.entries(other.cooldowns)) {
-    const ours = local.cooldowns[key];
-    if (!ours) {
-      if (synced[key] !== theirs.until) cooldowns[key] = theirs;
-    } else if (theirs.until > ours.until) cooldowns[key] = theirs;
-  }
+  const cooldowns = mergeCooldowns(local.cooldowns, other.cooldowns, synced);
   const observed = { ...local.observed };
   for (const [group, value] of Object.entries(other.observed)) {
     if ((observed[group]?.at ?? -Infinity) < value.at) observed[group] = value;

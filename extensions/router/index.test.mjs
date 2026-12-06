@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -54,11 +63,11 @@ function codexReply(timestamp) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
-  const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+  const agentDir = options.agentDir ?? mkdtempSync(join(tmpdir(), "router-ext-"));
   const authed = new Set(options.authed ?? ["openai-codex", "opencode-go", "opencode"]);
   const catalog = options.catalog ?? CATALOG;
   /** @type {Record<string, Function[]>} */
@@ -654,19 +663,32 @@ describe("router extension", () => {
 
   it("merges the ledger with other processes instead of overwriting it", async () => {
     const a = harness();
-    const b = harness();
-    const shared = join(a.agentDir, "router", "quota.json");
+    const b = harness({ agentDir: a.agentDir });
+    // Both processes read the (empty) ledger before either writes.
     await a.fire("session_start", { reason: "startup" });
-    await a.fire("agent_end", { messages: [codexReply(1)] });
-    await a.fire("session_shutdown");
-    mkdirSync(join(b.agentDir, "router"), { recursive: true });
-    writeFileSync(join(b.agentDir, "router", "quota.json"), readFileSync(shared, "utf8"));
-    // b started before a's write landed: its in-memory ledger lacks a's record until a merge.
     await b.fire("session_start", { reason: "startup" });
+    await a.fire("agent_end", { messages: [codexReply(1)] });
     await b.fire("agent_end", { messages: [codexReply(2), codexReply(3)] });
+    await a.fire("session_shutdown");
     await b.fire("session_shutdown");
-    const quota = JSON.parse(readFileSync(join(b.agentDir, "router", "quota.json"), "utf8"));
+    const quota = JSON.parse(readFileSync(join(a.agentDir, "router", "quota.json"), "utf8"));
     assert.equal(quota.records.length, 3);
+    assert.deepEqual(
+      readdirSync(join(a.agentDir, "router")).filter((f) => f.endsWith(".tmp")),
+      [],
+    );
+  });
+
+  it("does not overwrite a ledger it cannot read", async (t) => {
+    const h = harness();
+    const path = join(h.agentDir, "router", "quota.json");
+    mkdirSync(path, { recursive: true }); // reading a directory fails with EISDIR, not ENOENT
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("agent_end", { messages: [codexReply(1)] });
+    await h.fire("session_shutdown");
+    assert.ok(statSync(path).isDirectory());
+    assert.deepEqual(h.notes, []);
   });
 
   it("ignores a corrupt ledger silently", async () => {
