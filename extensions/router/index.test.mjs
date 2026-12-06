@@ -171,7 +171,8 @@ function usageHarness() {
     env,
     now: () => now,
     answers: IMPLEMENT,
-    config: { mode: "active" },
+    // Position order, so the Go route leads its band; cost scoring has its own tests.
+    config: { mode: "active", costExponent: 0 },
     usageFetch: (_url, options) =>
       new Promise((respond) =>
         requests.push({
@@ -391,7 +392,7 @@ describe("router extension", () => {
 
   it("dispatches hy4 at high effort", async () => {
     const answers = { ...IMPLEMENT, intent: answer("research"), horizon: answer("short") };
-    const h = harness({ answers, authed: ["opencode-go", "openai-codex"] });
+    const h = harness({ answers, authed: ["opencode-go", "openai-codex"], config: { costExponent: 0 } });
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const route = await h.route({ reason: "user", messages: h.user("research this feature") });
