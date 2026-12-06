@@ -71,17 +71,19 @@ benchmark data, or evidence-generation logic was adopted.
 
 - Data source: [Artificial Analysis](https://artificialanalysis.ai) Data API V2, free tier,
   `GET https://artificialanalysis.ai/api/v2/language/models/free`, documented at
-  <https://artificialanalysis.ai/data-api/docs> (reviewed 2026-12-05, Intelligence Index version 5).
+  <https://artificialanalysis.ai/data-api/docs> (reviewed 2026-12-06, Intelligence Index version 5).
 - Terms: free-tier data is for internal use with attribution
   ([Terms of Use](https://artificialanalysis.ai/terms-of-use)).
 
 `scripts/fetch-artificial-analysis-costs.mjs` reads
-`artificial_analysis_intelligence_index_cost.cost_per_task.total_cost` and the intelligence index (for a drift warning
-only). The committed `extensions/router/data/cost-weights/*.json` files contain only weights derived from cost per task:
-normalized within each archetype band and rounded to powers of two. The router (`core/cost-weights.ts`, `rankTier` in
-`core/decide.ts`) applies them as a base score before the quota multiplier inside each archetype band. No absolute
-Artificial Analysis values (only coarse power-of-two ratios within each band), pricing, performance or benchmark fields
-are committed or used. No Artificial Analysis code or client library was used.
+`artificial_analysis_intelligence_index_cost.cost_per_task.total_cost` and the intelligence index. The integer
+Intelligence Index score of each built-in route is committed as its `relativeIntelligence` in
+`extensions/router/core/model-policy.ts`; the script warns when a score drifts. The committed
+`extensions/router/data/cost-weights/*.json` files contain only weights derived from cost per task: normalized within
+each archetype band and rounded to powers of two. The router (`core/cost-weights.ts`, `rankTier` in `core/decide.ts`)
+applies them as a base score before the quota multiplier inside each archetype band. No absolute cost values (only
+coarse power-of-two ratios within each band), pricing, performance or benchmark fields are committed or used. No
+Artificial Analysis code or client library was used.
 
 ## OpenCode Go usage polling
 

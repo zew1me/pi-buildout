@@ -74,6 +74,9 @@ export const DEFAULT_CONFIG: RouterConfig = {
     opencode: { providers: ["opencode"], budgets: {} },
     "openai-codex": { providers: ["openai-codex"], budgets: {} },
     "openai-api": { providers: ["openai"], budgets: {} },
+    // Attribute usage only; budgets and native usage polling are separate work (#134-#137).
+    "claude-bridge": { providers: ["claude-bridge"], budgets: {} },
+    antigravity: { providers: ["antigravity"], budgets: {} },
   },
   modelWeights: {},
   classifiers: [

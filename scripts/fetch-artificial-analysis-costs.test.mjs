@@ -129,7 +129,9 @@ describe("route slugs and committed snapshots", () => {
 
   it("commits only weights in (0, 1] for built-in routes, with 1 in every band", () => {
     const dir = new URL("../extensions/router/data/cost-weights/", import.meta.url);
-    const files = readdirSync(dir).filter((file) => file.endsWith(".json"));
+    const files = readdirSync(dir)
+      .filter((file) => file.endsWith(".json"))
+      .toSorted();
     assert.ok(files.length > 0);
     for (const file of files) {
       assert.match(file, /^\d{4}-\d{2}-\d{2}\.json$/);
@@ -140,7 +142,8 @@ describe("route slugs and committed snapshots", () => {
         const values = Object.values(weights);
         assert.ok(values.includes(1));
         for (const [route, weight] of Object.entries(weights)) {
-          assert.ok(builtIn.has(route), route);
+          // Older snapshots keep routes the router has since dropped; only the newest must match the route table.
+          if (file === files.at(-1)) assert.ok(builtIn.has(route), route);
           assert.ok(weight > 0 && weight <= 1 && Number.isInteger(Math.log2(weight)), `${route}: ${String(weight)}`);
         }
       }

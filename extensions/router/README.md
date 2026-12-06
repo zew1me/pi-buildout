@@ -1,8 +1,8 @@
 # `router/auto`
 
-A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, and OpenAI.
-Select it with `/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or
-later.
+A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, OpenAI,
+Claude (through the `claude-bridge` provider) and Gemini (through the `antigravity` provider). Select it with
+`/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or later.
 
 ## How it decides
 
@@ -141,6 +141,8 @@ again.
 - `openai-codex`: `/login` with a ChatGPT account (baseline, Codex models and the Luna chat classifier).
 - OpenCode: set `OPENCODE_API_KEY`, or log in to **both** `opencode` and `opencode-go`. The same key serves OpenCode Go
   models and the free Jev classifier, which Pi lists under the `opencode` provider.
+- `claude-bridge` and `antigravity`: are provided by their own Pi extensions; without credentials their routes are
+  skipped.
 - `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
@@ -174,16 +176,45 @@ values weigh cost more heavily, and an archetype's own `costExponent` overrides 
 or unreadable snapshot also falls back to position order.
 
 A pricier route on another provider wins once the cheaper route's quota multiplier falls below `weight ^ exponent`. This
-table assumes the 2026-12-05 snapshot, an unused opencode-go, and configured openai-codex budgets (see
-[Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used.
+table assumes the 2026-12-06 snapshot, every non-Codex provider unused, and configured openai-codex budgets (see
+[Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used. It was computed by
+scanning Codex use against the shipped routes; the tests assert its shape (the crossover exists, stays crossed, and
+`light_edit` crosses before `standard`), not these figures.
 
-| Band         | Exponent | First non-Codex route (weight)      | Takes over at Codex use        |
-| ------------ | -------- | ----------------------------------- | ------------------------------ |
-| `light_edit` | 0.05     | `opencode-go/kimi-k3.1-pro` (1/8)   | ~29 %                          |
-| `standard`   | 0.5      | `opencode-go/gemini-4-argon` (1/16) | ~83 %                          |
-| `deep`       | 0.5      | `opencode/claude-fable-5-2` (1/32)  | ~86 %                          |
-| `trivial`    | 0.5      | `opencode-go/claude-haiku-5-5` (1)  | any recorded use (tie on cost) |
-| `review`     | 0.5      | none in band                        | only when Codex is ineligible  |
+| Band         | Exponent | First non-Codex route (weight)             | Takes over at Codex use        |
+| ------------ | -------- | ------------------------------------------ | ------------------------------ |
+| `light_edit` | 0.05     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~21 %                          |
+| `standard`   | 0.5      | `antigravity/gemini-4-hydrogen:high` (1/4) | ~72 %                          |
+| `review`     | 0.5      | `antigravity/gemini-4-neon:medium` (1/4)   | ~72 %                          |
+| `deep`       | 0.5      | `antigravity/gemini-4-neon:high` (1/4)     | ~72 %                          |
+| `trivial`    | 0.5      | `opencode-go/gpt-6-luna:medium` (1)        | any recorded use (tie on cost) |
+
+Before the Claude and Gemini routes were added, `light_edit` handed over at ~29 % (Kimi K3.1 Pro, 1/8), `standard` at
+~83 % (Gemini 4 Argon, 1/16), `deep` at ~86 % (Fable, 1/32) and `review` had no non-Codex route. Gemini 4 Hydrogen and
+Neon carry higher cost weights (1/4) than those routes, so they take over sooner. `claude-bridge` routes weigh 1/4 or
+less in every band and only win once cheaper routes are tapped out.
+
+## Built-in routes and exclusions
+
+Scores are Artificial Analysis Intelligence Index integers for the exact model and effort. Efforts follow what each
+provider accepts: Pi's catalog for `openai-codex`, `opencode-go`, `opencode` and (for `claude-bridge`) Anthropic's
+models, and the antigravity bridge's model list for `antigravity` (Hydrogen and Neon: low to xhigh; Carbon: low to
+high). Artificial Analysis' bare slug is the model's top effort. The route table has no copy of these scores in the
+tests: they check invariants (every provider has a quota group, every in-band route has a cost weight, no stale weights,
+efforts are supported, higher efforts never score lower).
+
+`claude-bridge` and `antigravity` have default quota groups so their usage is attributed, but no budgets or native usage
+polling yet (#134–#137).
+
+Scoped models that are deliberately **not** routed:
+
+| Model                                                     | Reason                                                                |
+| --------------------------------------------------------- | --------------------------------------------------------------------- |
+| `kimi-k3`, `claude-opus-4-6`                              | No Artificial Analysis Intelligence Index score to rank them by       |
+| `gemini-pro-orchestrator`, `gemini-pro-orchestrator-neon` | No score                                                              |
+| `opencode` free models, `*-contributor` models            | Free-tier or data-sharing terms are unsuitable for unattended routing |
+| `nemotron-3.5-*`, `minimax-m3`, `deepseek-v4-pro`         | Weak, and beaten by routed models at the same score                   |
+| `qwen3.8-flash`                                           | Artificial Analysis lists only `qwen3-8-flash-next`; unclear match    |
 
 ## Configuration
 

@@ -120,7 +120,12 @@ describe("band cost scoring", () => {
   });
 });
 
-/** @param {"low"|"medium"} tier @param {keyof typeof DEFAULT_CONFIG.archetypes} archetype @param {number} codexUsed */
+/**
+ * The picked route when openai-codex has used `codexUsed` of its quota and every other provider is untouched.
+ * @param {"low"|"medium"|"high"} tier
+ * @param {keyof typeof DEFAULT_CONFIG.archetypes} archetype
+ * @param {number} codexUsed
+ */
 function pickAt(tier, archetype, codexUsed) {
   const candidates = DEFAULT_CONFIG.tiers[tier].map((route, index) => ({
     route,
@@ -131,19 +136,46 @@ function pickAt(tier, archetype, codexUsed) {
     price: { input: 0, cacheRead: 0, cacheWrite: 0 },
   }));
   const policy = DEFAULT_CONFIG.archetypes[archetype];
-  const picked = pickCandidate(candidates, tier, policy.intelligenceRange, bandCost(DEFAULT_CONFIG, archetype));
-  return `${picked?.route.provider ?? ""}/${picked?.route.modelId ?? ""}`;
+  return pickCandidate(candidates, tier, policy.intelligenceRange, bandCost(DEFAULT_CONFIG, archetype))?.route;
+}
+
+/** Codex use (0-98 %, 0.5 % steps) at which the band's pick first leaves openai-codex, if it does. */
+function crossover(
+  /** @type {"low"|"medium"|"high"} */ tier,
+  /** @type {keyof typeof DEFAULT_CONFIG.archetypes} */ archetype,
+) {
+  for (let used = 0; used <= 0.98; used += 0.005) {
+    if (pickAt(tier, archetype, used)?.provider !== "openai-codex") return used;
+  }
+  return undefined;
 }
 
 describe("openai-codex crossover with the shipped snapshot", () => {
-  it("moves light_edit to opencode-go at about 29 % codex use", () => {
-    assert.equal(pickAt("low", "light_edit", 0.27), "openai-codex/gpt-6.1-sol");
-    assert.equal(pickAt("low", "light_edit", 0.31), "opencode-go/kimi-k3.1-pro");
+  it("starts every codex-led band on codex and hands it to a cheaper-quota provider for good", () => {
+    for (const [tier, archetype] of /** @type {const} */ ([
+      ["low", "light_edit"],
+      ["medium", "standard"],
+      ["medium", "review"],
+      ["high", "deep"],
+    ])) {
+      assert.equal(pickAt(tier, archetype, 0)?.provider, "openai-codex", archetype);
+      const used = crossover(tier, archetype);
+      assert.ok(used !== undefined && used > 0, `${archetype} never leaves codex`);
+      // Once the band has left codex it stays away as codex use rises.
+      for (let more = used; more <= 0.98; more += 0.01) {
+        assert.notEqual(pickAt(tier, archetype, more)?.provider, "openai-codex", `${archetype} at ${String(more)}`);
+      }
+    }
   });
 
-  it("keeps standard on codex until about 83 % use", () => {
-    assert.equal(pickAt("medium", "standard", 0.8), "openai-codex/gpt-6.2-sol");
-    assert.equal(pickAt("medium", "standard", 0.85), "opencode-go/gemini-4-argon");
+  it("hands light_edit over earlier than standard because its cost exponent is lower", () => {
+    const lightEdit = crossover("low", "light_edit");
+    const standard = crossover("medium", "standard");
+    assert.ok((DEFAULT_CONFIG.archetypes.light_edit.costExponent ?? Infinity) < DEFAULT_CONFIG.costExponent);
+    assert.ok((lightEdit ?? Infinity) < (standard ?? Infinity));
+    // The README's tuning table quotes these crossovers; keep both within the "light use" and "heavy use" regimes.
+    assert.ok((lightEdit ?? Infinity) < 0.5);
+    assert.ok((standard ?? 0) > 0.5);
   });
 
   it("lets an archetype override the exponent, and a global 0 still disables it", () => {
@@ -154,13 +186,13 @@ describe("openai-codex crossover with the shipped snapshot", () => {
     );
     assert.deepEqual(layered.warnings, []);
     assert.equal(bandCost(layered.config, "deep")?.exponent, 1);
-    assert.equal(bandCost(layered.config, "light_edit")?.exponent, 0.05);
+    assert.equal(bandCost(layered.config, "light_edit")?.exponent, DEFAULT_CONFIG.archetypes.light_edit.costExponent);
     const kept = mergeConfigLayer(
       DEFAULT_CONFIG,
       { archetypes: { light_edit: { tier: "low", effort: "medium" } } },
       "t",
     );
-    assert.equal(bandCost(kept.config, "light_edit")?.exponent, 0.05);
+    assert.equal(bandCost(kept.config, "light_edit")?.exponent, DEFAULT_CONFIG.archetypes.light_edit.costExponent);
     const off = mergeConfigLayer(layered.config, { costExponent: 0 }, "test");
     assert.equal(bandCost(off.config, "deep"), undefined);
     const bad = mergeConfigLayer(
