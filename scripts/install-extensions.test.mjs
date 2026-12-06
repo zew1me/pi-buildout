@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -78,6 +78,14 @@ test("installer retires legacy top-level extensions after installing directory r
     );
   }
   assert.equal(await readFile(join(extensionDirectory, "unrelated.ts"), "utf8"), "unrelated extension\n");
+  const snapshots = await readdir(join(repositoryRoot, "extensions", "router", "data", "cost-weights"));
+  assert.ok(snapshots.length > 0);
+  for (const snapshot of snapshots) {
+    assert.equal(
+      await readFile(join(extensionDirectory, "router", "data", "cost-weights", snapshot), "utf8"),
+      await readFile(join(repositoryRoot, "extensions", "router", "data", "cost-weights", snapshot), "utf8"),
+    );
+  }
 });
 
 test("installer rejects requests that skip both extensions and the /skills patch", async (context) => {

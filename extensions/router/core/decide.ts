@@ -72,9 +72,13 @@ export function bandCost(config: RouterConfig, archetype: Archetype | "baseline"
   return weights && exponent > 0 ? { weights, exponent } : undefined;
 }
 
-/** Base score before quota tipping: band cost weight when known, else the configured position. */
+/**
+ * Base score before quota tipping: band cost weight when known, else the configured position. Only scored routes
+ * keep their configured effort at dispatch (withEffort may change an unscored one), so only they use a weight.
+ */
 function baseScore(candidate: Candidate, cost: BandCost | undefined): number {
-  const weight = cost?.weights[costWeightKey(candidate.route)];
+  const scored = candidate.route.relativeIntelligence !== undefined;
+  const weight = scored ? cost?.weights[costWeightKey(candidate.route)] : undefined;
   return weight === undefined ? 1 / (candidate.index + 1) : weight ** (cost?.exponent ?? 1);
 }
 

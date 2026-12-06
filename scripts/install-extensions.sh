@@ -395,9 +395,13 @@ if ((INSTALL_EXTENSIONS)); then
     EXTENSION_STAGE_DIR=$(mktemp -d "$EXTENSION_DIR/.${extension}.XXXXXX")
     while IFS= read -r -d '' source_file; do
       relative_file=${source_file#"$ROOT_DIR/extensions/$extension/"}
+      # Runtime JSON data (e.g. router cost weights) ships only from the extension's top-level data/ folder.
+      if [[ $relative_file == *.json && $relative_file != data/* ]]; then
+        continue
+      fi
       mkdir -p "$EXTENSION_STAGE_DIR/$(dirname "$relative_file")"
       cp "$source_file" "$EXTENSION_STAGE_DIR/$relative_file"
-    done < <(find "$ROOT_DIR/extensions/$extension" -type f -name '*.ts' ! -name '*.test.*' -print0)
+    done < <(find "$ROOT_DIR/extensions/$extension" -type f \( -name '*.ts' -o -name '*.json' \) ! -name '*.test.*' -print0)
 
     EXTENSION_TARGET="$EXTENSION_DIR/$extension"
     EXTENSION_BACKUP="$EXTENSION_STAGE_DIR.backup"
