@@ -429,7 +429,7 @@ export class QuotaStore {
   /**
    * Creates the lease atomically: the content is written to a temp file and hard-linked into place, so no
    * reader ever sees a half-written lease. An expired lease is stolen by renaming it aside and checking the
-   * renamed file is the one judged expired; if a fresh lease was displaced instead, nobody folds this round.
+   * renamed file is the one judged expired; a fresh lease displaced instead is linked back into place.
    */
   private acquireLease(): Lease | undefined {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -471,7 +471,11 @@ export class QuotaStore {
       return false; // someone else took it first
     }
     try {
-      return readFileSync(tombstone, "utf8") === seen;
+      if (readFileSync(tombstone, "utf8") === seen) return true;
+      // A fresh lease replaced the expired one between the read and the rename. Put it back, unless yet
+      // another lease has taken the path since: link fails rather than overwrite it.
+      linkSync(tombstone, this.leasePath);
+      return false;
     } catch {
       return false;
     } finally {
