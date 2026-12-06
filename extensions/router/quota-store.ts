@@ -314,6 +314,8 @@ export class QuotaStore {
 
   /** Non-blocking: if another instance holds the lease, this returns at once. */
   private async fold(): Promise<void> {
+    // Shutdown may have begun while the first refresh was loading.
+    if (this.closing) return;
     const lease = this.acquireLease();
     if (!lease) return;
     this.held = lease;

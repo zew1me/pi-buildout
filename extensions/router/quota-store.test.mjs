@@ -305,6 +305,21 @@ describe("quota store", () => {
     assert.equal(aggregate().usage[0].count, 1);
   });
 
+  it("starts no fold when shutdown begins during the first load", async () => {
+    const { dir, store, aggregate } = setup();
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    const generation = aggregate().generation;
+    /** @type {Promise<void> | undefined} */
+    let closed;
+    const b = new QuotaStore({ dir, now, instanceId: "b", onLoad: () => (closed ??= b.close()) });
+    b.record([usage("2")]);
+    await b.refresh();
+    await closed;
+    assert.equal(aggregate().generation, generation);
+  });
+
   it("releases the lease of a fold still running when the shutdown wait times out", async () => {
     const { dir, store } = setup();
     const a = store("a");
