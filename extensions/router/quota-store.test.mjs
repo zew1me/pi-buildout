@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -219,6 +220,30 @@ describe("quota store", () => {
     // Imported once: a later fold does not read the archive again.
     await a.refresh();
     assert.equal(count(a), 2);
+  });
+
+  it("rebuilds nothing while the legacy archive cannot be read", async (t) => {
+    const { root, dir, store, aggregate } = setup();
+    const record = { id: "x", at: NOW - 1, group: "g", key: "p/m", units: 1, tokens: 1 };
+    writeFileSync(join(root, "quota.json"), JSON.stringify({ version: 1, records: [record], observed: {} }));
+    const a = store("a");
+    await a.refresh();
+    const archive = join(root, "quota.json.migrated");
+    chmodSync(archive, 0o000);
+    t.after(() => chmodSync(archive, 0o600));
+    try {
+      readFileSync(archive);
+      t.skip("file permissions are not enforced for this user");
+      return;
+    } catch {
+      // Reads are denied, as the test needs.
+    }
+    writeFileSync(join(dir, "aggregate.json"), "{corrupt");
+    await a.refresh();
+    assert.equal(readFileSync(join(dir, "aggregate.json"), "utf8"), "{corrupt");
+    chmodSync(archive, 0o600);
+    await a.refresh();
+    assert.equal(aggregate().usage[0].count, 1);
   });
 
   it("imports exactly the legacy snapshot it archives, and retries one whose commit failed", async () => {

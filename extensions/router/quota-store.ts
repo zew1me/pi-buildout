@@ -438,7 +438,12 @@ export class QuotaStore {
     if (rebuild && !next.legacy) {
       const archived = await readFile(`${legacyPath}.migrated`, "utf8")
         .then((text) => legacyQuotaEvents(JSON.parse(text), undefined, now))
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          // Missing or corrupt: there is nothing to import. Unreadable for another reason: commit nothing, so a
+          // later fold tries again rather than committing a rebuild without it.
+          if (errorCode(error) !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+          return undefined;
+        });
       if (archived) next = { ...applyQuotaEvents(next, archived.events, now), legacy: archived.progress };
     }
     await rename(legacyPath, `${legacyPath}.${token}.staging`).catch(() => undefined);
