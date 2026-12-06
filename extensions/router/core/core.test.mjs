@@ -89,7 +89,7 @@ describe("config", () => {
       assert.deepEqual(warnings, []);
     }
     const configured = mergeConfigLayer(DEFAULT_CONFIG, { openCodeUsagePollMs: 12_000 }, "valid").config;
-    for (const value of [-1, 9_999, 10_000.5, "10000", null]) {
+    for (const value of [-1, 9_999, 10_000.5, "10000", null, Number.MAX_SAFE_INTEGER + 1]) {
       const { config, warnings } = mergeConfigLayer(configured, { openCodeUsagePollMs: value }, "invalid");
       assert.equal(config.openCodeUsagePollMs, 12_000);
       assert.equal(warnings.length, 1);
