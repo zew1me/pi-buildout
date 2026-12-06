@@ -606,12 +606,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     pendingBoundary = "post_compaction";
   });
 
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", async () => {
     sessionGeneration += 1;
     goLogin.stop();
     goUsage.stop();
     clearInterval(refreshTimer);
-    quotaStore.flushSync();
+    // Pi awaits this: a journal append already in flight lands before the rest is written synchronously.
+    await quotaStore.close();
   });
 
   pi.on("input", (event, ctx) => {
