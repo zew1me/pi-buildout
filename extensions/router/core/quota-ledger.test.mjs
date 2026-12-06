@@ -102,22 +102,30 @@ const line = (id) => JSON.stringify(usage(id));
 describe("quota journal parsing", () => {
   it("reads complete lines only and skips a torn one", () => {
     const text = `${line("1")}\n{"t":"usa\n${line("2")}\n${line("3").slice(0, 10)}`;
-    const parsed = parseJournal(text, 100);
+    const parsed = parseJournal(Buffer.from(text), 100);
     assert.deepEqual(
       parsed.events.map((e) => (e.t === "usage" ? e.id : "")),
       ["1", "2"],
     );
     assert.equal(parsed.end, 100 + Buffer.byteLength(text) - 10);
-    assert.deepEqual(parseJournal("partial", 7), { events: [], end: 7 });
+    assert.deepEqual(parseJournal(Buffer.from("partial"), 7), { events: [], end: 7 });
   });
 
-  it("measures offsets in bytes", () => {
+  it("measures offsets in raw bytes, even across a torn multibyte character", () => {
     const text = `${JSON.stringify({ ...usage("é"), key: "p/ü" })}\n`;
-    assert.equal(parseJournal(text, 0).end, Buffer.byteLength(text));
+    assert.equal(parseJournal(Buffer.from(text), 0).end, Buffer.byteLength(text));
+    // A write torn inside "é" (0xc3 0xa9) leaves one byte; decoding it would yield a 3-byte U+FFFD.
+    const torn = Buffer.concat([Buffer.from('{"k":"'), Buffer.from([0xc3]), Buffer.from(`\n${line("2")}\n`)]);
+    const parsed = parseJournal(torn, 5);
+    assert.equal(parsed.end, 5 + torn.length);
+    assert.deepEqual(
+      parsed.events.map((e) => (e.t === "usage" ? e.id : "")),
+      ["2"],
+    );
   });
 
   it("drops malformed events and aggregates", () => {
-    assert.deepEqual(parseJournal('{"t":"usage","at":1}\n{"t":"nope","at":1}\n[]\n', 0).events, []);
+    assert.deepEqual(parseJournal(Buffer.from('{"t":"usage","at":1}\n{"t":"nope","at":1}\n[]\n'), 0).events, []);
     assert.deepEqual(normalizeAggregate("nope"), emptyAggregate());
     assert.deepEqual(normalizeAggregate({ version: 1, records: [] }), emptyAggregate());
     const aggregate = normalizeAggregate({

@@ -241,12 +241,13 @@ export function quotaDiffEvents(previous: QuotaState, next: QuotaState, at: numb
 
 /**
  * Parses journal bytes read from `offset`. Only complete lines count: `end` is the offset just past the last
- * newline, so a line still being written is read again next time. Malformed lines are skipped.
+ * newline, found in the raw bytes so a torn multibyte character can never shift it. A line still being written
+ * is read again next time. Malformed lines are skipped.
  */
-export function parseJournal(text: string, offset: number): { events: QuotaEvent[]; end: number } {
-  const last = text.lastIndexOf("\n");
+export function parseJournal(bytes: Uint8Array, offset: number): { events: QuotaEvent[]; end: number } {
+  const last = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).lastIndexOf(0x0a);
   if (last < 0) return { events: [], end: offset };
-  const complete = text.slice(0, last + 1);
+  const complete = Buffer.from(bytes.buffer, bytes.byteOffset, last + 1).toString("utf8");
   const events: QuotaEvent[] = [];
   for (const line of complete.split("\n")) {
     if (!line.trim()) continue;
@@ -257,7 +258,7 @@ export function parseJournal(text: string, offset: number): { events: QuotaEvent
       // A torn line: the writer starts its next append on a fresh line, so only this one is lost.
     }
   }
-  return { events, end: offset + Buffer.byteLength(complete, "utf8") };
+  return { events, end: offset + last + 1 };
 }
 
 function legacyRecord(value: unknown, index: number): UsageEvent | undefined {
