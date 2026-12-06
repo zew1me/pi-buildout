@@ -17,6 +17,40 @@ import { fileURLToPath } from "node:url";
 import routerExtension from "./index.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 
+/** Every event the instances sharing `agentDir` journaled. @param {string} agentDir @returns {any[]} */
+function journaled(agentDir) {
+  const dir = join(agentDir, "router", "quota", "journals");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) =>
+    readFileSync(join(dir, name), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line)),
+  );
+}
+
+/** @param {string} agentDir @returns {any} */
+function aggregate(agentDir) {
+  return JSON.parse(readFileSync(join(agentDir, "router", "quota", "aggregate.json"), "utf8"));
+}
+
+/** Lets a background ledger refresh finish. Only for asserting that something did not happen. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+/** Polls until `check` passes, for background ledger work that has no completion signal. @param {() => void} check */
+async function eventually(check, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
+
 /** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
 function model(provider, id, extra = {}) {
   return {
@@ -482,8 +516,7 @@ describe("router extension", () => {
     assert.equal(retry.thinkingLevel, "medium");
     assert.equal(retry.state.lease.route.relativeIntelligence, 52);
     await h.fire("session_shutdown");
-    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
-    assert.ok(quota.cooldowns["group:opencode-go"]);
+    assert.ok(journaled(h.agentDir).some((e) => e.t === "cooldown" && e.key === "group:opencode-go" && e.value));
   });
 
   it("keeps context overflow out of cooldowns during both retry and agent_end", async () => {
@@ -644,7 +677,7 @@ describe("router extension", () => {
       headers: { "x-ratelimit-limit-requests": "10", "x-ratelimit-remaining-requests": "0" },
     });
     await h.fire("session_shutdown");
-    assert.equal(existsSync(join(h.agentDir, "router", "quota.json")), false);
+    assert.deepEqual(journaled(h.agentDir), []);
   });
 
   it("records usage while another model is selected, without routing side effects", async () => {
@@ -653,51 +686,55 @@ describe("router extension", () => {
     h.ctx.model = { provider: "openai-codex", id: "gpt-6.2-sol" };
     await h.fire("agent_end", { messages: [codexReply(1)] });
     await h.fire("session_shutdown");
-    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
     assert.deepEqual(
-      quota.records.map((/** @type {any} */ r) => [r.key, r.tokens]),
-      [["openai-codex/gpt-6.2-sol", 100]],
+      journaled(h.agentDir).map((e) => [e.t, e.key, e.tokens]),
+      [["usage", "openai-codex/gpt-6.2-sol", 100]],
     );
-    assert.deepEqual(quota.cooldowns, {});
     assert.equal(existsSync(join(h.agentDir, "router", "events.jsonl")), false);
   });
 
-  it("merges the ledger with other processes instead of overwriting it", async () => {
+  it("shares usage between processes through journals and one folded aggregate", async () => {
     const a = harness();
     const b = harness({ agentDir: a.agentDir });
-    // Both processes read the (empty) ledger before either writes.
     await a.fire("session_start", { reason: "startup" });
     await b.fire("session_start", { reason: "startup" });
     await a.fire("agent_end", { messages: [codexReply(1)] });
     await b.fire("agent_end", { messages: [codexReply(2), codexReply(3)] });
     await a.fire("session_shutdown");
     await b.fire("session_shutdown");
-    const quota = JSON.parse(readFileSync(join(a.agentDir, "router", "quota.json"), "utf8"));
-    assert.equal(quota.records.length, 3);
-    assert.deepEqual(
-      readdirSync(join(a.agentDir, "router")).filter((f) => f.endsWith(".tmp")),
-      [],
-    );
+    assert.equal(readdirSync(join(a.agentDir, "router", "quota", "journals")).length, 2);
+    // A later process folds both journals at startup.
+    const c = harness({ agentDir: a.agentDir });
+    await c.fire("session_start", { reason: "startup" });
+    await eventually(() => {
+      const usage = aggregate(a.agentDir).usage.reduce(
+        (/** @type {number} */ sum, /** @type {any} */ b) => sum + b.count,
+        0,
+      );
+      assert.equal(usage, 3);
+      // The holder releases the lease just after its commit.
+      assert.deepEqual(
+        readdirSync(join(a.agentDir, "router", "quota")).filter((f) => f.endsWith(".tmp") || f.includes("lease")),
+        [],
+      );
+    });
+    await c.fire("session_shutdown");
   });
 
-  it("restores its own records at shutdown after another process renamed over them", async () => {
-    const h = harness();
-    const path = join(h.agentDir, "router", "quota.json");
-    await h.fire("session_start", { reason: "startup" });
-    await h.fire("agent_end", { messages: [codexReply(1)] });
-    await h.fire("session_start", { reason: "new" }); // its refresh writes the record
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).records.length, 1);
-    // Another process that read the ledger before this write renames its older snapshot over it.
-    writeFileSync(path, JSON.stringify({ version: 1, records: [], cooldowns: {}, observed: {} }));
-    await h.fire("session_shutdown");
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).records.length, 1);
-  });
-
-  it("keeps a local cooldown when the ledger write fails", async (t) => {
+  it("keeps a local cooldown when the ledger cannot be written", async (t) => {
     const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
-    const dir = join(h.agentDir, "router");
+    const dir = join(h.agentDir, "router", "quota");
     mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o500); // neither journals nor the aggregate can be created
+    t.after(() => chmodSync(dir, 0o700));
+    try {
+      writeFileSync(join(dir, "probe"), "");
+      rmSync(join(dir, "probe"));
+      t.skip("directory permissions are not enforced for this user");
+      return;
+    } catch {
+      // Writes are denied, as the test needs.
+    }
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
@@ -710,38 +747,62 @@ describe("router extension", () => {
         message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
       },
     });
-    chmodSync(dir, 0o500); // the temp file cannot be created, so the final write fails
-    t.after(() => chmodSync(dir, 0o700));
     await h.fire("session_shutdown");
-    chmodSync(dir, 0o700);
     await h.fire("session_start", { reason: "new" });
-    await new Promise((resolve) => setTimeout(resolve, 50)); // the refresh merges the (empty) file in the background
+    await settle(); // the refresh fails again in the background
     await h.command().handler("status", h.ctx);
     assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
+    assert.ok(!journaled(h.agentDir).some((e) => e.key === "group:opencode-go"));
+    // Once the directory is writable the same instance journals it.
+    chmodSync(dir, 0o700);
+    await h.fire("session_start", { reason: "new" });
+    await eventually(() => assert.ok(journaled(h.agentDir).some((e) => e.key === "group:opencode-go")));
+    await h.fire("session_shutdown");
   });
 
-  it("does not overwrite a ledger it cannot read", async (t) => {
+  it("does not overwrite an aggregate it cannot read", async (t) => {
     const h = harness();
-    const path = join(h.agentDir, "router", "quota.json");
+    const path = join(h.agentDir, "router", "quota", "aggregate.json");
     mkdirSync(path, { recursive: true }); // reading a directory fails with EISDIR, not ENOENT
     t.after(() => rmSync(path, { recursive: true, force: true }));
     await h.fire("session_start", { reason: "startup" });
     await h.fire("agent_end", { messages: [codexReply(1)] });
+    await settle();
     await h.fire("session_shutdown");
     assert.ok(statSync(path).isDirectory());
     assert.deepEqual(h.notes, []);
   });
 
-  it("ignores a corrupt ledger silently", async () => {
+  it("replaces a corrupt aggregate silently, folding again from the journals", async () => {
     const h = harness();
-    mkdirSync(join(h.agentDir, "router"), { recursive: true });
-    writeFileSync(join(h.agentDir, "router", "quota.json"), "{not json");
+    mkdirSync(join(h.agentDir, "router", "quota"), { recursive: true });
+    writeFileSync(join(h.agentDir, "router", "quota", "aggregate.json"), "{not json");
     await h.fire("session_start", { reason: "startup" });
     await h.fire("agent_end", { messages: [codexReply(1)] });
     await h.fire("session_shutdown");
-    const quota = JSON.parse(readFileSync(join(h.agentDir, "router", "quota.json"), "utf8"));
-    assert.equal(quota.records.length, 1);
+    await h.fire("session_start", { reason: "new" });
+    await eventually(() => assert.equal(aggregate(h.agentDir).usage[0]?.count, 1));
     assert.deepEqual(h.notes, []);
+    await h.fire("session_shutdown");
+  });
+
+  it("migrates the single-file ledger of earlier versions", async () => {
+    const h = harness();
+    const legacy = join(h.agentDir, "router", "quota.json");
+    mkdirSync(dirname(legacy), { recursive: true });
+    const record = {
+      id: "r",
+      at: Date.now(),
+      group: "openai-codex",
+      key: "openai-codex/gpt-6.2-sol",
+      units: 1,
+      tokens: 1,
+    };
+    writeFileSync(legacy, JSON.stringify({ version: 1, records: [record], cooldowns: {}, observed: {} }));
+    await h.fire("session_start", { reason: "startup" });
+    await eventually(() => assert.ok(existsSync(`${legacy}.migrated`)));
+    assert.equal(aggregate(h.agentDir).usage[0].count, 1);
+    await h.fire("session_shutdown");
   });
 
   it("loads the new branch's settings on /tree navigation", async () => {
