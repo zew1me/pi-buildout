@@ -35,8 +35,8 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
    routes at or above its minimum before going below it. Within those choices a candidate ranks by `base × multiplier`.
    Inside the archetype's band, a scored route with a [cost weight](#artificial-analysis-cost-weights) uses
-   `weight ^ costExponent` as its base. The global default is 0.5, so each doubling of cost per task costs about the
-   same as 55 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
+   `weight ^ costExponent` as its base. The global default is 0.15, so each doubling of cost per task costs about the
+   same as 29 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
    out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending relative intelligence. The quota
    multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 %
    and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 %
@@ -184,15 +184,17 @@ scanning Codex use against the shipped routes; the tests assert its shape (the c
 | Band         | Exponent | First non-Codex route (weight)             | Takes over at Codex use        |
 | ------------ | -------- | ------------------------------------------ | ------------------------------ |
 | `light_edit` | 0.05     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~21 %                          |
-| `standard`   | 0.5      | `antigravity/gemini-4-hydrogen:high` (1/4) | ~72 %                          |
-| `review`     | 0.5      | `antigravity/gemini-4-neon:medium` (1/4)   | ~72 %                          |
-| `deep`       | 0.5      | `antigravity/gemini-4-neon:high` (1/4)     | ~72 %                          |
-| `trivial`    | 0.5      | `opencode-go/gpt-6-luna:medium` (1)        | any recorded use (tie on cost) |
+| `standard`   | 0.15     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~45 %                          |
+| `review`     | 0.15     | `antigravity/gemini-4-neon:medium` (1/4)   | ~45 %                          |
+| `deep`       | 0.15     | `antigravity/gemini-4-neon:high` (1/4)     | ~45 %                          |
+| `trivial`    | 0.15     | `opencode-go/gpt-6-luna:medium` (1)        | any recorded use (tie on cost) |
 
 Before the Claude and Gemini routes were added, `light_edit` handed over at ~29 % (Kimi K3.1 Pro, 1/8), `standard` at
 ~83 % (Gemini 4 Argon, 1/16), `deep` at ~86 % (Fable, 1/32) and `review` had no non-Codex route. Gemini 4 Hydrogen and
-Neon carry higher cost weights (1/4) than those routes, so they take over sooner. `claude-bridge` routes weigh 1/4 or
-less in every band and only win once cheaper routes are tapped out.
+Neon carry higher cost weights (1/4) than those routes, so they take over sooner. The global exponent was also lowered
+from 0.5 to 0.15, which moves the `standard`, `review` and `deep` handover from ~72 % to ~45 %; `light_edit` has its own
+exponent and is unaffected. `claude-bridge` routes weigh 1/4 or less in every band and only win once cheaper routes are
+tapped out.
 
 ## Built-in routes and exclusions
 
@@ -241,7 +243,7 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
   "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 },
-  "costExponent": 0.5
+  "costExponent": 0.15
 }
 ```
 

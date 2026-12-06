@@ -109,9 +109,9 @@ describe("band cost scoring", () => {
     assert.deepEqual(warnings, []);
     assert.equal(bandCost(config, "deep"), undefined);
     assert.equal(bandCost(DEFAULT_CONFIG, "baseline"), undefined);
-    assert.equal(bandCost(DEFAULT_CONFIG, "deep")?.exponent, 0.5);
+    assert.equal(bandCost(DEFAULT_CONFIG, "deep")?.exponent, DEFAULT_CONFIG.costExponent);
     const invalid = mergeConfigLayer(DEFAULT_CONFIG, { costExponent: -1 }, "test");
-    assert.equal(invalid.config.costExponent, 0.5);
+    assert.equal(invalid.config.costExponent, DEFAULT_CONFIG.costExponent);
     assert.match(invalid.warnings[0] ?? "", /costExponent >= 0/);
   });
 
@@ -173,9 +173,9 @@ describe("openai-codex crossover with the shipped snapshot", () => {
     const standard = crossover("medium", "standard");
     assert.ok((DEFAULT_CONFIG.archetypes.light_edit.costExponent ?? Infinity) < DEFAULT_CONFIG.costExponent);
     assert.ok((lightEdit ?? Infinity) < (standard ?? Infinity));
-    // The README's tuning table quotes these crossovers; keep both within the "light use" and "heavy use" regimes.
+    // The README's tuning table quotes these crossovers: a handover has to happen well before quota is nearly gone.
     assert.ok((lightEdit ?? Infinity) < 0.5);
-    assert.ok((standard ?? 0) > 0.5);
+    assert.ok((standard ?? Infinity) < 0.75);
   });
 
   it("lets an archetype override the exponent, and a global 0 still disables it", () => {

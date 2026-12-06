@@ -93,7 +93,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
   switchHorizon: 5,
   openCodeUsagePollMs: 60_000,
   costWeights: loadCostWeights().weights,
-  costExponent: 0.5,
+  costExponent: 0.15,
   telemetryPath: "",
 };
 
