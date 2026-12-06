@@ -47,7 +47,8 @@
     "patches:build": "node scripts/build-pi-patch.mjs",
     "patches:check": "node scripts/build-pi-patch.mjs --check",
     "audit": "node scripts/check-audit.mjs",
-    "release:packages": "node scripts/release-packages.mjs"
+    "release:packages": "node scripts/release-packages.mjs",
+    "router:check-artificial-analysis": "node scripts/check-artificial-analysis.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.6.0",
