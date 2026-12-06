@@ -121,10 +121,11 @@ All Pi processes on the machine share the ledger in two tiers, with no database:
 - **View.** Routing reads the aggregate plus this instance's own events that the aggregate has not yet folded. Other
   instances' usage appears within about one fold interval.
 
-Usage is kept per minute for six hours and per hour after that, for a month. Fully folded journals of exited processes
-are deleted after a day. A single-file `quota.json` from earlier versions is imported and renamed to
-`quota.json.migrated`. Ledger I/O never blocks a request, and failures are silent: the ledger is only an approximation,
-and failed writes are retried on the next refresh.
+Usage is kept per minute for six hours and per hour after that, for a month. A fully folded journal of an exited process
+is deleted once it is older than the month window, so the aggregate can always be rebuilt from the journals. A
+single-file `quota.json` from earlier versions is imported and renamed to `quota.json.migrated`. Ledger I/O never blocks
+a request, and failures are silent: the ledger is only an approximation, and failed writes are retried on the next
+refresh.
 
 ## Modes and commands
 
