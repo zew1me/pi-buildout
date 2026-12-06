@@ -89,8 +89,19 @@ export class QuotaStore {
   private served = 0;
   /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
   private torn = false;
+  private loaded = false;
 
-  constructor(options: { dir: string; now: () => number; legacyPath?: string; instanceId?: string }) {
+  /** Called after each reload of the aggregate, so the caller can take a fresh `view()` without waiting. */
+  private readonly onLoad: (() => void) | undefined;
+
+  constructor(options: {
+    dir: string;
+    now: () => number;
+    legacyPath?: string;
+    instanceId?: string;
+    onLoad?: () => void;
+  }) {
+    this.onLoad = options.onLoad;
     this.dir = options.dir;
     this.now = options.now;
     this.legacyPath = options.legacyPath;
@@ -131,6 +142,8 @@ export class QuotaStore {
           // Also retries events an earlier append failed to write.
           this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
           await this.writeTail;
+          // The first refresh reads the shared aggregate before folding, which can take longer.
+          if (!this.loaded) await this.load().catch(() => undefined);
           await this.fold().catch(() => undefined);
           await this.measureUnmeasured().catch(() => undefined);
           await this.load().catch(() => undefined);
@@ -246,6 +259,7 @@ export class QuotaStore {
   }
 
   private async load(): Promise<void> {
+    this.loaded = true;
     let text: string;
     try {
       text = await readFile(this.aggregatePath, "utf8");
@@ -261,6 +275,7 @@ export class QuotaStore {
     // Events the aggregate now holds need not be kept.
     const unfolded = new Set(this.unfolded());
     this.own = this.own.filter((entry) => unfolded.has(entry));
+    this.onLoad?.();
   }
 
   /** Non-blocking: if another instance holds the lease, this returns at once. */
