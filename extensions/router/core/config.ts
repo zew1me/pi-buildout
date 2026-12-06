@@ -48,6 +48,8 @@ export type RouterConfig = {
   switchHorizon: number;
   /** Minimum interval between native Go usage refreshes; zero disables polling. */
   openCodeUsagePollMs: number;
+  /** Minimum interval between ChatGPT/Codex subscription usage refreshes; zero disables polling. */
+  codexUsagePollMs: number;
   /** Band-relative cost weights per archetype; the newest committed snapshot by default. */
   costWeights: CostWeights;
   /**
@@ -89,6 +91,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
   warmCacheMs: 5 * 60_000,
   switchHorizon: 5,
   openCodeUsagePollMs: 60_000,
+  codexUsagePollMs: 60_000,
   costWeights: loadCostWeights().weights,
   costExponent: 0.5,
   telemetryPath: "",
@@ -292,6 +295,14 @@ function positiveSetting(
   };
 }
 
+function pollSetting(key: "openCodeUsagePollMs" | "codexUsagePollMs"): Applier {
+  return (config, value, warn) => {
+    if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
+      config[key] = value;
+    } else warn(`${key} must be 0 or an integer of at least 10000`);
+  };
+}
+
 const APPLIERS: Record<string, Applier> = {
   mode: (config, value, warn) => {
     if (isRouterMode(value)) config.mode = value;
@@ -312,11 +323,8 @@ const APPLIERS: Record<string, Applier> = {
   warmCacheMs: positiveSetting("warmCacheMs"),
   switchHorizon: positiveSetting("switchHorizon"),
   downgradeStreak: positiveSetting("downgradeStreak"),
-  openCodeUsagePollMs: (config, value, warn) => {
-    if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
-      config.openCodeUsagePollMs = value;
-    } else warn("openCodeUsagePollMs must be 0 or an integer of at least 10000");
-  },
+  openCodeUsagePollMs: pollSetting("openCodeUsagePollMs"),
+  codexUsagePollMs: pollSetting("codexUsagePollMs"),
   costExponent: (config, value, warn) => {
     config.costExponent = parseCostExponent(value ?? Number.NaN, warn, "global setting") ?? config.costExponent;
   },

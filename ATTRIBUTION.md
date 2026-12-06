@@ -98,6 +98,23 @@ are committed or used. No Artificial Analysis code or client library was used.
   entry from `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
   `opencode-usage.test.mjs`; no other Pi catalog data or implementation code was copied.
 
+## ChatGPT/Codex subscription usage polling
+
+- Source: the Codex CLI's own `GET https://chatgpt.com/backend-api/wham/usage` call, which OpenAI does not document. The
+  request and response contract (bearer token plus `ChatGPT-Account-Id`; `rate_limit.primary_window` and
+  `secondary_window` with `used_percent` and `reset_at`; `allowed` and `limit_reached`; a window that may be `null`
+  depending on plan) was learned from three community write-ups, none of which was copied, and checked against one real
+  response from the maintainer's account:
+  [monperrus's unofficial reference gist](https://gist.github.com/monperrus/21dc7d85ea518dc2a66606006d356b5b) (license
+  not stated), [steipete/CodexBar `docs/codex.md`](https://github.com/steipete/codexbar/blob/main/docs/codex.md) (MIT,
+  revision not pinned) and [PaceBar's Codex notes](https://pacebar.io/docs/providers/codex) (license not verified).
+  Conceptual inspiration only; no code or documentation text was copied, and the token-refresh flow they describe was
+  intentionally not adopted: the router never refreshes or writes the login, and only forwards a non-expired access
+  token that Pi has already stored.
+- Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
+  stored `openai-codex` OAuth record shape (`access`, `expires`, `accountId`) in `auth.json` was verified against a
+  local Pi installation. No Pi code was copied.
+
 ## Published-package skills smoke tests
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout)

@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
+
+const NOW = Date.parse("2026-12-06T12:00:00Z");
+const INTERVAL = 60_000;
+const CREDENTIAL = { token: "test-token", accountId: "acct-1", expiresAt: NOW + 3_600_000 };
+const seconds = (/** @type {number} */ ms) => Math.floor(ms / 1_000);
+
+/** @param {number} usedPercent @param {number} [resetsInMs] */
+function window(usedPercent, resetsInMs = 3 * INTERVAL, now = NOW) {
+  return { used_percent: usedPercent, limit_window_seconds: 18_000, reset_at: seconds(now + resetsInMs) };
+}
+
+/** @param {Record<string, unknown>} [rateLimit] */
+function usage(rateLimit = {}) {
+  return {
+    plan_type: "plus",
+    rate_limit: {
+      allowed: true,
+      limit_reached: false,
+      primary_window: window(30),
+      secondary_window: window(77),
+      ...rateLimit,
+    },
+  };
+}
+
+/** Polls once against a canned body and returns the resulting fraction. */
+async function sample(/** @type {unknown} */ body, status = 200) {
+  const poll = new CodexUsage({ now: () => NOW, fetch: async () => Response.json(body, { status }) });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  return poll.fraction(CREDENTIAL);
+}
+
+test("recognizes only Pi's native ChatGPT backend", () => {
+  const model = { provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" };
+  assert.equal(isNativeCodexModel(model), true);
+  assert.equal(isNativeCodexModel({ ...model, baseUrl: "https://chatgpt.com/backend-api/" }), true);
+  assert.equal(isNativeCodexModel({ ...model, baseUrl: "https://proxy.example/backend-api" }), false);
+  assert.equal(isNativeCodexModel({ ...model, baseUrl: "https://user:pw@chatgpt.com/backend-api" }), false);
+  assert.equal(isNativeCodexModel({ ...model, baseUrl: "https://chatgpt.com/other" }), false);
+  assert.equal(isNativeCodexModel({ ...model, provider: "openai" }), false);
+  assert.equal(isNativeCodexModel({ provider: "openai-codex" }), false);
+  assert.equal(isNativeCodexModel(undefined), false);
+});
+
+test("sends the bearer token and account id and reads the strongest window", async () => {
+  let calls = 0;
+  const poll = new CodexUsage({
+    now: () => NOW,
+    fetch: async (url, options) => {
+      calls++;
+      assert.equal(url, "https://chatgpt.com/backend-api/wham/usage");
+      const headers = new Headers(options?.headers);
+      assert.equal(headers.get("Authorization"), "Bearer test-token");
+      assert.equal(headers.get("ChatGPT-Account-Id"), "acct-1");
+      assert.equal(options?.redirect, "error");
+      return Response.json(usage());
+    },
+  });
+  await Promise.all([poll.refresh(INTERVAL, CREDENTIAL), poll.refresh(INTERVAL, CREDENTIAL)]);
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(calls, 1);
+  assert.equal(poll.fraction(CREDENTIAL), 0.77);
+});
+
+test("reads windows by content, not position, and tolerates a plan with one window", async () => {
+  assert.equal(await sample(usage({ primary_window: window(12), secondary_window: null })), 0.12);
+  assert.equal(await sample(usage({ primary_window: null, secondary_window: window(40) })), 0.4);
+  assert.equal(await sample(usage({ primary_window: window(90), secondary_window: window(5) })), 0.9);
+});
+
+test("a blocked account is exhausted whatever the window percentages say", async () => {
+  assert.equal(await sample(usage({ allowed: false })), 1);
+  assert.equal(await sample(usage({ limit_reached: true, primary_window: window(100) })), 1);
+});
+
+test("clamps an over-100 percentage", async () => {
+  assert.equal(await sample(usage({ primary_window: window(130) })), 1);
+});
+
+for (const [name, rateLimit] of /** @type {[string, Record<string, unknown>][]} */ ([
+  ["no windows", { primary_window: null, secondary_window: null }],
+  ["a malformed window beside a healthy one", { primary_window: { used_percent: "high" } }],
+  ["a negative percentage", { primary_window: window(-1) }],
+  ["a window that already reset", { secondary_window: window(10, -1_000) }],
+  ["a window without a reset time", { secondary_window: { used_percent: 10 } }],
+])) {
+  test(`rejects a sample with ${name}`, async () => {
+    assert.equal(await sample(usage(rateLimit)), undefined);
+  });
+}
+
+test("rejects a body without rate limits", async () => {
+  assert.equal(await sample({ plan_type: "plus" }), undefined);
+  assert.equal(await sample("nope"), undefined);
+});
+
+test("expires at the earliest reset, and a failed or rejected poll keeps the local ledger in charge", async () => {
+  let now = NOW;
+  /** @type {Response | Error} */
+  let next = Response.json(usage({ primary_window: window(50, 90_000), secondary_window: window(20, 10 * INTERVAL) }));
+  /** @type {unknown[]} */
+  const rejected = [];
+  const poll = new CodexUsage({
+    now: () => now,
+    fetch: async () => {
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    onAuthRejected: (credential) => rejected.push(credential),
+  });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(CREDENTIAL), 0.5);
+  now += 89_000;
+  assert.equal(poll.fraction(CREDENTIAL), 0.5);
+  now += 2_000;
+  assert.equal(poll.fraction(CREDENTIAL), undefined);
+
+  next = new Error("offline");
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(CREDENTIAL), undefined);
+
+  now += INTERVAL;
+  next = Response.json(usage());
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(CREDENTIAL), 0.77);
+  now += INTERVAL;
+  next = new Response("denied", { status: 401 });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(CREDENTIAL), undefined);
+  assert.deepEqual(rejected, [CREDENTIAL]);
+});
+
+test("a rotated token for the same account keeps the sample; a different account drops it", async () => {
+  const poll = new CodexUsage({ now: () => NOW, fetch: async () => Response.json(usage()) });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction({ ...CREDENTIAL, token: "rotated-token" }), 0.77);
+  assert.equal(poll.fraction({ ...CREDENTIAL, accountId: "acct-2" }), undefined);
+  assert.equal(poll.fraction(CREDENTIAL), undefined);
+});
+
+test("does not poll when disabled or without a credential, and never reveals a sample without one", async () => {
+  let calls = 0;
+  const poll = new CodexUsage({ now: () => NOW, fetch: async () => (calls++, Response.json(usage())) });
+  await poll.refresh(0, CREDENTIAL);
+  await poll.refresh(INTERVAL, undefined);
+  assert.equal(calls, 0);
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(undefined), undefined);
+  assert.equal(poll.fraction(CREDENTIAL), undefined);
+});
+
+/** @param {Record<string, unknown>} entry @param {import("node:test").TestContext} t */
+async function loginFor(entry, t) {
+  const dir = await mkdtemp(join(tmpdir(), "router-codex-login-"));
+  const login = new CodexLogin(dir, () => undefined);
+  t.after(async () => {
+    login.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(join(dir, "auth.json"), JSON.stringify({ "openai-codex": entry }));
+  await login.refresh();
+  return login;
+}
+
+const OAUTH = {
+  type: "oauth",
+  access: "header.payload.sig",
+  refresh: "r",
+  expires: NOW + 3_600_000,
+  accountId: "acct-1",
+};
+
+test("reads a stored OAuth login and withholds it when it is about to expire", async (t) => {
+  const login = await loginFor(OAUTH, t);
+  assert.deepEqual(login.usable(NOW), { token: "header.payload.sig", accountId: "acct-1", expiresAt: OAUTH.expires });
+  assert.equal(login.usable(OAUTH.expires - 30_000), undefined);
+  assert.equal(login.usable(OAUTH.expires + 1), undefined);
+});
+
+for (const [name, entry] of /** @type {[string, Record<string, unknown>][]} */ ([
+  ["an api key entry", { type: "api_key", key: "sk-test" }],
+  ["a command-style token", { ...OAUTH, access: "!op read secret" }],
+  ["a token with whitespace", { ...OAUTH, access: "a b" }],
+  ["a token with a newline", { ...OAUTH, access: "a\nb" }],
+  ["an unsafe account id", { ...OAUTH, accountId: "a\r\nX-Evil: 1" }],
+  ["a missing account id", { ...OAUTH, accountId: undefined }],
+  ["a non-numeric expiry", { ...OAUTH, expires: "soon" }],
+])) {
+  test(`ignores ${name}`, async (t) => {
+    assert.equal((await loginFor(entry, t)).usable(NOW), undefined);
+  });
+}
+
+test("does not reuse a rejected token until the login file is read again", async (t) => {
+  const login = await loginFor(OAUTH, t);
+  const credential = login.usable(NOW);
+  assert.ok(credential);
+  login.reject({ ...credential, token: "other" });
+  assert.ok(login.usable(NOW));
+  login.reject(credential);
+  assert.equal(login.usable(NOW), undefined);
+  login.stop();
+  await login.refresh();
+  assert.ok(login.usable(NOW));
+});

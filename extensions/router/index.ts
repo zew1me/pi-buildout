@@ -41,6 +41,8 @@ import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
 import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
+import type { CodexCredential } from "./codex-usage.ts";
 import { GoLogin } from "./go-login.ts";
 import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
@@ -132,6 +134,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
   const goLogin = new GoLogin(agentDir, () => {
     goUsage.stop();
+  });
+  const codexUsage = new CodexUsage({
+    now,
+    fetch: options.usageFetch ?? globalThis.fetch,
+    onAuthRejected: (credential) => {
+      codexLogin.reject(credential);
+    },
+  });
+  const codexLogin = new CodexLogin(agentDir, () => {
+    codexUsage.stop();
   });
 
   let config: RouterConfig = loadConfig({
@@ -407,6 +419,44 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     void goUsage.refresh(config.openCodeUsagePollMs, nativeGoKey(ctx));
   }
 
+  /** Opt-in, stored ChatGPT login only, on Pi's native endpoint; Pi's auth resolvers are never called. */
+  function nativeCodexAuth(ctx: ExtensionContext): boolean {
+    if (env.PI_ROUTER_CODEX_USAGE !== "1" || !isRouterModel(ctx.model) || config.codexUsagePollMs === 0) return false;
+    const registry = ctx.modelRegistry;
+    const status = registry.getProviderAuthStatus(CODEX_PROVIDER);
+    if (!status.configured || status.source !== "stored") return false;
+    if (registry.getRegisteredProviderIds().includes(CODEX_PROVIDER)) return false;
+    const providerBase = registry.getProvider(CODEX_PROVIDER)?.baseUrl;
+    if (providerBase !== undefined && !isNativeCodexModel({ provider: CODEX_PROVIDER, baseUrl: providerBase })) {
+      return false;
+    }
+    return TIERS.some((tier) =>
+      config.tiers[tier].some(
+        (route) =>
+          route.provider === CODEX_PROVIDER && isNativeCodexModel(registry.find(CODEX_PROVIDER, route.modelId)),
+      ),
+    );
+  }
+
+  function nativeCodexCredential(ctx: ExtensionContext): CodexCredential | undefined {
+    return nativeCodexAuth(ctx) ? codexLogin.usable(now()) : undefined;
+  }
+
+  function refreshCodexUsage(ctx: ExtensionContext, allowRead = true): void {
+    if (!nativeCodexAuth(ctx)) {
+      codexLogin.stop();
+      codexUsage.stop();
+      return;
+    }
+    if (!allowRead) return;
+    const generation = sessionGeneration;
+    void codexLogin.refresh().then(() => {
+      if (generation === sessionGeneration && nativeCodexAuth(ctx)) {
+        void codexUsage.refresh(config.codexUsagePollMs, codexLogin.usable(now()));
+      }
+    });
+  }
+
   function candidatesFor(ctx: ExtensionContext, needsImage: boolean): Candidate[] {
     return buildCandidates(
       config,
@@ -420,6 +470,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         contextTokens: ctx.getContextUsage()?.tokens ?? 0,
         needsImage,
         goFraction: goUsage.fraction(nativeGoKey(ctx)),
+        codexFraction: codexUsage.fraction(nativeCodexCredential(ctx)),
       },
     );
   }
@@ -473,6 +524,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     ctx: ExtensionContext,
   ): Promise<ModelRoute<RouterState>> {
     refreshGoUsage(ctx);
+    refreshCodexUsage(ctx);
     const state = normalizeRouterState(request.state);
     const messages = request.messages as readonly SynopsisMessage[];
     const user = lastUser(messages);
@@ -709,6 +761,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
     setStatus(ctx);
     refreshGoUsage(ctx, false);
+    refreshCodexUsage(ctx, false);
   });
 
   // Settings live on the branch: /tree navigation must load the new branch's settings.
@@ -719,10 +772,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("model_select", (_event, ctx) => {
     setStatus(ctx);
-    if (isRouterModel(ctx.model)) refreshGoUsage(ctx, false);
-    else {
+    if (isRouterModel(ctx.model)) {
+      refreshGoUsage(ctx, false);
+      refreshCodexUsage(ctx, false);
+    } else {
       goLogin.stop();
       goUsage.stop();
+      codexLogin.stop();
+      codexUsage.stop();
     }
   });
 
@@ -734,6 +791,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     sessionGeneration += 1;
     goLogin.stop();
     goUsage.stop();
+    codexLogin.stop();
+    codexUsage.stop();
     clearInterval(refreshTimer);
     syncQuotaNow();
   });
@@ -741,6 +800,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   pi.on("input", (event, ctx) => {
     if (!isRouterModel(ctx.model)) return { action: "continue" };
     refreshGoUsage(ctx);
+    refreshCodexUsage(ctx);
     if (event.streamingBehavior) {
       steerPending = true;
       return { action: "continue" };
@@ -865,6 +925,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (groups.length) lines.push(`quota (local ledger/headers): ${groups.join(", ")}`);
     const goFraction = goUsage.fraction(nativeGoKey(ctx));
     if (goFraction !== undefined) lines.push(`OpenCode Go allowance (API): ${(goFraction * 100).toFixed(0)}% used`);
+    const codexFraction = codexUsage.fraction(nativeCodexCredential(ctx));
+    if (codexFraction !== undefined) {
+      lines.push(`ChatGPT/Codex subscription (undocumented API): ${(codexFraction * 100).toFixed(0)}% used`);
+    }
     const cooling = Object.entries(quota.cooldowns)
       .filter(([, c]) => c.until > now())
       .map(([key, c]) => `${key} until ${new Date(c.until).toISOString()}`);
