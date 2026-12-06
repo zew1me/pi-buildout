@@ -87,6 +87,15 @@ describe("band cost scoring", () => {
     assert.equal(pickCandidate(candidates, "medium", range, cost)?.route.modelId, "custom");
   });
 
+  it("does not weight an unscored route, whose dispatched effort can change", () => {
+    const unscored = {
+      ...candidate("cheap", 1),
+      route: { provider: "p", modelId: "cheap", effort: /** @type {const} */ ("high") },
+    };
+    const candidates = [candidate("pricey", 0), unscored];
+    assert.equal(pickCandidate(candidates, "medium", range, cost)?.route.modelId, "pricey");
+  });
+
   it("does not apply band weights outside the band", () => {
     const outside = [
       { ...candidate("pricey", 0), route: { ...candidate("pricey", 0).route, relativeIntelligence: 70 } },

@@ -34,7 +34,7 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
    - Effort-only changes on the same model are free only for OpenAI-provided models.
 5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
    routes at or above its minimum before going below it. Within those choices a candidate ranks by `base × multiplier`.
-   Inside the archetype's band, a route with a [cost weight](#artificial-analysis-cost-weights) uses
+   Inside the archetype's band, a scored route with a [cost weight](#artificial-analysis-cost-weights) uses
    `weight ^ costExponent` as its base. The global default is 0.5, so each doubling of cost per task costs about the
    same as 55 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
    out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending relative intelligence. The quota
