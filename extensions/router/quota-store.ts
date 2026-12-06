@@ -1,0 +1,391 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  fstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  applyQuotaEvents,
+  emptyAggregate,
+  legacyQuotaEvents,
+  normalizeAggregate,
+  parseJournal,
+  pruneAggregate,
+  quotaView,
+} from "./core/quota-ledger.ts";
+import type { JournalMark, QuotaAggregate, QuotaEvent } from "./core/quota-ledger.ts";
+import type { QuotaState } from "./core/quota.ts";
+
+/** How long a lease holds without renewal: a fold takes milliseconds, a crash must not block others long. */
+export const QUOTA_LEASE_TTL_MS = 30_000;
+/** A holder commits only with at least this much lease left, so a slow fold never writes after expiry. */
+const LEASE_COMMIT_MARGIN_MS = 5_000;
+/** A fully folded journal untouched this long, whose process is gone, is deleted. */
+const JOURNAL_GC_MS = 24 * 3_600_000;
+
+/** `sent` is set once a write carrying the event has been issued; until then shutdown may write it instead. */
+type OwnEvent = { event: QuotaEvent; written?: JournalMark; sent?: boolean };
+type Lease = { token: string; text: string };
+
+const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it exists but belongs to someone else.
+    return errorCode(error) !== "ESRCH";
+  }
+}
+
+/**
+ * File side of the shared quota ledger (see `core/quota-ledger.ts`). Layout under `dir`:
+ *
+ *   journals/<pid>-<id>.jsonl  one append-only journal per Pi instance (this object)
+ *   aggregate.json             folded state plus a watermark per journal
+ *   aggregate.lease            held while one instance folds; others skip rather than wait
+ *
+ * Everything is best effort and silent. Routing reads only `view()`, which is in memory.
+ */
+export class QuotaStore {
+  readonly dir: string;
+  readonly journalName: string;
+  private readonly journalsDir: string;
+  private readonly journalPath: string;
+  private readonly aggregatePath: string;
+  private readonly leasePath: string;
+  private readonly legacyPath: string | undefined;
+  private readonly now: () => number;
+  private own: OwnEvent[] = [];
+  private aggregate: QuotaAggregate = emptyAggregate();
+  private writeTail: Promise<void> = Promise.resolve();
+  private refreshing: Promise<void> | undefined;
+  /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
+  private torn = false;
+
+  constructor(options: { dir: string; now: () => number; legacyPath?: string; instanceId?: string }) {
+    this.dir = options.dir;
+    this.now = options.now;
+    this.legacyPath = options.legacyPath;
+    this.journalName = `${String(process.pid)}-${options.instanceId ?? randomUUID().slice(0, 8)}.jsonl`;
+    this.journalsDir = join(this.dir, "journals");
+    this.journalPath = join(this.journalsDir, this.journalName);
+    this.aggregatePath = join(this.dir, "aggregate.json");
+    this.leasePath = join(this.dir, "aggregate.lease");
+  }
+
+  /** The aggregate plus this instance's events it has not folded yet. */
+  view(): QuotaState {
+    return quotaView(
+      this.aggregate,
+      this.unfolded().map((entry) => entry.event),
+      this.now(),
+    );
+  }
+
+  /** Journals local events in the background. They count in `view()` immediately. */
+  record(events: readonly QuotaEvent[]): void {
+    if (!events.length) return;
+    this.own.push(...events.map((event) => ({ event })));
+    this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
+  }
+
+  /** Writes pending events, folds if the lease is free, and reloads the aggregate. Never throws. */
+  async refresh(): Promise<void> {
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = (async () => {
+      // Also retries events an earlier append failed to write.
+      this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
+      await this.writeTail;
+      await this.fold().catch(() => undefined);
+      await this.load().catch(() => undefined);
+    })().finally(() => {
+      this.refreshing = undefined;
+    });
+    return this.refreshing;
+  }
+
+  /** At shutdown: journal what is still pending, synchronously, and give back a held lease. */
+  flushSync(): void {
+    const pending = this.own.filter((entry) => !entry.written && !entry.sent);
+    if (!pending.length) return;
+    for (const entry of pending) entry.sent = true;
+    try {
+      mkdirSync(this.journalsDir, { recursive: true });
+      const fd = openSync(this.journalPath, "a");
+      try {
+        writeSync(fd, this.lines(pending.map((entry) => entry.event)));
+        const { ino, size } = fstatSync(fd);
+        for (const entry of pending) entry.written = { ino, offset: size };
+        this.torn = false;
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      this.torn = true;
+      for (const entry of pending) entry.sent = false;
+    }
+  }
+
+  private unfolded(): OwnEvent[] {
+    const mark = this.aggregate.journals[this.journalName];
+    const folded = (entry: OwnEvent): boolean =>
+      entry.written !== undefined && mark?.ino === entry.written.ino && mark.offset >= entry.written.offset;
+    return this.own.filter((entry) => !folded(entry));
+  }
+
+  private lines(events: readonly QuotaEvent[]): string {
+    return `${this.torn ? "\n" : ""}${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+  }
+
+  private async append(): Promise<void> {
+    if (!this.own.some((entry) => !entry.written && !entry.sent)) return;
+    let pending: OwnEvent[] = [];
+    try {
+      await mkdir(this.journalsDir, { recursive: true });
+      // Opened by path each time: if the journal was collected, the append recreates it under a new inode.
+      const handle = await open(this.journalPath, "a");
+      try {
+        // Chosen only now, with no await before the write is issued: shutdown may have written some meanwhile.
+        pending = this.own.filter((entry) => !entry.written && !entry.sent);
+        if (!pending.length) return;
+        for (const entry of pending) entry.sent = true;
+        await handle.write(this.lines(pending.map((entry) => entry.event)));
+        const { ino, size } = await handle.stat();
+        for (const entry of pending) entry.written = { ino, offset: size };
+        this.torn = false;
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      this.torn = true;
+      for (const entry of pending) if (!entry.written) entry.sent = false;
+    }
+  }
+
+  private async load(): Promise<void> {
+    let text: string;
+    try {
+      text = await readFile(this.aggregatePath, "utf8");
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") this.aggregate = emptyAggregate();
+      return;
+    }
+    try {
+      this.aggregate = normalizeAggregate(JSON.parse(text));
+    } catch {
+      this.aggregate = emptyAggregate();
+    }
+    // Events the aggregate now holds need not be kept.
+    const unfolded = new Set(this.unfolded());
+    this.own = this.own.filter((entry) => unfolded.has(entry));
+  }
+
+  /** Non-blocking: if another instance holds the lease, this returns at once. */
+  private async fold(): Promise<void> {
+    const lease = this.acquireLease();
+    if (!lease) return;
+    const temp = `${this.aggregatePath}.${lease.token}.tmp`;
+    try {
+      let base: QuotaAggregate;
+      try {
+        base = normalizeAggregate(JSON.parse(await readFile(this.aggregatePath, "utf8")));
+      } catch (error) {
+        // Missing or corrupt: start over from the journals. Unreadable for another reason: leave it alone.
+        if (errorCode(error) !== "ENOENT" && !(error instanceof SyntaxError)) return;
+        base = emptyAggregate();
+      }
+      const now = this.now();
+      const journals = await this.foldJournals(base, now);
+      const legacy = await this.foldLegacy(journals.aggregate, now);
+      const next = pruneAggregate({ ...legacy.aggregate, generation: base.generation + 1, writtenAt: now }, now);
+      await mkdir(this.dir, { recursive: true });
+      await writeFile(temp, JSON.stringify(next), "utf8");
+      // Synchronous from the check to the rename: no await lets the lease lapse in between.
+      if (!this.holdsLease(lease)) return;
+      renameSync(temp, this.aggregatePath);
+      this.aggregate = next;
+      // Only after the commit. The watermark stays until a later fold finds the file gone, so a failed delete
+      // never leads to reading it again from the start.
+      for (const path of journals.collectable) await rm(path, { force: true }).catch(() => undefined);
+      if (legacy.migrated && this.legacyPath) await rename(this.legacyPath, `${this.legacyPath}.migrated`);
+    } finally {
+      await rm(temp, { force: true }).catch(() => undefined);
+      this.releaseLease(lease);
+    }
+  }
+
+  /** Folds every journal past its watermark. `collectable` lists journals the committed aggregate already covers. */
+  private async foldJournals(
+    base: QuotaAggregate,
+    now: number,
+  ): Promise<{ aggregate: QuotaAggregate; collectable: string[] }> {
+    let names: string[];
+    try {
+      names = (await readdir(this.journalsDir)).filter((name) => name.endsWith(".jsonl"));
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+      names = [];
+    }
+    let aggregate: QuotaAggregate = { ...base, journals: {} };
+    const collectable: string[] = [];
+    for (const name of names) {
+      const previous = base.journals[name];
+      const read = await this.readJournal(name, previous).catch(() => undefined);
+      // Unreadable now: keep its watermark and try again next fold.
+      const mark = read?.mark ?? previous;
+      if (read) aggregate = applyQuotaEvents(aggregate, read.events, now);
+      if (read?.collectable) collectable.push(join(this.journalsDir, name));
+      if (mark) aggregate = { ...aggregate, journals: { ...aggregate.journals, [name]: mark } };
+    }
+    return { aggregate, collectable };
+  }
+
+  /** Complete lines past the watermark. A new inode, or a file shorter than its watermark, is read from the start. */
+  private async readJournal(
+    name: string,
+    previous: JournalMark | undefined,
+  ): Promise<{ events: QuotaEvent[]; mark: JournalMark; collectable: boolean }> {
+    const handle = await open(join(this.journalsDir, name), "r");
+    try {
+      const info = await handle.stat();
+      const covered = previous?.ino === info.ino && previous.offset === info.size;
+      const collectable = covered && this.collectable(name, info.mtimeMs);
+      const start = previous?.ino === info.ino && previous.offset <= info.size ? previous.offset : 0;
+      if (start >= info.size) return { events: [], mark: { ino: info.ino, offset: start }, collectable };
+      const buffer = Buffer.alloc(info.size - start);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+      const { events, end } = parseJournal(buffer.subarray(0, bytesRead).toString("utf8"), start);
+      return { events, mark: { ino: info.ino, offset: end }, collectable };
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+
+  private collectable(name: string, mtimeMs: number): boolean {
+    if (name === this.journalName || Date.now() - mtimeMs < JOURNAL_GC_MS) return false;
+    const pid = Number(name.split("-")[0]);
+    return Number.isInteger(pid) && pid > 0 && !processAlive(pid);
+  }
+
+  /** Imports the single-file ledger of earlier versions, including records still-running ones add later. */
+  private async foldLegacy(
+    aggregate: QuotaAggregate,
+    now: number,
+  ): Promise<{ aggregate: QuotaAggregate; migrated: boolean }> {
+    if (!this.legacyPath) return { aggregate, migrated: false };
+    let value: unknown;
+    try {
+      value = JSON.parse(await readFile(this.legacyPath, "utf8"));
+    } catch {
+      return { aggregate, migrated: false };
+    }
+    const imported = legacyQuotaEvents(value, aggregate.legacy?.importedThrough, now);
+    if (!imported) return { aggregate, migrated: false };
+    return {
+      aggregate: {
+        ...applyQuotaEvents(aggregate, imported.events, now),
+        legacy: { importedThrough: imported.through },
+      },
+      migrated: true,
+    };
+  }
+
+  /**
+   * Creates the lease atomically: the content is written to a temp file and hard-linked into place, so no
+   * reader ever sees a half-written lease. An expired lease is stolen by renaming it aside and checking the
+   * renamed file is the one judged expired; if a fresh lease was displaced instead, nobody folds this round.
+   */
+  private acquireLease(): Lease | undefined {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = randomUUID();
+      const text = JSON.stringify({
+        token,
+        pid: process.pid,
+        journal: this.journalName,
+        expiresAt: this.now() + QUOTA_LEASE_TTL_MS,
+      });
+      const temp = `${this.leasePath}.${token}.tmp`;
+      try {
+        mkdirSync(this.dir, { recursive: true });
+        writeFileSync(temp, text, { encoding: "utf8", flag: "wx" });
+        linkSync(temp, this.leasePath);
+        return { token, text };
+      } catch (error) {
+        if (errorCode(error) !== "EEXIST") return undefined;
+      } finally {
+        rmSync(temp, { force: true });
+      }
+      if (!this.stealExpiredLease()) return undefined;
+    }
+    return undefined;
+  }
+
+  private stealExpiredLease(): boolean {
+    let seen: string;
+    try {
+      seen = readFileSync(this.leasePath, "utf8");
+    } catch (error) {
+      return errorCode(error) === "ENOENT";
+    }
+    if (!this.leaseExpired(seen)) return false;
+    const tombstone = `${this.leasePath}.${randomUUID()}.stale`;
+    try {
+      renameSync(this.leasePath, tombstone);
+    } catch {
+      return false; // someone else took it first
+    }
+    try {
+      return readFileSync(tombstone, "utf8") === seen;
+    } catch {
+      return false;
+    } finally {
+      rmSync(tombstone, { force: true });
+    }
+  }
+
+  private leaseExpired(text: string): boolean {
+    try {
+      const expiresAt = (JSON.parse(text) as { expiresAt?: unknown }).expiresAt;
+      if (typeof expiresAt === "number") return expiresAt <= this.now();
+    } catch {
+      // Unparseable: judged by age below.
+    }
+    try {
+      return Date.now() - statSync(this.leasePath).mtimeMs >= QUOTA_LEASE_TTL_MS;
+    } catch {
+      return true;
+    }
+  }
+
+  private holdsLease(lease: Lease): boolean {
+    try {
+      const current = readFileSync(this.leasePath, "utf8");
+      const expiresAt = (JSON.parse(current) as { expiresAt?: unknown }).expiresAt;
+      return (
+        current === lease.text && typeof expiresAt === "number" && expiresAt - this.now() >= LEASE_COMMIT_MARGIN_MS
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private releaseLease(lease: Lease): void {
+    try {
+      if (readFileSync(this.leasePath, "utf8") === lease.text) rmSync(this.leasePath, { force: true });
+    } catch {
+      // Already gone or taken over.
+    }
+  }
+}

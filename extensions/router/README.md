@@ -99,18 +99,32 @@ and cancels its request. A same-key sample can survive a same-process `session_s
 from `router/auto`, and session shutdown clear it and cancel any in-flight refresh. Samples expire at the earliest meter
 reset or after two poll intervals, whichever comes first.
 
-When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota.json`): requests per
-model and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model
-request weights to turn the ledger into a usage fraction. A fresh native Go meter is authoritative and supersedes those
-local request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale.
-Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
+When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota/`): requests per model
+and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model request
+weights to turn the ledger into a usage fraction. A fresh native Go meter is authoritative and supersedes those local
+request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale. Fresh
+provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
 
 The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
 subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
-effects (failure cooldowns, escalation floors and telemetry). All Pi processes on the machine share the file. Each
-process merges it in the background (after a change, every 30 s while idle, and once more at shutdown) and never
-overwrites another process's records. A record lost to a concurrent write comes back on its owner's next merge. Ledger
-I/O never blocks a request, and failures are silent: the ledger is only an approximation, retried on the next merge.
+effects (failure cooldowns, escalation floors and telemetry).
+
+All Pi processes on the machine share the ledger in two tiers, with no database:
+
+- **Journals.** Each Pi instance appends its own usage, cooldown and observation events to
+  `quota/journals/<pid>-<id>.jsonl`. Each journal has one writer, so it needs no lock. `/new` and `/clear` keep the
+  instance and its journal.
+- **Aggregate.** Every 15 s, and at session start, an instance tries to take `quota/aggregate.lease`. If another
+  instance holds it, the instance skips folding without waiting. The holder folds every journal past its watermark into
+  `quota/aggregate.json`, a file of usage buckets, cooldowns, observations and per-journal watermarks. It writes the new
+  file with one atomic rename. A lease expires after 30 s, so a crashed holder blocks nobody for long.
+- **View.** Routing reads the aggregate plus this instance's own events that the aggregate has not yet folded. Other
+  instances' usage appears within about one fold interval.
+
+Usage is kept per minute for six hours and per hour after that, for a month. Fully folded journals of exited processes
+are deleted after a day. A single-file `quota.json` from earlier versions is imported and renamed to
+`quota.json.migrated`. Ledger I/O never blocks a request, and failures are silent: the ledger is only an approximation,
+and failed writes are retried on the next refresh.
 
 ## Modes and commands
 

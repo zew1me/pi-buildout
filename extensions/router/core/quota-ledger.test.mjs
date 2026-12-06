@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  applyQuotaEvents,
+  emptyAggregate,
+  legacyQuotaEvents,
+  normalizeAggregate,
+  parseJournal,
+  pruneAggregate,
+  quotaDiffEvents,
+  quotaView,
+} from "./quota-ledger.ts";
+import { COOLDOWN_CAP_MS, emptyQuotaState } from "./quota.ts";
+
+const NOW = 10 * 86_400_000;
+/** @param {string} id @param {number} [at] @returns {import("./quota-ledger.ts").QuotaEvent} */
+const usage = (id, at = NOW) => ({ t: "usage", id, at, group: "g", key: "p/m", units: 1, tokens: 5 });
+/** @param {string} key @param {number} at @param {number | null} until @returns {import("./quota-ledger.ts").QuotaEvent} */
+const cooldown = (key, at, until) => ({
+  t: "cooldown",
+  at,
+  key,
+  value: until === null ? null : { until, streak: 1, reason: "quota" },
+});
+
+describe("quota ledger fold", () => {
+  it("adds usage from every journal, whatever the order", () => {
+    const a = applyQuotaEvents(applyQuotaEvents(emptyAggregate(), [usage("1")], NOW), [usage("2"), usage("3")], NOW);
+    const b = applyQuotaEvents(applyQuotaEvents(emptyAggregate(), [usage("2"), usage("3")], NOW), [usage("1")], NOW);
+    assert.deepEqual(a.usage, b.usage);
+    assert.equal(a.usage[0]?.count, 3);
+  });
+
+  it("keeps the latest cooldown write per key, a clear included", () => {
+    const folded = applyQuotaEvents(
+      emptyAggregate(),
+      [cooldown("a", 5, NOW + 9), cooldown("a", 2, NOW + 1), cooldown("b", 1, NOW + 1), cooldown("b", 3, null)],
+      NOW,
+    );
+    assert.equal(folded.cooldowns.a?.value?.until, NOW + 9);
+    assert.equal(folded.cooldowns.b?.value, null);
+    // An older set from a slower journal cannot revive a newer clear.
+    const late = applyQuotaEvents(folded, [cooldown("b", 2, NOW + 50)], NOW);
+    assert.equal(late.cooldowns.b?.value, null);
+  });
+
+  it("keeps the newest observation per group", () => {
+    const folded = applyQuotaEvents(
+      emptyAggregate(),
+      [
+        { t: "observed", at: 5, group: "g", usedFraction: 0.5 },
+        { t: "observed", at: 2, group: "g", usedFraction: 0.2 },
+      ],
+      NOW,
+    );
+    assert.deepEqual(folded.observed, { g: { usedFraction: 0.5, at: 5 } });
+  });
+
+  it("prunes cleared and long-expired cooldowns after the cap", () => {
+    const later = NOW + COOLDOWN_CAP_MS + 10;
+    const folded = applyQuotaEvents(
+      emptyAggregate(),
+      [cooldown("cleared", NOW, null), cooldown("expired", NOW, NOW + 1), cooldown("held", NOW, later)],
+      NOW,
+    );
+    assert.deepEqual(Object.keys(pruneAggregate(folded, later).cooldowns), ["held"]);
+  });
+});
+
+describe("quota ledger view", () => {
+  it("adds this instance's unfolded events on top of the aggregate, without subtracting anything", () => {
+    const aggregate = applyQuotaEvents(emptyAggregate(), [usage("folded"), cooldown("x", 1, NOW + 5)], NOW);
+    const view = quotaView(aggregate, [usage("pending"), cooldown("x", 2, null)], NOW);
+    assert.equal(view.usage[0]?.count, 2);
+    assert.deepEqual(view.cooldowns, {});
+    // The aggregate itself is untouched.
+    assert.equal(aggregate.usage[0]?.count, 1);
+  });
+
+  it("journals only what a local mutation changed", () => {
+    const before = {
+      ...emptyQuotaState(),
+      cooldowns: { a: { until: 1, streak: 0, reason: "x" }, b: { until: 1, streak: 0, reason: "x" } },
+    };
+    const after = {
+      ...before,
+      cooldowns: { a: { until: 1, streak: 0, reason: "x" }, c: { until: 9, streak: 1, reason: "y" } },
+      observed: { g: { usedFraction: 0.4, at: 7 } },
+    };
+    assert.deepEqual(quotaDiffEvents(before, after, 3), [
+      { t: "cooldown", at: 3, key: "b", value: null },
+      { t: "cooldown", at: 3, key: "c", value: { until: 9, streak: 1, reason: "y" } },
+      { t: "observed", at: 7, group: "g", usedFraction: 0.4 },
+    ]);
+    assert.deepEqual(quotaDiffEvents(after, after, 4), []);
+  });
+});
+
+/** @param {string} id */
+const line = (id) => JSON.stringify(usage(id));
+
+describe("quota journal parsing", () => {
+  it("reads complete lines only and skips a torn one", () => {
+    const text = `${line("1")}\n{"t":"usa\n${line("2")}\n${line("3").slice(0, 10)}`;
+    const parsed = parseJournal(text, 100);
+    assert.deepEqual(
+      parsed.events.map((e) => (e.t === "usage" ? e.id : "")),
+      ["1", "2"],
+    );
+    assert.equal(parsed.end, 100 + Buffer.byteLength(text) - 10);
+    assert.deepEqual(parseJournal("partial", 7), { events: [], end: 7 });
+  });
+
+  it("measures offsets in bytes", () => {
+    const text = `${JSON.stringify({ ...usage("é"), key: "p/ü" })}\n`;
+    assert.equal(parseJournal(text, 0).end, Buffer.byteLength(text));
+  });
+
+  it("drops malformed events and aggregates", () => {
+    assert.deepEqual(parseJournal('{"t":"usage","at":1}\n{"t":"nope","at":1}\n[]\n', 0).events, []);
+    assert.deepEqual(normalizeAggregate("nope"), emptyAggregate());
+    assert.deepEqual(normalizeAggregate({ version: 1, records: [] }), emptyAggregate());
+    const aggregate = normalizeAggregate({
+      version: 2,
+      generation: 4,
+      journals: { a: { ino: 1, offset: 10 }, b: { ino: "x", offset: 1 } },
+      usage: [{ group: "g" }],
+      cooldowns: { ok: { at: 1, value: null }, bad: { at: 1, value: { until: 1e20, streak: 0 } } },
+    });
+    assert.deepEqual(aggregate.journals, { a: { ino: 1, offset: 10 } });
+    assert.deepEqual(aggregate.usage, []);
+    assert.deepEqual(Object.keys(aggregate.cooldowns), ["ok"]);
+    assert.equal(aggregate.generation, 4);
+  });
+});
+
+describe("legacy ledger import", () => {
+  const legacy = {
+    version: 1,
+    records: [
+      { id: "a", at: 1, group: "g", key: "k", units: 1, tokens: 2 },
+      { at: 5, group: "g", key: "k", units: 1, tokens: 2 },
+      { at: "bad" },
+    ],
+    cooldowns: { "group:g": { until: 99, streak: 2, reason: "quota" }, bad: null },
+  };
+
+  it("imports records and cooldowns once, then only newer records", () => {
+    const first = legacyQuotaEvents(legacy, undefined, 50);
+    assert.equal(first?.through, 5);
+    assert.deepEqual(
+      first?.events.map((e) => e.t),
+      ["usage", "usage", "cooldown"],
+    );
+    const again = legacyQuotaEvents(
+      { ...legacy, records: [...legacy.records, { at: 9, group: "g", key: "k", units: 1, tokens: 1 }] },
+      5,
+      60,
+    );
+    assert.deepEqual(
+      again?.events.map((e) => e.at),
+      [9],
+    );
+    assert.equal(legacyQuotaEvents({ version: 2 }, undefined, 0), undefined);
+  });
+});

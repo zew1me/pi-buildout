@@ -1,0 +1,306 @@
+/**
+ * Shared quota ledger, two tiers, all plain files.
+ *
+ * Tier 1: each Pi instance appends its own events to its own journal. One writer per file, so no locks.
+ * Tier 2: whichever instance holds the lease folds every journal into one aggregate: usage buckets, cooldown
+ * registers, observations, and a watermark per journal. State and watermarks are written together, so any
+ * aggregate on disk is self-consistent; a stale overwrite only loses fold progress, which the next fold redoes.
+ *
+ * An instance's view is the aggregate plus its own events past its journal's watermark. Nothing is ever
+ * subtracted: the watermark splits the instance's own events into "already folded" and "not yet".
+ *
+ * This module is pure; `../quota-store.ts` does the file work.
+ */
+import { COOLDOWN_CAP_MS, compactUsage, usageBucket } from "./quota.ts";
+import type { Cooldown, QuotaState, UsageBucket, UsageEvent } from "./quota.ts";
+
+type CooldownEvent = { t: "cooldown"; at: number; key: string; value: Cooldown | null };
+type ObservedEvent = { t: "observed"; at: number; group: string; usedFraction: number };
+export type QuotaEvent = UsageEvent | CooldownEvent | ObservedEvent;
+
+/** How far a journal has been folded. A different inode means a new file, folded from its start. */
+export type JournalMark = { ino: number; offset: number };
+
+type CooldownRegister = { at: number; value: Cooldown | null };
+
+export type QuotaAggregate = {
+  version: 2;
+  generation: number;
+  writtenAt: number;
+  journals: Record<string, JournalMark>;
+  usage: UsageBucket[];
+  /** Last-writer-wins per key; `null` records a clear so an older set elsewhere cannot revive it. */
+  cooldowns: Record<string, CooldownRegister>;
+  observed: Record<string, { usedFraction: number; at: number }>;
+  /** Import progress for the single-file ledger that preceded the journals. */
+  legacy?: { importedThrough: number };
+};
+
+/** Largest timestamp a JavaScript Date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
+export function emptyAggregate(): QuotaAggregate {
+  return { version: 2, generation: 0, writtenAt: 0, journals: {}, usage: [], cooldowns: {}, observed: {} };
+}
+
+type Loose = Record<string, unknown>;
+
+function object(value: unknown): Loose | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Loose) : undefined;
+}
+
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+function cooldownValue(value: unknown): Cooldown | undefined {
+  const candidate = object(value);
+  if (!candidate || !finite(candidate.until) || Math.abs(candidate.until) > MAX_DATE_MS) return undefined;
+  if (!finite(candidate.streak)) return undefined;
+  return {
+    until: candidate.until,
+    streak: candidate.streak,
+    reason: typeof candidate.reason === "string" ? candidate.reason : "",
+  };
+}
+
+/** Validates one journal line. Anything malformed is skipped by the caller. */
+function parseQuotaEvent(value: unknown): QuotaEvent | undefined {
+  const event = object(value);
+  if (!event || !finite(event.at)) return undefined;
+  switch (event.t) {
+    case "usage":
+      if (
+        typeof event.id !== "string" ||
+        typeof event.group !== "string" ||
+        typeof event.key !== "string" ||
+        !finite(event.units) ||
+        !finite(event.tokens)
+      ) {
+        return undefined;
+      }
+      return {
+        t: "usage",
+        id: event.id,
+        at: event.at,
+        group: event.group,
+        key: event.key,
+        units: event.units,
+        tokens: event.tokens,
+      };
+    case "cooldown": {
+      if (typeof event.key !== "string") return undefined;
+      if (event.value === null) return { t: "cooldown", at: event.at, key: event.key, value: null };
+      const cooldown = cooldownValue(event.value);
+      return cooldown ? { t: "cooldown", at: event.at, key: event.key, value: cooldown } : undefined;
+    }
+    case "observed":
+      if (typeof event.group !== "string" || !finite(event.usedFraction)) return undefined;
+      return { t: "observed", at: event.at, group: event.group, usedFraction: event.usedFraction };
+    default:
+      return undefined;
+  }
+}
+
+function isBucket(value: unknown): value is UsageBucket {
+  const bucket = object(value);
+  return (
+    !!bucket &&
+    typeof bucket.group === "string" &&
+    typeof bucket.key === "string" &&
+    finite(bucket.start) &&
+    finite(bucket.span) &&
+    bucket.span > 0 &&
+    finite(bucket.units) &&
+    finite(bucket.tokens) &&
+    finite(bucket.count)
+  );
+}
+
+function normalizeJournals(value: unknown): Record<string, JournalMark> {
+  const journals: Record<string, JournalMark> = {};
+  for (const [name, mark] of Object.entries(object(value) ?? {})) {
+    const entry = object(mark);
+    if (entry && finite(entry.ino) && finite(entry.offset) && entry.offset >= 0) {
+      journals[name] = { ino: entry.ino, offset: entry.offset };
+    }
+  }
+  return journals;
+}
+
+function normalizeRegisters(value: unknown): Record<string, CooldownRegister> {
+  const cooldowns: Record<string, CooldownRegister> = {};
+  for (const [key, register] of Object.entries(object(value) ?? {})) {
+    const entry = object(register);
+    if (!entry || !finite(entry.at)) continue;
+    const cooldown = entry.value === null ? null : cooldownValue(entry.value);
+    if (cooldown !== undefined) cooldowns[key] = { at: entry.at, value: cooldown };
+  }
+  return cooldowns;
+}
+
+function normalizeObserved(value: unknown): QuotaAggregate["observed"] {
+  const observed: QuotaAggregate["observed"] = {};
+  for (const [group, observation] of Object.entries(object(value) ?? {})) {
+    const entry = object(observation);
+    if (entry && finite(entry.usedFraction) && finite(entry.at)) {
+      observed[group] = { usedFraction: entry.usedFraction, at: entry.at };
+    }
+  }
+  return observed;
+}
+
+/** A corrupt or foreign aggregate reads as empty: every journal is then folded again from its start. */
+export function normalizeAggregate(value: unknown): QuotaAggregate {
+  const candidate = object(value);
+  if (candidate?.version !== 2) return emptyAggregate();
+  const legacy = object(candidate.legacy);
+  return {
+    version: 2,
+    generation: finite(candidate.generation) ? candidate.generation : 0,
+    writtenAt: finite(candidate.writtenAt) ? candidate.writtenAt : 0,
+    journals: normalizeJournals(candidate.journals),
+    usage: Array.isArray(candidate.usage) ? candidate.usage.filter(isBucket) : [],
+    cooldowns: normalizeRegisters(candidate.cooldowns),
+    observed: normalizeObserved(candidate.observed),
+    ...(legacy && finite(legacy.importedThrough) ? { legacy: { importedThrough: legacy.importedThrough } } : {}),
+  };
+}
+
+type Folded = Pick<QuotaAggregate, "usage" | "cooldowns" | "observed">;
+
+function applyRegister(state: Folded, event: CooldownEvent | ObservedEvent): Folded {
+  if (event.t === "cooldown") {
+    const current = state.cooldowns[event.key];
+    if (current && current.at > event.at) return state;
+    return { ...state, cooldowns: { ...state.cooldowns, [event.key]: { at: event.at, value: event.value } } };
+  }
+  const current = state.observed[event.group];
+  if (current && current.at > event.at) return state;
+  const usedFraction = Math.min(1, Math.max(0, event.usedFraction));
+  return { ...state, observed: { ...state.observed, [event.group]: { usedFraction, at: event.at } } };
+}
+
+/**
+ * Folds events into usage buckets, cooldown registers and observations. Usage adds up and registers keep the
+ * latest `at`, so the order of journals does not matter.
+ */
+export function applyQuotaEvents<T extends Folded>(state: T, events: readonly QuotaEvent[], now: number): T {
+  let folded: Folded = state;
+  const buckets: UsageBucket[] = [];
+  for (const event of events) {
+    if (event.t === "usage") buckets.push(usageBucket(event, now));
+    else folded = applyRegister(folded, event);
+  }
+  if (buckets.length) folded = { ...folded, usage: compactUsage([...folded.usage, ...buckets], now) };
+  return { ...state, ...folded };
+}
+
+/** Drops usage past the longest window, and cooldown registers whose holds ended over a week ago. */
+export function pruneAggregate(aggregate: QuotaAggregate, now: number): QuotaAggregate {
+  const horizon = now - COOLDOWN_CAP_MS;
+  return {
+    ...aggregate,
+    usage: compactUsage(aggregate.usage, now),
+    cooldowns: Object.fromEntries(
+      Object.entries(aggregate.cooldowns).filter(([, register]) =>
+        register.value === null ? register.at >= horizon : register.value.until >= horizon,
+      ),
+    ),
+  };
+}
+
+/** What routing reads: the aggregate plus this instance's own events it has not folded yet. */
+export function quotaView(aggregate: QuotaAggregate, unfolded: readonly QuotaEvent[], now: number): QuotaState {
+  const folded = applyQuotaEvents(aggregate, unfolded, now);
+  const cooldowns: Record<string, Cooldown> = {};
+  for (const [key, register] of Object.entries(folded.cooldowns)) if (register.value) cooldowns[key] = register.value;
+  return { version: 2, usage: compactUsage(folded.usage, now), cooldowns, observed: { ...folded.observed } };
+}
+
+const sameCooldown = (a: Cooldown | undefined, b: Cooldown | undefined): boolean =>
+  a?.until === b?.until && a?.streak === b?.streak && a?.reason === b?.reason;
+
+/**
+ * Cooldown and observation events for one local mutation. Diff only around a mutation, never across a
+ * refresh, or state read from the aggregate would be journaled again as this instance's own.
+ */
+export function quotaDiffEvents(previous: QuotaState, next: QuotaState, at: number): QuotaEvent[] {
+  const events: QuotaEvent[] = [];
+  for (const key of new Set([...Object.keys(previous.cooldowns), ...Object.keys(next.cooldowns)])) {
+    const before = previous.cooldowns[key];
+    const after = next.cooldowns[key];
+    if (!sameCooldown(before, after)) events.push({ t: "cooldown", at, key, value: after ?? null });
+  }
+  for (const [group, value] of Object.entries(next.observed)) {
+    const before = previous.observed[group];
+    if (before?.at !== value.at || before.usedFraction !== value.usedFraction) {
+      events.push({ t: "observed", at: value.at, group, usedFraction: value.usedFraction });
+    }
+  }
+  return events;
+}
+
+/**
+ * Parses journal bytes read from `offset`. Only complete lines count: `end` is the offset just past the last
+ * newline, so a line still being written is read again next time. Malformed lines are skipped.
+ */
+export function parseJournal(text: string, offset: number): { events: QuotaEvent[]; end: number } {
+  const last = text.lastIndexOf("\n");
+  if (last < 0) return { events: [], end: offset };
+  const complete = text.slice(0, last + 1);
+  const events: QuotaEvent[] = [];
+  for (const line of complete.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const event = parseQuotaEvent(JSON.parse(line));
+      if (event) events.push(event);
+    } catch {
+      // A torn line: the writer starts its next append on a fresh line, so only this one is lost.
+    }
+  }
+  return { events, end: offset + Buffer.byteLength(complete, "utf8") };
+}
+
+function legacyRecord(value: unknown, index: number): UsageEvent | undefined {
+  const record = object(value);
+  if (!record || !finite(record.at) || typeof record.group !== "string" || typeof record.key !== "string") {
+    return undefined;
+  }
+  if (!finite(record.units) || !finite(record.tokens)) return undefined;
+  return {
+    t: "usage",
+    id: typeof record.id === "string" ? record.id : `legacy:${String(index)}`,
+    at: record.at,
+    group: record.group,
+    key: record.key,
+    units: record.units,
+    tokens: record.tokens,
+  };
+}
+
+/**
+ * Events from the single-file ledger (`quota.json`, version 1) that predates the journals: records newer
+ * than `importedThrough`, and, on the first import only, its cooldowns as of `at`.
+ */
+export function legacyQuotaEvents(
+  value: unknown,
+  importedThrough: number | undefined,
+  at: number,
+): { events: QuotaEvent[]; through: number } | undefined {
+  const legacy = object(value);
+  if (legacy?.version !== 1 || !Array.isArray(legacy.records)) return undefined;
+  const events: QuotaEvent[] = legacy.records
+    .map(legacyRecord)
+    .filter(
+      (record): record is UsageEvent => !!record && (importedThrough === undefined || record.at > importedThrough),
+    );
+  // Reduced rather than spread: a month of records can exceed the argument limit.
+  const newest = events.reduce((max, event) => Math.max(max, event.at), importedThrough ?? -Infinity);
+  const through = Number.isFinite(newest) ? newest : at;
+  if (importedThrough === undefined) {
+    for (const [key, cooldown] of Object.entries(object(legacy.cooldowns) ?? {})) {
+      const value = cooldownValue(cooldown);
+      if (value) events.push({ t: "cooldown", at, key, value });
+    }
+  }
+  return { events, through };
+}
