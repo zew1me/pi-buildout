@@ -342,10 +342,10 @@ export class QuotaStore {
         if (error instanceof SyntaxError) imported.push(path);
         continue;
       }
-      const result = legacyQuotaEvents(value, next.legacy?.importedThrough, now);
+      const result = legacyQuotaEvents(value, next.legacy, now);
       imported.push(path);
       if (!result) continue;
-      next = { ...applyQuotaEvents(next, result.events, now), legacy: { importedThrough: result.through } };
+      next = { ...applyQuotaEvents(next, result.events, now), legacy: result.progress };
     }
     return { aggregate: next, staged: imported };
   }

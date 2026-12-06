@@ -176,6 +176,9 @@ describe("quota journal parsing", () => {
   });
 });
 
+/** @param {string} id @param {number} recordAt */
+const record = (id, recordAt) => ({ id, at: recordAt, group: "g", key: "k", units: 1, tokens: 1 });
+
 describe("legacy ledger import", () => {
   const legacy = {
     version: 1,
@@ -187,16 +190,16 @@ describe("legacy ledger import", () => {
     cooldowns: { "group:g": { until: 99, streak: 2, reason: "quota" }, bad: null },
   };
 
-  it("imports records and cooldowns once, then only newer records", () => {
+  it("imports records and cooldowns once, then only records not seen before", () => {
     const first = legacyQuotaEvents(legacy, undefined, 50);
-    assert.equal(first?.through, 5);
+    assert.equal(first?.progress.importedThrough, 5);
     assert.deepEqual(
       first?.events.map((e) => e.t),
       ["usage", "usage", "cooldown"],
     );
     const again = legacyQuotaEvents(
       { ...legacy, records: [...legacy.records, { at: 9, group: "g", key: "k", units: 1, tokens: 1 }] },
-      5,
+      first?.progress,
       60,
     );
     assert.deepEqual(
@@ -204,5 +207,25 @@ describe("legacy ledger import", () => {
       [9],
     );
     assert.equal(legacyQuotaEvents({ version: 2 }, undefined, 0), undefined);
+  });
+
+  it("imports a record sharing the newest timestamp, or written a little late, exactly once", () => {
+    const at = 10 * 3_600_000;
+    const first = legacyQuotaEvents({ version: 1, records: [record("a", at)] }, undefined, at);
+    const later = legacyQuotaEvents(
+      { version: 1, records: [record("a", at), record("b", at), record("late", at - 60_000)] },
+      first?.progress,
+      at,
+    );
+    assert.deepEqual(
+      later?.events.map((e) => (e.t === "usage" ? e.id : "")),
+      ["b", "late"],
+    );
+    const third = legacyQuotaEvents(
+      { version: 1, records: [record("a", at), record("b", at), record("late", at - 60_000)] },
+      later?.progress,
+      at,
+    );
+    assert.deepEqual(third?.events, []);
   });
 });
