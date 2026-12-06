@@ -350,7 +350,7 @@ function recentLegacyIds(
 
 /**
  * Events from the single-file ledger (`quota.json`, version 1) that predates the journals: records not imported
- * before, and, on the first import only, its cooldowns as of `at`.
+ * before, its observations, and, on the first import only, its cooldowns as of `at`.
  */
 export function legacyQuotaEvents(
   value: unknown,
@@ -372,6 +372,10 @@ export function legacyQuotaEvents(
       const value = cooldownValue(cooldown);
       if (value) events.push({ t: "cooldown", at, key, value });
     }
+  }
+  // Observations keep their own time, so their freshness window still applies; newest wins on every import.
+  for (const [group, observed] of Object.entries(normalizeObserved(legacy.observed))) {
+    events.push({ t: "observed", at: observed.at, group, usedFraction: observed.usedFraction });
   }
   return { events, progress: { importedThrough, recent } };
 }
