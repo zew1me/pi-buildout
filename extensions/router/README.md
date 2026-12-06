@@ -95,8 +95,9 @@ shows the would-be route in the status line.
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
-`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
-session branch.
+An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the
+configured default, including on resume. `/route reset` clears the session override, so the configured mode applies
+again.
 
 ## Credentials
 

@@ -215,6 +215,14 @@ describe("router extension", () => {
     assert.deepEqual(next.state.lease, { ...route.state.lease, lastMessageAt: clock });
   });
 
+  it("honors an explicit shadow override when resuming a session", async () => {
+    const h = harness();
+    h.entries.push({ type: "custom", customType: "router-settings", data: { mode: "shadow", pin: {} } });
+    await h.fire("session_start", { reason: "resume" });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /^mode: shadow/);
+  });
+
   it("restores session settings from the branch", async () => {
     const h = harness();
     h.entries.push({
