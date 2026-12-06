@@ -37,7 +37,7 @@ const MODEL_SET = [
   scored("opencode-go", "deepseek-v4.1-flash", "max", 32),
   scored("opencode-go", "glm-5.3", "max", 32),
   scored("opencode", "muse-ember-1.0", "xhigh", 34),
-  scored("opencode-go", "hy4", "high", 34),
+  scored("opencode-go", "hy4", "high", 35),
   scored("opencode-go", "qwen3.8-max", "high", 34),
   scored("opencode-go", "grok-4.7", "high", 35),
   scored("opencode", "muse-ember-1.0", "max", 36),
