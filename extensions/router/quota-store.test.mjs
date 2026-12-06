@@ -60,6 +60,20 @@ describe("quota store", () => {
     assert.equal(count(a), 4);
   });
 
+  it("keeps a clear that follows a hold in the same millisecond", async () => {
+    const { store } = setup();
+    const a = store("a");
+    const hold = { until: NOW + 60_000, streak: 1, reason: "quota" };
+    a.record([{ t: "cooldown", at: NOW, key: "k", value: hold }]);
+    a.record([{ t: "cooldown", at: NOW, key: "k", value: null }]);
+    assert.deepEqual(a.view().cooldowns, {});
+    await a.refresh();
+    assert.deepEqual(a.view().cooldowns, {});
+    const b = store("b");
+    await b.refresh();
+    assert.deepEqual(b.view().cooldowns, {});
+  });
+
   it("rewrites an idle aggregate only for hourly maintenance", async () => {
     let clock = NOW;
     const { dir } = setup();
