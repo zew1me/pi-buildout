@@ -209,6 +209,18 @@ describe("legacy ledger import", () => {
     assert.equal(legacyQuotaEvents({ version: 2 }, undefined, 0), undefined);
   });
 
+  it("imports observations with their own timestamps, even with no records", () => {
+    const result = legacyQuotaEvents(
+      { version: 1, records: [], observed: { g: { usedFraction: 0.6, at: 42 }, bad: { usedFraction: "x", at: 1 } } },
+      undefined,
+      99,
+    );
+    assert.deepEqual(
+      result?.events.filter((e) => e.t === "observed"),
+      [{ t: "observed", at: 42, group: "g", usedFraction: 0.6 }],
+    );
+  });
+
   it("imports a record sharing the newest timestamp, or written a little late, exactly once", () => {
     const at = 10 * 3_600_000;
     const first = legacyQuotaEvents({ version: 1, records: [record("a", at)] }, undefined, at);
