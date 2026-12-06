@@ -6,8 +6,7 @@ import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 
 const NOW = Date.parse("2026-11-30T10:00:00Z");
 const INTERVAL = 60_000;
-const getKey = async () => "test-key";
-const getKeyA = async () => "key-a";
+const KEY = "test-key";
 
 // Frozen from @earendil-works/pi-ai 1.6.0, dist/providers/data/opencode-go.json
 // (openai-responses["chat:gpt-6-luna"]). This is a complete upstream catalog entry, not a fabricated baseUrl.
@@ -81,13 +80,13 @@ test("polls the official endpoint with the resolved key and throttles concurrent
       return Response.json(usage(now));
     },
   });
-  await Promise.all([poll.refresh(INTERVAL, getKey), poll.refresh(INTERVAL, getKey)]);
-  assert.equal(poll.fraction(), 0.84);
+  await Promise.all([poll.refresh(INTERVAL, KEY), poll.refresh(INTERVAL, KEY)]);
+  assert.equal(poll.fraction(KEY), 0.84);
   now += INTERVAL - 1;
-  await poll.refresh(INTERVAL, getKey);
+  await poll.refresh(INTERVAL, KEY);
   assert.equal(calls, 1);
   now++;
-  await poll.refresh(INTERVAL, getKey);
+  await poll.refresh(INTERVAL, KEY);
   assert.equal(calls, 2);
 });
 
@@ -102,12 +101,12 @@ test("uses the strongest provider meter and expires at the earliest reset, even 
       return Response.json(sample);
     },
   });
-  await poll.refresh(INTERVAL, getKey);
-  assert.equal(poll.fraction(), 1);
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(poll.fraction(KEY), 1);
   now += 2_000;
-  assert.equal(poll.fraction(), undefined);
-  await poll.refresh(INTERVAL, getKey);
-  assert.equal(poll.fraction(), undefined);
+  assert.equal(poll.fraction(KEY), undefined);
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(poll.fraction(KEY), undefined);
 });
 
 test("malformed data cannot replace a fresh sample; unauthorized data invalidates the cache", async () => {
@@ -122,34 +121,31 @@ test("malformed data cannot replace a fresh sample; unauthorized data invalidate
           ? Response.json(malformed)
           : new Response(null, { status: 403 }),
   });
-  await poll.refresh(INTERVAL, getKey);
+  await poll.refresh(INTERVAL, KEY);
   now += INTERVAL;
-  await poll.refresh(INTERVAL, getKey);
-  assert.equal(poll.fraction(), 0.84);
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(poll.fraction(KEY), 0.84);
   now += INTERVAL;
-  assert.equal(poll.fraction(), undefined);
+  assert.equal(poll.fraction(KEY), undefined);
   const refresh = new OpenCodeUsage({
     now: () => now,
     fetch: async () => (now < NOW + 3 * INTERVAL ? Response.json(usage(now)) : new Response(null, { status: 403 })),
   });
-  await refresh.refresh(INTERVAL, getKey);
-  assert.equal(refresh.fraction(), 0.84);
+  await refresh.refresh(INTERVAL, KEY);
+  assert.equal(refresh.fraction(KEY), 0.84);
   now += INTERVAL;
-  await refresh.refresh(INTERVAL, getKey);
-  assert.equal(refresh.fraction(), undefined);
+  await refresh.refresh(INTERVAL, KEY);
+  assert.equal(refresh.fraction(KEY), undefined);
 });
 
-test("skips disabled and unauthenticated polling and ignores credentials resolved after shutdown", async () => {
+test("skips disabled and unauthenticated polling", async () => {
   let calls = 0;
   const poll = new OpenCodeUsage({ now: () => NOW, fetch: async () => (calls++, Response.json(usage(NOW))) });
-  await poll.refresh(0, getKey);
-  await poll.refresh(INTERVAL, async () => undefined);
+  await poll.refresh(0, KEY);
+  await poll.refresh(INTERVAL, undefined);
   poll.stop();
-  const delayed = poll.refresh(INTERVAL, getKey);
-  poll.stop();
-  await delayed;
   assert.equal(calls, 0);
-  assert.equal(poll.fraction(), undefined);
+  assert.equal(poll.fraction(KEY), undefined);
 });
 
 test("native usage supersedes local estimates without discarding a stronger live header signal", () => {
@@ -173,11 +169,11 @@ test("drops a sample when the credential changes, even if the new key's poll fai
         ? Response.json(usage(now, 100))
         : new Response("unavailable", { status: 500 }),
   });
-  await poll.refresh(INTERVAL, async () => "key-a");
-  assert.equal(poll.fraction(), 1);
+  await poll.refresh(INTERVAL, "key-a");
+  assert.equal(poll.fraction("key-a"), 1);
   now += INTERVAL;
-  await poll.refresh(INTERVAL, async () => "key-b");
-  assert.equal(poll.fraction(), undefined);
+  await poll.refresh(INTERVAL, "key-b");
+  assert.equal(poll.fraction("key-b"), undefined);
 });
 
 test("keeps the sample through a transient failure with the same credential", async () => {
@@ -186,110 +182,59 @@ test("keeps the sample through a transient failure with the same credential", as
     now: () => now,
     fetch: async () => (now === NOW ? Response.json(usage(now)) : new Response("unavailable", { status: 500 })),
   });
-  await poll.refresh(INTERVAL, getKey);
+  await poll.refresh(INTERVAL, KEY);
   now += INTERVAL;
-  await poll.refresh(INTERVAL, getKey);
-  assert.equal(poll.fraction(), 0.84);
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(poll.fraction(KEY), 0.84);
 });
 
-test(
-  "a credential lookup that never settles times out and leaves polling usable",
-  // Without the lookup race this test fails by timeout instead of hanging the suite.
-  { timeout: 2_000 },
-  async () => {
-    let now = NOW;
-    let calls = 0;
-    const poll = new OpenCodeUsage({
-      now: () => now,
-      fetch: async () => (calls++, Response.json(usage(now))),
-      timeoutMs: 25,
-    });
-    await poll.refresh(INTERVAL, () => new Promise(() => {}));
-    assert.equal(calls, 0);
-    assert.equal(poll.fraction(), undefined);
-    now += INTERVAL;
-    await poll.refresh(INTERVAL, getKey);
-    assert.equal(calls, 1);
-    assert.equal(poll.fraction(), 0.84);
-  },
-);
-
-test("validates credentials while throttled and hides the sample until validation completes", async () => {
+test("times out an unresponsive fetch and allows polling again", { timeout: 2_000 }, async () => {
   let now = NOW;
   let calls = 0;
   const poll = new OpenCodeUsage({
     now: () => now,
-    fetch: async (_url, options) => {
-      calls++;
-      return new Headers(options?.headers).get("Authorization") === "Bearer key-a"
-        ? Response.json(usage(now))
-        : new Response("unavailable", { status: 500 });
-    },
+    fetch: async () => (++calls === 1 ? new Promise(() => {}) : Response.json(usage(now))),
+    timeoutMs: 25,
   });
-  await poll.refresh(INTERVAL, async () => "key-a");
-  assert.equal(poll.fraction(), 0.84);
-  now += INTERVAL - 1;
-
-  /** @type {((key: string) => void) | undefined} */
-  let resolveSameKey;
-  const sameKey = poll.refresh(
-    INTERVAL,
-    () =>
-      new Promise((resolve) => {
-        resolveSameKey = resolve;
-      }),
-  );
-  assert.equal(poll.fraction(), undefined);
+  await poll.refresh(INTERVAL, KEY);
   assert.equal(calls, 1);
-  resolveSameKey?.("key-a");
-  await sameKey;
-  assert.equal(poll.fraction(), 0.84);
-  assert.equal(calls, 1);
-
-  /** @type {((key: string) => void) | undefined} */
-  let resolveNewKey;
-  const newKey = poll.refresh(
-    INTERVAL,
-    () =>
-      new Promise((resolve) => {
-        resolveNewKey = resolve;
-      }),
-  );
-  assert.equal(poll.fraction(), undefined);
-  resolveNewKey?.("key-b");
-  await newKey;
-  assert.equal(poll.fraction(), undefined);
+  assert.equal(poll.fraction(KEY), undefined);
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, KEY);
   assert.equal(calls, 2);
+  assert.equal(poll.fraction(KEY), 0.84);
 });
 
-test("revalidates the latest credential after a fetch that finished during a newer refresh", async () => {
-  let now = NOW;
+test("checks the current credential before reading a sample even if the poll is throttled", async () => {
   let calls = 0;
+  const poll = new OpenCodeUsage({ now: () => NOW, fetch: async () => (calls++, Response.json(usage(NOW))) });
+  await poll.refresh(INTERVAL, "key-a");
+  assert.equal(poll.fraction("key-a"), 0.84);
+  assert.equal(poll.fraction("key-b"), undefined);
+  assert.equal(poll.fraction("key-a"), undefined);
+  assert.equal(calls, 1);
+});
+
+test("ignores a late response from the previous credential", async () => {
   /** @type {((response: Response) => void) | undefined} */
   let respond;
   const poll = new OpenCodeUsage({
-    now: () => now,
+    now: () => NOW,
     fetch: (_url, options) => {
-      calls++;
-      const authorization = new Headers(options?.headers).get("Authorization");
-      if (authorization === "Bearer key-b") return Promise.resolve(new Response("unavailable", { status: 500 }));
-      if (calls === 1) return Promise.resolve(Response.json(usage(now)));
+      if (new Headers(options?.headers).get("Authorization") === "Bearer key-b") {
+        return Promise.resolve(Response.json(usage(NOW, 55)));
+      }
       return new Promise((resolve) => {
         respond = resolve;
       });
     },
   });
-  await poll.refresh(INTERVAL, getKeyA);
-  assert.equal(poll.fraction(), 0.84);
-  now += INTERVAL;
-
-  const fetching = poll.refresh(INTERVAL, getKeyA);
-  await new Promise(setImmediate);
+  const previous = poll.refresh(INTERVAL, "key-a");
+  await poll.refresh(INTERVAL, "key-b");
+  assert.equal(poll.fraction("key-b"), 0.55);
   assert.ok(respond);
-  const newer = poll.refresh(INTERVAL, async () => "key-b");
-  assert.equal(poll.fraction(), undefined);
-  respond?.(Response.json(usage(now)));
-  await Promise.all([fetching, newer]);
-  assert.equal(poll.fraction(), undefined);
-  assert.equal(calls, 3);
+  respond(Response.json(usage(NOW, 100)));
+  await previous;
+  await new Promise(setImmediate);
+  assert.equal(poll.fraction("key-b"), 0.55);
 });

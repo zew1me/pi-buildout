@@ -67,14 +67,12 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   contract. The Console MCP `get_usage` schema was reviewed but not adopted because it reports spend rather than Go
   allowance. No OpenCode code or documentation text was copied.
 - Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
-  poller uses Pi's existing model credential resolver and extension lifecycle hooks. `dist/core/resolve-config-value.js`
-  and the request-time path through `provider-composer` were reviewed to answer the review question about resolution
-  bounds: `!command` values run synchronously with a per-command 10-second timeout, and request-time auth uses the
-  uncached resolver, so repeated polling could execute them again. The poller therefore skips a provider whose
-  side-effect-free auth status reports `models_json_command` and bounds the remaining asynchronous lookup itself. No Pi
-  implementation code was copied, and no second credential store or MCP client was introduced. The complete GPT-6 Luna
-  entry from `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
-  `opencode-usage.test.mjs`; no other catalog entries or Pi data were imported.
+  bundled model registry, provider composer, and built-in Go provider were reviewed for auth precedence and safe
+  metadata reads. Both model-level and provider-only request auth can resolve synchronous `!command` headers. The poller
+  requires explicit opt-in to use Pi's auth-status metadata and the native `OPENCODE_API_KEY` environment value; it does
+  not use Pi's request auth, read credential files, or forward custom headers. The complete GPT-6 Luna entry from
+  `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
+  `opencode-usage.test.mjs`; no other Pi catalog data or implementation code was copied.
 
 ## Published-package skills smoke tests
 
