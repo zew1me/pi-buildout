@@ -29,6 +29,8 @@ import type { QuotaState } from "./core/quota.ts";
 export const QUOTA_LEASE_TTL_MS = 30_000;
 /** A holder commits only with at least this much lease left, so a slow fold never writes after expiry. */
 const LEASE_COMMIT_MARGIN_MS = 5_000;
+/** The longest shutdown waits for an append or fold already in flight. */
+const SHUTDOWN_DRAIN_MS = 1_000;
 /** A fully folded journal untouched this long, whose process is gone, is deleted. */
 const JOURNAL_GC_MS = 24 * 3_600_000;
 
@@ -142,7 +144,23 @@ export class QuotaStore {
     return this.refreshing;
   }
 
-  /** At shutdown: journal what is still pending, synchronously, and give back a held lease. */
+  /**
+   * At shutdown. Waits, at most `timeoutMs`, for an append already issued and for a running fold (which releases
+   * its lease when it ends), then journals whatever is still pending synchronously. Pi awaits shutdown handlers;
+   * if the wait times out, a lease left behind expires on its own.
+   */
+  async close(timeoutMs = SHUTDOWN_DRAIN_MS): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref();
+    });
+    await Promise.race([Promise.all([this.writeTail, this.refreshing]), deadline]);
+    clearTimeout(timer);
+    this.flushSync();
+  }
+
+  /** Journals what is still pending, synchronously. Events in an append still in flight are left to it. */
   flushSync(): void {
     const pending = this.own.filter((entry) => !entry.written && !entry.sent);
     if (!pending.length) return;

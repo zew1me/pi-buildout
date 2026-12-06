@@ -216,6 +216,21 @@ describe("quota store", () => {
     assert.equal(count(a), 1);
   });
 
+  it("lets an append already in flight land at shutdown, and releases the lease", async () => {
+    const { dir, store } = setup();
+    const a = store("a");
+    a.record([usage("1")]); // issues an async append
+    const refresh = a.refresh(); // and a fold that will hold the lease
+    a.record([usage("2")]);
+    await a.close();
+    await refresh;
+    const lines = readFileSync(join(dir, "journals", a.journalName), "utf8")
+      .trim()
+      .split("\n");
+    assert.equal(lines.length, 2);
+    assert.equal(existsSync(join(dir, "aggregate.lease")), false);
+  });
+
   it("writes pending events synchronously at shutdown", () => {
     const { dir, store } = setup();
     const a = store("a");
