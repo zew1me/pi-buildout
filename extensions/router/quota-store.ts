@@ -29,6 +29,8 @@ import type { QuotaState } from "./core/quota.ts";
 export const QUOTA_LEASE_TTL_MS = 30_000;
 /** A holder commits only with at least this much lease left, so a slow fold never writes after expiry. */
 const LEASE_COMMIT_MARGIN_MS = 5_000;
+/** An idle aggregate is still rewritten this often, to compact and prune it. */
+const AGGREGATE_MAINTENANCE_MS = 3_600_000;
 /** The longest shutdown waits for an append or fold already in flight. */
 const SHUTDOWN_DRAIN_MS = 1_000;
 /** A fully folded journal untouched this long, whose process is gone, is deleted. */
@@ -296,8 +298,10 @@ export class QuotaStore {
       const journals = await this.foldJournals(base, now);
       const legacy = await this.foldLegacy(journals.aggregate, now, lease.token);
       // Nothing new: leave the file alone, so idle instances don't keep rewriting what every other one re-reads.
+      // An hourly rewrite still compacts and prunes it, so expired usage does not linger on disk.
       const idle =
         base.generation > 0 &&
+        now - base.writtenAt < AGGREGATE_MAINTENANCE_MS &&
         !legacy.staged.length &&
         !journals.collectable.length &&
         sameMarks(base.journals, journals.aggregate.journals);

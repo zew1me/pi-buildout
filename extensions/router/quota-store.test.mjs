@@ -60,6 +60,21 @@ describe("quota store", () => {
     assert.equal(count(a), 4);
   });
 
+  it("rewrites an idle aggregate only for hourly maintenance", async () => {
+    let clock = NOW;
+    const { dir } = setup();
+    const a = new QuotaStore({ dir, now: () => clock, instanceId: "a" });
+    a.record([usage("1")]);
+    await a.refresh();
+    const generation = () => JSON.parse(readFileSync(join(dir, "aggregate.json"), "utf8")).generation;
+    const first = generation();
+    await a.refresh();
+    assert.equal(generation(), first);
+    clock += 3_600_000;
+    await a.refresh();
+    assert.equal(generation(), first + 1);
+  });
+
   it("skips folding while another instance holds the lease, and never waits", async () => {
     const { dir, store } = setup();
     mkdirSync(dir, { recursive: true });
