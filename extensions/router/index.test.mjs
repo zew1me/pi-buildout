@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -677,6 +678,32 @@ describe("router extension", () => {
       readdirSync(join(a.agentDir, "router")).filter((f) => f.endsWith(".tmp")),
       [],
     );
+  });
+
+  it("keeps a local cooldown when the ledger write fails", async (t) => {
+    const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
+    const dir = join(h.agentDir, "router");
+    mkdirSync(dir, { recursive: true });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("active", h.ctx);
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+      },
+    });
+    chmodSync(dir, 0o500); // the temp file cannot be created, so the final write fails
+    t.after(() => chmodSync(dir, 0o700));
+    await h.fire("session_shutdown");
+    chmodSync(dir, 0o700);
+    await h.fire("session_start", { reason: "new" });
+    await new Promise((resolve) => setTimeout(resolve, 50)); // the refresh merges the (empty) file in the background
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
   });
 
   it("does not overwrite a ledger it cannot read", async (t) => {

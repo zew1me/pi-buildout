@@ -213,12 +213,15 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       const read = await readLedger();
       if (!read || isClosed()) return;
       quota = mergeQuotaStates(quota, read.disk, now(), synced);
-      synced = cooldownSnapshot(quota);
+      // The baseline only advances once the file matches the merge; after a failed write the next merge would
+      // misread a local cooldown as cleared elsewhere, or a local clear as renewed elsewhere.
+      const merged = cooldownSnapshot(quota);
       const target = changes;
       const json = JSON.stringify(quota);
       const differs = read.exists ? json !== JSON.stringify(read.disk) : target !== written;
       if (!differs) {
         written = target;
+        synced = merged;
         return;
       }
       const temp = tempPath();
@@ -228,6 +231,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         if (isClosed()) return;
         await rename(temp, quotaPath);
         written = target;
+        synced = merged;
       } finally {
         await unlink(temp).catch(() => undefined);
       }
@@ -248,13 +252,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const read = ledgerRead(() => readFileSync(quotaPath, "utf8"));
     if (!read) return;
     quota = mergeQuotaStates(quota, read.disk, now(), synced);
-    synced = cooldownSnapshot(quota);
+    const merged = cooldownSnapshot(quota);
     const temp = tempPath();
     try {
       mkdirSync(dirname(quotaPath), { recursive: true });
       writeFileSync(temp, JSON.stringify(quota), "utf8");
       renameSync(temp, quotaPath);
       written = changes;
+      synced = merged;
     } catch {
       rmSync(temp, { force: true });
     }
