@@ -96,6 +96,8 @@ export class QuotaStore {
   /** After a failed append the file may end mid-line, so the next append starts a fresh one. */
   private torn = false;
   private loaded = false;
+  /** Set by `close()`: the refresh worker finishes what it is doing but starts no fold. */
+  private closing = false;
   /** The newest cooldown time this instance has journaled, per key. */
   private readonly cooldownAt = new Map<string, number>();
 
@@ -141,9 +143,11 @@ export class QuotaStore {
 
   /**
    * Writes pending events, folds if the lease is free, and reloads the aggregate. Never throws. A call made
-   * while a refresh runs gets one more run after it, since the running one may have started too early.
+   * while a refresh runs gets one more run after it, since the running one may have started too early. A call
+   * after `close()`, from the next session, resumes folding.
    */
   async refresh(): Promise<void> {
+    this.closing = false;
     this.requested += 1;
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
@@ -153,6 +157,7 @@ export class QuotaStore {
           // Also retries events an earlier append failed to write.
           this.writeTail = this.writeTail.then(() => this.append()).catch(() => undefined);
           await this.writeTail;
+          if (this.closing) break;
           // The first refresh reads the shared aggregate before folding, which can take longer.
           if (!this.loaded) await this.load().catch(() => undefined);
           await this.fold().catch(() => undefined);
@@ -169,11 +174,12 @@ export class QuotaStore {
   }
 
   /**
-   * At shutdown. Waits, at most `timeoutMs`, for an append already issued and for a running fold (which releases
-   * its lease when it ends), then journals whatever is still pending synchronously. Pi awaits shutdown handlers;
+   * At shutdown. Starts no fold. Waits, at most `timeoutMs`, for an append already issued and for a fold already
+   * running (which releases its lease when it ends), then journals whatever is still pending synchronously. Pi awaits shutdown handlers;
    * if the wait times out, a lease left behind expires on its own.
    */
   async close(timeoutMs = SHUTDOWN_DRAIN_MS): Promise<void> {
+    this.closing = true;
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, timeoutMs);
