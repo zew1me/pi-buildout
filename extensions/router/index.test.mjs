@@ -680,6 +680,20 @@ describe("router extension", () => {
     );
   });
 
+  it("restores its own records at shutdown after another process renamed over them", async () => {
+    const h = harness();
+    const path = join(h.agentDir, "router", "quota.json");
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("agent_end", { messages: [codexReply(1)] });
+    await h.fire("session_start", { reason: "new" }); // its refresh writes the record
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).records.length, 1);
+    // Another process that read the ledger before this write renames its older snapshot over it.
+    writeFileSync(path, JSON.stringify({ version: 1, records: [], cooldowns: {}, observed: {} }));
+    await h.fire("session_shutdown");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).records.length, 1);
+  });
+
   it("keeps a local cooldown when the ledger write fails", async (t) => {
     const h = harness({ answers: IMPLEMENT, config: { costExponent: 0 } });
     const dir = join(h.agentDir, "router");

@@ -161,7 +161,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   // The ledger is shared by every Pi process on this machine and is an approximation. All file work is
   // best effort and asynchronous, off the request path; failures are silent and retried on the next sync.
-  // Merging (never replacing) means a record lost to a concurrent write returns on its owner's next sync.
+  // Merging (never replacing) means a record lost to a concurrent write returns on its owner's next sync, which
+  // shutdown always runs.
 
   function parseLedger(text: string): QuotaState {
     try {
@@ -248,22 +249,29 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     await syncing;
   }
 
-  /** Final write at shutdown: synchronous so it completes, still a merge, still silent. */
+  /**
+   * Final merge at shutdown: synchronous so it completes, still silent. It reads and merges even with nothing
+   * pending: another process may have renamed an older snapshot over this one's records, and after shutdown
+   * there is no next sync to bring them back. It writes only when the merge differs from the file.
+   */
   function syncQuotaNow(): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
     closed = true;
-    if (changes === written) return;
-    const read = ledgerRead(() => readFileSync(quotaPath, "utf8"));
-    if (!read) return;
-    quota = mergeQuotaStates(quota, read.disk, now(), synced);
-    const merged = cooldownSnapshot(quota);
-    synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
     const temp = tempPath();
     try {
-      mkdirSync(dirname(quotaPath), { recursive: true });
-      writeFileSync(temp, JSON.stringify(quota), "utf8");
-      renameSync(temp, quotaPath);
+      const read = ledgerRead(() => readFileSync(quotaPath, "utf8"));
+      if (!read) return;
+      quota = mergeQuotaStates(quota, read.disk, now(), synced);
+      const merged = cooldownSnapshot(quota);
+      synced = syncedBaseline(synced, merged, cooldownSnapshot(read.disk));
+      const json = JSON.stringify(quota);
+      const differs = read.exists ? json !== JSON.stringify(read.disk) : changes !== written;
+      if (differs) {
+        mkdirSync(dirname(quotaPath), { recursive: true });
+        writeFileSync(temp, json, "utf8");
+        renameSync(temp, quotaPath);
+      }
       written = changes;
       synced = merged;
     } catch {
