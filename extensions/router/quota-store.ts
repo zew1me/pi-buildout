@@ -235,9 +235,12 @@ export class QuotaStore {
     return this.own.filter((entry) => !folded(entry));
   }
 
-  /** Gives every written event without an offset this journal size: at or past its real end, so never early. */
-  private measured(ino: number, size: number): void {
-    for (const entry of this.own) {
+  /**
+   * Gives written events without an offset this journal size. It must be taken after they were written, so it is
+   * at or past their real end, never early.
+   */
+  private measured(ino: number, size: number, entries: readonly OwnEvent[] = this.own): void {
+    for (const entry of entries) {
       if (!entry.unmeasured) continue;
       entry.written = { ino, offset: size };
       entry.unmeasured = false;
@@ -246,9 +249,11 @@ export class QuotaStore {
 
   /** Measures events whose stat failed when they were written, before the view is computed against a watermark. */
   private async measureUnmeasured(): Promise<void> {
-    if (!this.own.some((entry) => entry.unmeasured)) return;
+    // Only these: an append that lands during the stat may end past the size it returns.
+    const entries = this.own.filter((entry) => entry.unmeasured);
+    if (!entries.length) return;
     const info = await stat(this.journalPath);
-    this.measured(info.ino, info.size);
+    this.measured(info.ino, info.size, entries);
   }
 
   private lines(events: readonly QuotaEvent[]): string {
