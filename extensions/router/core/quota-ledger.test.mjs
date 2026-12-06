@@ -23,6 +23,17 @@ const cooldown = (key, at, until) => ({
   value: until === null ? null : { until, streak: 1, reason: "quota" },
 });
 
+/** The hold in force for `key`, as routing sees it. @param {any} aggregate @param {string} key */
+const held = (aggregate, key) => quotaView(aggregate, [], NOW).cooldowns[key];
+
+/** @template T @param {T[]} items @returns {T[][]} */
+const permutations = (items) =>
+  items.length <= 1
+    ? [items]
+    : items.flatMap((item, i) =>
+        permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+      );
+
 describe("quota ledger fold", () => {
   it("adds usage from every journal, whatever the order", () => {
     const a = applyQuotaEvents(applyQuotaEvents(emptyAggregate(), [usage("1")], NOW), [usage("2"), usage("3")], NOW);
@@ -33,11 +44,11 @@ describe("quota ledger fold", () => {
 
   it("lets a newer clear remove a hold, but not an older set revive it", () => {
     const folded = applyQuotaEvents(emptyAggregate(), [cooldown("b", 1, NOW + 1), cooldown("b", 3, null)], NOW);
-    assert.equal(folded.cooldowns.b?.value, null);
+    assert.equal(held(folded, "b"), undefined);
     const late = applyQuotaEvents(folded, [cooldown("b", 2, NOW + 50)], NOW);
-    assert.equal(late.cooldowns.b?.value, null);
+    assert.equal(held(late, "b"), undefined);
     const renewed = applyQuotaEvents(folded, [cooldown("b", 4, NOW + 50)], NOW);
-    assert.equal(renewed.cooldowns.b?.value?.until, NOW + 50);
+    assert.equal(held(renewed, "b")?.until, NOW + 50);
   });
 
   it("keeps the longer of two holds, whichever was written last", () => {
@@ -48,9 +59,39 @@ describe("quota ledger fold", () => {
       [minute, week],
     ]) {
       const folded = applyQuotaEvents(emptyAggregate(), order, NOW);
-      assert.equal(folded.cooldowns.g?.value?.until, NOW + COOLDOWN_CAP_MS);
-      assert.equal(folded.cooldowns.g?.at, 2);
+      assert.equal(held(folded, "g")?.until, NOW + COOLDOWN_CAP_MS);
     }
+  });
+
+  it("lets a clear between two holds remove only the older one, in any order and across folds", () => {
+    const long = cooldown("k", 1, NOW + COOLDOWN_CAP_MS);
+    const clear = cooldown("k", 2, null);
+    const short = cooldown("k", 3, NOW + 60_000);
+    for (const order of permutations([long, clear, short])) {
+      for (let split = 0; split <= order.length; split++) {
+        // Each fold is written out and read back, as a later fold would see it.
+        const first = normalizeAggregate(
+          JSON.parse(JSON.stringify(applyQuotaEvents(emptyAggregate(), order.slice(0, split), NOW))),
+        );
+        const folded = applyQuotaEvents(first, order.slice(split), NOW);
+        assert.equal(
+          held(folded, "k")?.until,
+          NOW + 60_000,
+          `order ${order.map((e) => e.at).join(",")} split ${split}`,
+        );
+        // The same events still unfolded in an instance's view give the same answer.
+        assert.equal(quotaView(first, order.slice(split), NOW).cooldowns.k?.until, NOW + 60_000);
+      }
+    }
+  });
+
+  it("reads a register written by an earlier build of the ledger", () => {
+    const aggregate = normalizeAggregate({
+      ...emptyAggregate(),
+      cooldowns: { h: { at: 4, value: { until: NOW + 5, streak: 1, reason: "quota" } }, c: { at: 4, value: null } },
+    });
+    assert.equal(held(aggregate, "h")?.until, NOW + 5);
+    assert.equal(held(applyQuotaEvents(aggregate, [cooldown("c", 3, NOW + 5)], NOW), "c"), undefined);
   });
 
   it("resolves equal timestamps the same way in any order", () => {
@@ -63,7 +104,7 @@ describe("quota ledger fold", () => {
     const a = applyQuotaEvents(emptyAggregate(), [hold, clear, low, high], NOW);
     const b = applyQuotaEvents(emptyAggregate(), [clear, hold, high, low], NOW);
     assert.deepEqual(a.cooldowns, b.cooldowns);
-    assert.equal(a.cooldowns.k?.value?.until, NOW + 9);
+    assert.equal(held(a, "k")?.until, NOW + 9);
     assert.deepEqual(a.observed, b.observed);
     assert.equal(a.observed.g?.usedFraction, 0.7);
   });
