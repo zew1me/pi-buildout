@@ -35,6 +35,12 @@ type CooldownRegister = { cleared?: number; holds: Hold[] };
  */
 type LegacyProgress = { importedThrough: number; recent: Record<string, number> };
 
+/**
+ * When an imported cooldown was set is unknown, so it counts as set before anything journaled: any journaled
+ * clear removes it, and a journaled hold keeps the longer of the two.
+ */
+const LEGACY_COOLDOWN_AT = 0;
+
 /** How late an older process may write a record and still have it imported. #126 syncs every 30 s. */
 const LEGACY_LOOKBACK_MS = 3_600_000;
 
@@ -392,7 +398,8 @@ function recentLegacyIds(
 
 /**
  * Events from the single-file ledger (`quota.json`, version 1) that predates the journals: records not imported
- * before, its observations, and, on the first import only, its cooldowns as of `at`.
+ * before, its observations, and, on the first import only, its cooldowns. `at` stands in for the newest record
+ * when there is none.
  */
 export function legacyQuotaEvents(
   value: unknown,
@@ -412,7 +419,7 @@ export function legacyQuotaEvents(
   if (!progress) {
     for (const [key, cooldown] of Object.entries(object(legacy.cooldowns) ?? {})) {
       const value = cooldownValue(cooldown);
-      if (value) events.push({ t: "cooldown", at, key, value });
+      if (value) events.push({ t: "cooldown", at: LEGACY_COOLDOWN_AT, key, value });
     }
   }
   // Observations keep their own time, so their freshness window still applies; newest wins on every import.

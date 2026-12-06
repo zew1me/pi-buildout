@@ -250,6 +250,19 @@ describe("legacy ledger import", () => {
     assert.equal(legacyQuotaEvents({ version: 2 }, undefined, 0), undefined);
   });
 
+  it("lets a journaled clear outrank an imported cooldown, whenever the import runs", () => {
+    const journaled = applyQuotaEvents(
+      emptyAggregate(),
+      [cooldown("group:g", 100, NOW + 5), cooldown("group:g", 200, null)],
+      NOW,
+    );
+    const imported = legacyQuotaEvents(legacy, undefined, NOW);
+    assert.ok(imported);
+    assert.equal(held(applyQuotaEvents(journaled, imported.events, NOW), "group:g"), undefined);
+    // With nothing journaled for the key, the imported hold still applies.
+    assert.equal(held(applyQuotaEvents(emptyAggregate(), imported.events, NOW), "group:g")?.until, 99);
+  });
+
   it("imports observations with their own timestamps, even with no records", () => {
     const result = legacyQuotaEvents(
       { version: 1, records: [], observed: { g: { usedFraction: 0.6, at: 42 }, bad: { usedFraction: "x", at: 1 } } },
