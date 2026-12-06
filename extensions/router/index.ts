@@ -41,6 +41,7 @@ import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
 import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import { GoLogin } from "./go-login.ts";
 import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
@@ -122,7 +123,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   const now = options.now ?? Date.now;
   const routerDir = join(agentDir, "router");
   const quotaPath = join(routerDir, "quota.json");
-  const goUsage = new OpenCodeUsage({ now, fetch: options.usageFetch ?? globalThis.fetch });
+  const goUsage = new OpenCodeUsage({
+    now,
+    fetch: options.usageFetch ?? globalThis.fetch,
+    onAuthRejected: (key) => {
+      goLogin.reject(key);
+    },
+  });
+  const goLogin = new GoLogin(agentDir, () => {
+    goUsage.stop();
+  });
 
   let config: RouterConfig = loadConfig({
     globalPath: join(agentDir, "router.json"),
@@ -353,14 +363,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     });
   }
 
-  function nativeGoKey(ctx: ExtensionContext): string | undefined {
+  function nativeGoAuth(ctx: ExtensionContext): "stored" | "environment" | undefined {
     // Pi's status does not expose loaded header overrides. Require opt-in outside project config.
     if (env.PI_ROUTER_OPENCODE_USAGE !== "1" || !isRouterModel(ctx.model) || config.openCodeUsagePollMs === 0) return;
-    const key = env[GO_KEY_ENV];
-    if (!key || key.startsWith("!")) return;
     const registry = ctx.modelRegistry;
     const status = registry.getProviderAuthStatus(GO_PROVIDER);
-    if (!status.configured || status.source !== "environment" || status.label !== GO_KEY_ENV) return;
+    if (!status.configured) return;
+    const source = status.source;
+    if (source !== "stored" && (source !== "environment" || status.label !== GO_KEY_ENV)) return;
     // Neither the model nor provider-only Pi auth resolver is safe here: both can run
     // configured header commands. Check metadata and use only the native environment value.
     if (registry.getRegisteredProviderIds().includes(GO_PROVIDER)) return;
@@ -371,11 +381,29 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         (route) => route.provider === GO_PROVIDER && isNativeGoModel(registry.find(GO_PROVIDER, route.modelId)),
       ),
     );
-    if (!native) return;
-    return key;
+    if (native) return source;
   }
 
-  function refreshGoUsage(ctx: ExtensionContext): void {
+  function nativeGoKey(ctx: ExtensionContext): string | undefined {
+    const source = nativeGoAuth(ctx);
+    if (source === "stored") return goLogin.key;
+    const key = source === "environment" ? env[GO_KEY_ENV] : undefined;
+    return key?.startsWith("!") ? undefined : key;
+  }
+
+  function refreshGoUsage(ctx: ExtensionContext, allowStored = true): void {
+    if (nativeGoAuth(ctx) === "stored") {
+      if (allowStored) {
+        const generation = sessionGeneration;
+        void goLogin.refresh().then(() => {
+          if (generation === sessionGeneration && nativeGoAuth(ctx) === "stored" && goLogin.key) {
+            void goUsage.refresh(config.openCodeUsagePollMs, goLogin.key);
+          }
+        });
+      }
+      return;
+    }
+    goLogin.stop();
     void goUsage.refresh(config.openCodeUsagePollMs, nativeGoKey(ctx));
   }
 
@@ -680,7 +708,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     last = undefined;
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
     setStatus(ctx);
-    refreshGoUsage(ctx);
+    refreshGoUsage(ctx, false);
   });
 
   // Settings live on the branch: /tree navigation must load the new branch's settings.
@@ -691,8 +719,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("model_select", (_event, ctx) => {
     setStatus(ctx);
-    if (isRouterModel(ctx.model)) refreshGoUsage(ctx);
-    else goUsage.stop();
+    if (isRouterModel(ctx.model)) refreshGoUsage(ctx, false);
+    else {
+      goLogin.stop();
+      goUsage.stop();
+    }
   });
 
   pi.on("session_compact", () => {
@@ -701,6 +732,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("session_shutdown", () => {
     sessionGeneration += 1;
+    goLogin.stop();
     goUsage.stop();
     clearInterval(refreshTimer);
     syncQuotaNow();

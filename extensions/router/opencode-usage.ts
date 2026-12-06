@@ -23,6 +23,7 @@ type Snapshot = { fraction: number; resetAt: number };
 type UsagePollOptions = {
   now: () => number;
   fetch: typeof fetch;
+  onAuthRejected?: (key: string) => void;
   /** Timeout for the background request, including the response body. */
   timeoutMs?: number;
 };
@@ -122,7 +123,10 @@ export class OpenCodeUsage {
       await response.body?.cancel();
       // Authentication/entitlement can change before a cached sample expires.
       signal.throwIfAborted();
-      if (response.status === 401 || response.status === 403) this.snapshot = undefined;
+      if (response.status === 401 || response.status === 403) {
+        this.snapshot = undefined;
+        this.options.onAuthRejected?.(key);
+      }
       return;
     }
     const value: unknown = await response.json();
