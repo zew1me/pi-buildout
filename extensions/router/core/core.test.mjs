@@ -77,7 +77,7 @@ describe("config", () => {
     const globalPath = join(dir, "global.json");
     writeFileSync(globalPath, "{");
     const { config, warnings } = loadConfig({ globalPath, env: {}, defaultTelemetryPath: "" });
-    assert.equal(config.mode, "shadow");
+    assert.equal(config.mode, "active");
     assert.equal(warnings.length, 1);
   });
 

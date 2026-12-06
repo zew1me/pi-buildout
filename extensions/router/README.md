@@ -81,21 +81,25 @@ ledger into a usage fraction. OpenAI `x-ratelimit-*` headers and quota or rate-l
 
 ## Modes and commands
 
-The router starts in **shadow** mode: it classifies and logs what it would do, but dispatches the baseline route
-(`openai-codex/gpt-6.2-sol` at medium effort) and shows the would-be route in the status line.
+Selecting `router/auto` applies routing decisions by default (**active** mode). Use `/route shadow` to classify and log
+decisions without applying them. For new prompts, shadow mode uses the configured baseline and shows the would-be route
+in the status line. The default baseline is `openai-codex/gpt-6.2-sol` at medium effort. Tool-call continuations keep
+the previously dispatched model when Pi supplies an allowed one, even after switching to shadow mode. Retries in shadow
+mode keep the failed model when Pi supplies an allowed one; otherwise they try the baseline.
 
 | Command                       | Effect                                                          |
 | ----------------------------- | --------------------------------------------------------------- |
 | `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
 | `/route active`               | Apply decisions                                                 |
-| `/route shadow`               | Log decisions but dispatch the baseline                         |
+| `/route shadow`               | Log decisions without applying them                             |
 | `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
-`/route reset` also clears the session mode, so the configured mode applies again. Mode and pins are saved on the
-session branch.
+An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the
+configured default, including on resume. `/route reset` clears the session override, so the configured mode applies
+again.
 
 ## Credentials
 
