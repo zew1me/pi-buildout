@@ -258,11 +258,11 @@ describe("quota store", () => {
     assert.equal(count(a), 1);
   });
 
-  it("lets an append already in flight land at shutdown, and releases the lease", async () => {
+  it("lets an append already in flight land at shutdown, and leaves no lease", async () => {
     const { dir, store } = setup();
     const a = store("a");
     a.record([usage("1")]); // issues an async append
-    const refresh = a.refresh(); // and a fold that will hold the lease
+    const refresh = a.refresh(); // and a refresh that waits for it
     a.record([usage("2")]);
     await a.close();
     await refresh;
@@ -271,6 +271,19 @@ describe("quota store", () => {
       .split("\n");
     assert.equal(lines.length, 2);
     assert.equal(existsSync(join(dir, "aggregate.lease")), false);
+  });
+
+  it("starts no fold once shutdown begins, and folds again in the next session", async () => {
+    const { dir, store, aggregate } = setup();
+    const a = store("a");
+    a.record([usage("1")]); // issues an async append
+    const refresh = a.refresh(); // which would fold once the append lands
+    await a.close();
+    await refresh;
+    assert.equal(existsSync(join(dir, "aggregate.json")), false);
+    assert.equal(existsSync(join(dir, "aggregate.lease")), false);
+    await a.refresh(); // the next session
+    assert.equal(aggregate().usage[0].count, 1);
   });
 
   it("reads the shared aggregate before its first fold, and reports each load", async () => {
