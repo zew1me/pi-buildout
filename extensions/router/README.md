@@ -124,19 +124,36 @@ failure silently falls back to the local ledger. It does not need an API key; it
 - A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
   observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
 
-When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota.json`): requests per
-model and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model
-request weights to turn the ledger into a usage fraction. A fresh native Go or Codex meter is authoritative and
-supersedes those local request/budget estimates, so the configured budgets apply only while the native sample is
-unavailable or stale. Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native
-meter is available.
+When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota/`): requests per model
+and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model request
+weights to turn the ledger into a usage fraction. A fresh native Go or Codex meter is authoritative and supersedes those
+local request/budget estimates, so the configured budgets apply only while the native sample is unavailable or stale.
+Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native meter is available.
 
 The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
 subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
-effects (failure cooldowns, escalation floors and telemetry). All Pi processes on the machine share the file. Each
-process merges it in the background (after a change, every 30 s while idle, and once more at shutdown) and never
-overwrites another process's records. A record lost to a concurrent write comes back on its owner's next merge. Ledger
-I/O never blocks a request, and failures are silent: the ledger is only an approximation, retried on the next merge.
+effects (failure cooldowns, escalation floors and telemetry).
+
+All Pi processes on the machine share the ledger in two tiers, with no database:
+
+- **Journals.** Each Pi instance appends its own usage, cooldown and observation events to
+  `quota/journals/<pid>-<id>.jsonl`. Each journal has one writer, so it needs no lock. `/new` and `/clear` keep the
+  instance and its journal.
+- **Aggregate.** Every 15 s, and at session start, an instance tries to take `quota/aggregate.lease`. If another
+  instance holds it, the instance skips folding without waiting. The holder folds every journal past its watermark into
+  `quota/aggregate.json`, a file of usage buckets, cooldowns, observations and per-journal watermarks. It writes the new
+  file with one atomic rename. A lease expires after 30 s, so a crashed holder blocks nobody for long.
+- **View.** Routing reads the aggregate plus this instance's own events that the aggregate has not yet folded. Other
+  instances' usage appears within about one fold interval.
+
+Usage is kept per minute for six hours and per hour after that, for a month. A fully folded journal of an exited process
+is deleted once it is older than the month window, so the aggregate can always be rebuilt from the journals. A
+single-file `quota.json` from earlier versions is imported and renamed to `quota.json.migrated`. Its usage is in no
+journal. An aggregate rebuilt from the journals imports that archive again, but the archive holds only the last snapshot
+archived, even a corrupt one, so legacy usage that only earlier snapshots held is lost. Routing never waits for the
+ledger: it reads an in-memory view, and journal appends, folds and reloads run in the background. The lease is taken and
+released with a few small synchronous file calls during a refresh, and shutdown waits up to a second for writes already
+in flight. Failures are silent: the ledger is only an approximation, and failed writes are retried on the next refresh.
 
 ## Modes and commands
 
