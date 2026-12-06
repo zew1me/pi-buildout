@@ -790,6 +790,14 @@ describe("router extension", () => {
     mkdirSync(dir, { recursive: true });
     chmodSync(dir, 0o500); // neither journals nor the aggregate can be created
     t.after(() => chmodSync(dir, 0o700));
+    try {
+      writeFileSync(join(dir, "probe"), "");
+      rmSync(join(dir, "probe"));
+      t.skip("directory permissions are not enforced for this user");
+      return;
+    } catch {
+      // Writes are denied, as the test needs.
+    }
     await h.fire("session_start", { reason: "startup" });
     await h.command().handler("active", h.ctx);
     const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
@@ -807,6 +815,7 @@ describe("router extension", () => {
     await settle(); // the refresh fails again in the background
     await h.command().handler("status", h.ctx);
     assert.match(h.notes.at(-1) ?? "", /group:opencode-go/);
+    assert.ok(!journaled(h.agentDir).some((e) => e.key === "group:opencode-go"));
     // Once the directory is writable the same instance journals it.
     chmodSync(dir, 0o700);
     await h.fire("session_start", { reason: "new" });
