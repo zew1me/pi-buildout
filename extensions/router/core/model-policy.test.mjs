@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { DEFAULT_CONFIG, mergeConfigLayer } from "./config.ts";
 import { decide, decideDirect, decideRetry, pickCandidate } from "./decide.ts";
+import { defaultRoutes } from "./model-policy.ts";
 import { isForbiddenRoute, TIERS } from "./types.ts";
 
 const pool = TIERS.flatMap((tier) =>
@@ -173,5 +175,31 @@ describe("relative intelligence policy", () => {
     assert.deepEqual(config.archetypes.quick.intelligenceRange, [30, 40]);
     assert.deepEqual(config.archetypes.deep.intelligenceRange, [57, 65]);
     assert.equal(warnings.length, 4);
+  });
+});
+
+describe("built-in routes against Pi's model catalog", () => {
+  it("only pair a model with an effort Pi supports for it", async () => {
+    const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai/compat");
+    const data = new URL("providers/data/", import.meta.resolve("@earendil-works/pi-ai/compat"));
+    /** @type {Map<string, any>} */
+    const catalog = new Map();
+    for (const provider of ["openai-codex", "opencode-go", "opencode"]) {
+      const apis = JSON.parse(readFileSync(new URL(`${provider}.json`, data), "utf8"));
+      for (const models of Object.values(apis)) {
+        for (const model of Object.values(models)) catalog.set(`${provider}/${model.id}`, model);
+      }
+    }
+    for (const tier of TIERS) {
+      for (const route of defaultRoutes(tier)) {
+        const model = catalog.get(`${route.provider}/${route.modelId}`);
+        // Models newer than the pinned Pi release are checked once Pi catalogs them.
+        if (!model) continue;
+        assert.ok(
+          getSupportedThinkingLevels(model).includes(route.effort),
+          `${route.provider}/${route.modelId}@${route.effort}: Pi supports ${getSupportedThinkingLevels(model).join(", ")}`,
+        );
+      }
+    }
   });
 });

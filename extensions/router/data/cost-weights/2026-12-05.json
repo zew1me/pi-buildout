@@ -19,9 +19,9 @@
       "openai-codex/gpt-6.1-terra:high": 0.5,
       "openai-codex/gpt-6.1-terra:medium": 0.5,
       "openai-codex/gpt-6.2-sol:low": 0.5,
-      "opencode-go/hy4:max": 0.125,
-      "opencode-go/step-5:max": 0.0625,
-      "opencode-go/qwen4-max:max": 0.03125
+      "opencode-go/hy4:high": 0.125,
+      "opencode-go/step-5:high": 0.0625,
+      "opencode-go/qwen4-max:high": 0.03125
     },
     "light_edit": {
       "openai-codex/gpt-6.1-sol:medium": 1,
