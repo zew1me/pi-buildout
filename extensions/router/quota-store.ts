@@ -294,7 +294,7 @@ export class QuotaStore {
       if (start >= info.size) return { events: [], mark: { ino: info.ino, offset: start }, collectable };
       const buffer = Buffer.alloc(info.size - start);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-      const { events, end } = parseJournal(buffer.subarray(0, bytesRead).toString("utf8"), start);
+      const { events, end } = parseJournal(buffer.subarray(0, bytesRead), start);
       return { events, mark: { ino: info.ino, offset: end }, collectable };
     } finally {
       await handle.close().catch(() => undefined);
