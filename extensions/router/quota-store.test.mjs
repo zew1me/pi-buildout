@@ -202,6 +202,25 @@ describe("quota store", () => {
     assert.equal(count(a), 2);
   });
 
+  it("imports the archived legacy snapshot again when the aggregate is rebuilt", async () => {
+    const { root, dir, store, aggregate } = setup();
+    const record = { id: "x", at: NOW - 1, group: "g", key: "p/m", units: 1, tokens: 1 };
+    writeFileSync(join(root, "quota.json"), JSON.stringify({ version: 1, records: [record], observed: {} }));
+    const a = store("a");
+    a.record([usage("1")]);
+    await a.refresh();
+    assert.equal(count(a), 2);
+    writeFileSync(join(dir, "aggregate.json"), "{corrupt");
+    await a.refresh();
+    assert.equal(
+      aggregate().usage.reduce((/** @type {number} */ sum, /** @type {any} */ b) => sum + b.count, 0),
+      2,
+    );
+    // Imported once: a later fold does not read the archive again.
+    await a.refresh();
+    assert.equal(count(a), 2);
+  });
+
   it("imports exactly the legacy snapshot it archives, and retries one whose commit failed", async () => {
     const { root, dir, store } = setup();
     const legacy = {

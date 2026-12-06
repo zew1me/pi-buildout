@@ -36,7 +36,8 @@ const AGGREGATE_MAINTENANCE_MS = 3_600_000;
 const SHUTDOWN_DRAIN_MS = 1_000;
 /**
  * A fully folded journal untouched this long, whose process is gone, is deleted. Past the longest quota window
- * none of its usage counts any more, so the aggregate can always be rebuilt from the journals left.
+ * none of its usage counts any more, so the aggregate can always be rebuilt from the journals left, plus the
+ * archived legacy snapshot.
  */
 const JOURNAL_GC_MS = QUOTA_WINDOW_MS.month + 86_400_000;
 
@@ -328,7 +329,8 @@ export class QuotaStore {
       }
       const now = this.now();
       const journals = await this.foldJournals(base, now);
-      const legacy = await this.foldLegacy(journals.aggregate, now, lease.token);
+      // A generation-0 base was never committed, or was missing or corrupt: it is being rebuilt from scratch.
+      const legacy = await this.foldLegacy(journals.aggregate, now, lease.token, base.generation === 0);
       // Nothing new: leave the file alone, so idle instances don't keep rewriting what every other one re-reads.
       // An hourly rewrite still compacts and prunes it, so expired usage does not linger on disk.
       const idle =
@@ -419,15 +421,24 @@ export class QuotaStore {
   /**
    * Imports the single-file ledger of earlier versions. The file is first renamed to a unique staging name, so
    * the snapshot imported is exactly the one archived later, even if an older process writes a new `quota.json`
-   * meanwhile; that new file is staged and imported by a later fold.
+   * meanwhile; that new file is staged and imported by a later fold. An aggregate rebuilt from scratch imports
+   * the archived snapshot again first: its usage was never journaled.
    */
   private async foldLegacy(
     aggregate: QuotaAggregate,
     now: number,
     token: string,
+    rebuild: boolean,
   ): Promise<{ aggregate: QuotaAggregate; staged: string[] }> {
     if (!this.legacyPath) return { aggregate, staged: [] };
     const legacyPath = this.legacyPath;
+    let next = aggregate;
+    if (rebuild && !next.legacy) {
+      const archived = await readFile(`${legacyPath}.migrated`, "utf8")
+        .then((text) => legacyQuotaEvents(JSON.parse(text), undefined, now))
+        .catch(() => undefined);
+      if (archived) next = { ...applyQuotaEvents(next, archived.events, now), legacy: archived.progress };
+    }
     await rename(legacyPath, `${legacyPath}.${token}.staging`).catch(() => undefined);
     const prefix = `${basename(legacyPath)}.`;
     let staged: string[];
@@ -436,9 +447,8 @@ export class QuotaStore {
         .filter((name) => name.startsWith(prefix) && name.endsWith(".staging"))
         .map((name) => join(dirname(legacyPath), name));
     } catch {
-      return { aggregate, staged: [] };
+      return { aggregate: next, staged: [] };
     }
-    let next = aggregate;
     const imported: string[] = [];
     for (const path of staged) {
       let value: unknown;
