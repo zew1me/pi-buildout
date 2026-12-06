@@ -21,7 +21,13 @@ export type QuotaEvent = UsageEvent | CooldownEvent | ObservedEvent;
 /** How far a journal has been folded. A different inode means a new file, folded from its start. */
 export type JournalMark = { ino: number; offset: number };
 
-type CooldownRegister = { at: number; value: Cooldown | null };
+type Hold = { at: number; value: Cooldown };
+/**
+ * `cleared`: the newest clear. `holds`: the holds set at or after it that no later hold outlasts, newest first.
+ * Each is longer than the one before it, so the last is the hold in force. Keeping more than one hold means a
+ * clear folded late still removes exactly the holds older than it.
+ */
+type CooldownRegister = { cleared?: number; holds: Hold[] };
 
 /**
  * `importedThrough` is the newest record imported. Records near it are tracked by id, so a record with the same
@@ -38,7 +44,7 @@ export type QuotaAggregate = {
   writtenAt: number;
   journals: Record<string, JournalMark>;
   usage: UsageBucket[];
-  /** Per key: holds keep the later `until`; `null` records a clear so an older hold elsewhere cannot revive it. */
+  /** Per key: holds keep the later `until`; a clear removes older holds, so an older hold elsewhere cannot revive it. */
   cooldowns: Record<string, CooldownRegister>;
   observed: Record<string, { usedFraction: number; at: number }>;
   /** Import progress for the single-file ledger that preceded the journals. */
@@ -137,13 +143,28 @@ function normalizeJournals(value: unknown): Record<string, JournalMark> {
   return journals;
 }
 
+/** A stored register as the events that rebuild it. Earlier builds of this ledger stored one `{ at, value }`. */
+function registerEvents(key: string, entry: Loose): CooldownEvent[] {
+  const events: CooldownEvent[] = [];
+  const add = (at: unknown, value: unknown): void => {
+    const cooldown = value === null ? null : cooldownValue(value);
+    if (timestamp(at) && cooldown !== undefined) events.push({ t: "cooldown", at, key, value: cooldown });
+  };
+  if ("value" in entry) add(entry.at, entry.value);
+  if (entry.cleared !== undefined) add(entry.cleared, null);
+  for (const hold of Array.isArray(entry.holds) ? entry.holds : []) {
+    const candidate = object(hold);
+    if (candidate?.value) add(candidate.at, candidate.value);
+  }
+  return events;
+}
+
 function normalizeRegisters(value: unknown): Record<string, CooldownRegister> {
   const cooldowns: Record<string, CooldownRegister> = {};
   for (const [key, register] of Object.entries(object(value) ?? {})) {
     const entry = object(register);
-    if (!entry || !timestamp(entry.at)) continue;
-    const cooldown = entry.value === null ? null : cooldownValue(entry.value);
-    if (cooldown !== undefined) cooldowns[key] = { at: entry.at, value: cooldown };
+    const merged = entry && registerEvents(key, entry).reduce<CooldownRegister | undefined>(mergeCooldown, undefined);
+    if (merged) cooldowns[key] = merged;
   }
   return cooldowns;
 }
@@ -189,22 +210,38 @@ export function normalizeAggregate(value: unknown): QuotaAggregate {
 
 type Folded = Pick<QuotaAggregate, "usage" | "cooldowns" | "observed">;
 
+/** Longer `until` first; equal holds are ordered by streak, then reason, so every fold picks the same one. */
+function outlasts(a: Cooldown, b: Cooldown): boolean {
+  if (a.until !== b.until) return a.until > b.until;
+  if (a.streak !== b.streak) return a.streak > b.streak;
+  return a.reason > b.reason;
+}
+
 /**
  * Two holds keep the later `until`, whichever was written last: an instance that had not yet seen a week-long
- * hold must not replace it with its own one-minute backoff. A clear wins only when it is newer than the hold.
- * Ties go to the hold, so the result never depends on the order journals are folded in.
+ * hold must not replace it with its own one-minute backoff. A clear removes every hold older than it, and a hold
+ * older than the newest clear is ignored. Ties go to the hold. The register keeps every hold a later clear could
+ * still leave in force, so the result never depends on the order or batching of the events folded.
  */
 function mergeCooldown(current: CooldownRegister | undefined, event: CooldownEvent): CooldownRegister {
-  if (!current) return { at: event.at, value: event.value };
-  const at = Math.max(current.at, event.at);
-  if (current.value && event.value) {
-    const later =
-      event.value.until > current.value.until ||
-      (event.value.until === current.value.until && event.value.streak > current.value.streak);
-    return { at, value: later ? event.value : current.value };
+  const cleared =
+    event.value === null ? Math.max(current?.cleared ?? -Infinity, event.at) : (current?.cleared ?? -Infinity);
+  const candidates = [...(current?.holds ?? [])];
+  if (event.value) candidates.push({ at: event.at, value: event.value });
+  // Newest first, then longest: a hold survives only if it outlasts every newer hold kept.
+  candidates.sort((a, b) => b.at - a.at || (outlasts(a.value, b.value) ? -1 : outlasts(b.value, a.value) ? 1 : 0));
+  const holds: Hold[] = [];
+  for (const hold of candidates) {
+    if (hold.at < cleared) break;
+    const longest = holds.at(-1);
+    if (!longest || outlasts(hold.value, longest.value)) holds.push(hold);
   }
-  if (event.at !== current.at) return event.at > current.at ? { at, value: event.value } : current;
-  return { at, value: current.value ?? event.value };
+  return Number.isFinite(cleared) ? { cleared, holds } : { holds };
+}
+
+/** The hold in force, if any. */
+function heldCooldown(register: CooldownRegister): Cooldown | undefined {
+  return register.holds.at(-1)?.value;
 }
 
 function applyRegister(state: Folded, event: CooldownEvent | ObservedEvent): Folded {
@@ -245,9 +282,11 @@ export function pruneAggregate(aggregate: QuotaAggregate, now: number): QuotaAgg
     ...aggregate,
     usage: compactUsage(aggregate.usage, now),
     cooldowns: Object.fromEntries(
-      Object.entries(aggregate.cooldowns).filter(([, register]) =>
-        register.value === null ? register.at >= horizon : register.value.until >= horizon,
-      ),
+      Object.entries(aggregate.cooldowns).flatMap(([key, register]) => {
+        const holds = register.holds.filter((hold) => hold.value.until >= horizon);
+        if (!holds.length && (register.cleared ?? -Infinity) < horizon) return [];
+        return [[key, { ...register, holds }]];
+      }),
     ),
   };
 }
@@ -256,7 +295,10 @@ export function pruneAggregate(aggregate: QuotaAggregate, now: number): QuotaAgg
 export function quotaView(aggregate: QuotaAggregate, unfolded: readonly QuotaEvent[], now: number): QuotaState {
   const folded = applyQuotaEvents(aggregate, unfolded, now);
   const cooldowns: Record<string, Cooldown> = {};
-  for (const [key, register] of Object.entries(folded.cooldowns)) if (register.value) cooldowns[key] = register.value;
+  for (const [key, register] of Object.entries(folded.cooldowns)) {
+    const held = heldCooldown(register);
+    if (held) cooldowns[key] = held;
+  }
   return { version: 2, usage: compactUsage(folded.usage, now), cooldowns, observed: { ...folded.observed } };
 }
 
