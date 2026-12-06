@@ -92,9 +92,10 @@ are committed or used. No Artificial Analysis code or client library was used.
 - Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
   bundled model registry, provider composer, and built-in Go provider were reviewed for auth precedence and safe
   metadata reads. Both model-level and provider-only request auth can resolve synchronous `!command` headers. The poller
-  requires explicit opt-in to use Pi's auth-status metadata and the native `OPENCODE_API_KEY` environment value; it does
-  not use Pi's request auth, read credential files, or forward custom headers. The complete GPT-6 Luna entry from
-  `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
+  requires explicit opt-in and uses Pi's auth-status metadata with the native `OPENCODE_API_KEY` or the plain Go API key
+  in Pi's `auth.json`. The stored credential path and record format were verified against Pi's auth storage; no
+  resolver, lock-management, or OAuth code was adopted, and no custom headers are forwarded. The complete GPT-6 Luna
+  entry from `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
   `opencode-usage.test.mjs`; no other Pi catalog data or implementation code was copied.
 
 ## Published-package skills smoke tests

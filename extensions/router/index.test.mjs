@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -162,13 +162,14 @@ function exhaustedUsage() {
   return Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } });
 }
 
-function usageHarness() {
+function usageHarness(stored = false) {
   let now = 1_000_000_000;
-  const env = { OPENCODE_API_KEY: "fake-go-key", PI_ROUTER_OPENCODE_USAGE: "1" };
+  const env = { ...(!stored && { OPENCODE_API_KEY: "fake-go-key" }), PI_ROUTER_OPENCODE_USAGE: "1" };
   /** @type {{ respond: (response: Response) => void, signal: AbortSignal | null | undefined, authorization: string | null }[]} */
   const requests = [];
   const h = harness({
     env,
+    ...(stored && { goAuthSource: "stored" }),
     now: () => now,
     answers: IMPLEMENT,
     // Position order, so the Go route leads its band; cost scoring has its own tests.
@@ -230,6 +231,67 @@ describe("router extension", () => {
     assert.equal(u.requests[1]?.signal?.aborted, true);
     assert.equal(u.requests[2]?.authorization, "Bearer other-test-key");
     await h.fire("session_shutdown");
+  });
+
+  it("lazily reuses a stored Go login and drops its sample on rotation and logout", async (t) => {
+    const u = usageHarness(true);
+    const { h, requests } = u;
+    t.after(() => h.fire("session_shutdown"));
+    const authPath = join(h.agentDir, "auth.json");
+    const replaceLogin = (/** @type {string} */ key) => {
+      const replacement = `${authPath}.next`;
+      writeFileSync(replacement, JSON.stringify({ "opencode-go": { type: "api_key", key } }));
+      renameSync(replacement, authPath);
+    };
+    const input = () => h.fire("input", { text: "go ahead" });
+    const waitFor = async (/** @type {() => boolean} */ ready) => {
+      for (let attempt = 0; !ready() && attempt < 100; attempt++) {
+        await input();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(ready());
+    };
+    const hasSample = async () => {
+      await h.command().handler("status", h.ctx);
+      return /OpenCode Go allowance \(API\)/u.test(h.notes.at(-1));
+    };
+
+    replaceLogin("first-test-key");
+    await h.fire("session_start", { reason: "startup" });
+    assert.equal(requests.length, 0);
+    // Some watch backends deliver recent file events after subscription. Follow the
+    // latest request until one settles, and never use an aborted request's sample.
+    let answered = 0;
+    for (let attempt = 0; !(await hasSample()) && attempt < 100; attempt++) {
+      await input();
+      for (const request of requests.slice(answered)) {
+        assert.equal(request.authorization, "Bearer first-test-key");
+        request.respond(exhaustedUsage());
+      }
+      answered = requests.length;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(await hasSample(), true);
+    await input();
+    assert.equal(requests.length, answered);
+
+    u.advance();
+    await waitFor(() => requests.length > answered);
+    const oldRequest = requests.at(-1);
+    assert.equal(oldRequest?.authorization, "Bearer first-test-key");
+    replaceLogin("second-test-key");
+    await waitFor(() => requests.at(-1)?.authorization === "Bearer second-test-key");
+    const newRequest = requests.at(-1);
+    assert.equal(oldRequest?.signal?.aborted, true);
+    oldRequest?.respond(exhaustedUsage());
+    assert.equal(await hasSample(), false);
+
+    rmSync(authPath);
+    await waitFor(() => newRequest?.signal?.aborted === true);
+    assert.equal(await hasSample(), false);
+    await input();
+    assert.equal(requests.at(-1), newRequest);
+    assert.equal(h.credentialCalls, 0);
   });
 
   it("disabling Go polling clears the live sample and aborts an in-flight refresh on reload", async () => {

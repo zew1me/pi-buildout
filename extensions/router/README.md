@@ -77,17 +77,19 @@ custom config.
 
 ## Quota tipping
 
-For native OpenCode Go models using Pi's default `OPENCODE_API_KEY` environment credential, the router reads the
-[official Go usage endpoint](https://opencode.ai/docs/console/go/#usage). It uses the highest of the 5-hour, weekly, and
-monthly meters. Console MCP is not required: its `get_usage` reports spend and workspace budgets, not these subscription
-windows.
+For native OpenCode Go models using a plain API key saved with `/login` or the `OPENCODE_API_KEY` environment variable,
+the router reads the [official Go usage endpoint](https://opencode.ai/docs/console/go/#usage). It uses the highest of
+the 5-hour, weekly, and monthly meters. Console MCP is not required: its `get_usage` reports spend and workspace
+budgets, not these subscription windows.
 
 Polling is off by default. Set `PI_ROUTER_OPENCODE_USAGE=1` in Pi's environment to opt in, and only do so if Go uses
-Pi's built-in provider with `OPENCODE_API_KEY` and no Go auth, endpoint, or header overrides. Pi does not expose enough
-metadata to rule out every override. The poller never calls Pi's auth resolvers (even the provider-only resolver can run
-command-backed headers), reads credential files, or forwards custom headers. If Pi reports stored (`/login`), runtime,
-or other credentials instead of the native environment source, or the provider is registered by an extension or routes
-through a proxy, the router uses the local ledger. This does not change auth for actual model requests.
+Pi's built-in provider with no Go auth, endpoint, or header overrides. Pi does not expose enough metadata to rule out
+every override. If you already saved an OpenCode Go API key with `/login`, you don't need to set `OPENCODE_API_KEY`.
+When Pi reports stored Go auth, the poller reads the Go entry from the agent directory's `auth.json` asynchronously on
+first use. It caches only the literal key in memory and discards it and the allowance sample when the file changes. A
+rejected key is not reused until the file changes or the router restarts. The poller never calls Pi's auth resolvers,
+executes credential commands, or forwards custom headers. OAuth, runtime keys, credential templates, and proxy setups
+use the local ledger. This does not change auth for actual model requests.
 
 Once opted in, the router refreshes in the background when selected and while in use, normally once a minute or at a
 window reset. It never waits for the poll or polls while idle. Set `openCodeUsagePollMs` in `router.json` to change the
