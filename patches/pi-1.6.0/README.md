@@ -5,9 +5,11 @@ This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.
 This is the minimum supported Pi release.
 
 The [upstream manifest](../../pi-overlay/versions/1.6.0/upstream.json) pins the source release and npm package.
-The builder compares the unmodified source build with the published runtime, enforces the 48-line integration budget,
+The builder compares the unmodified source build with the published runtime, enforces the 51-line integration budget,
 and verifies the patched files against `patched.sha256`. The installer checks `baseline.sha256` and `baseline.absent`
-before applying the patch. Do not apply it to another Pi version.
+before applying the patch to a clean package. It can migrate the original 1.6.0 patch at `18417b6` using
+`pre-checkout-trust`, the trust-aware patch at `21c1c9c` using `pre-error-cause`, or the patch at `030acda` using
+`pre-directory-scope`. Do not apply these artifacts to another Pi version.
 
 ```bash
 npm run patches:build -- --version 1.6.0

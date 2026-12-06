@@ -266,8 +266,9 @@ subset and proactive notifications.
 
 The [1.6.0 integration patch](pi-overlay/versions/1.6.0/integration.patch) adapts the existing seam to Pi's 1.6.0
 TypeScript sources and skill documentation, including the changed model-resolver import context in `main.ts`. It reuses
-this repository's shared skill management and CLI/RPC wrappers. The generated patch contains edits to upstream runtime
-files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading policy, or rebuild its bundled chunks.
+this repository's shared skill management (including directory scope) and CLI/RPC wrappers. The generated patch contains
+edits to upstream runtime files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading policy, or
+rebuild its bundled chunks.
 
 ## Pi `/skills` TypeScript overlay
 
@@ -303,7 +304,24 @@ Pi's existing `proper-lockfile` dependency; no new upstream dependency is introd
 
 `pi-overlay/versions/<version>/integration.patch` is a modified-code patch against Pi's MIT-licensed TypeScript sources:
 `src/core/resource-loader.ts`, `src/core/slash-commands.ts`, `src/main.ts`, `src/modes/interactive/interactive-mode.ts`,
-and `docs/skills.md`. Its unchanged context and modified lines derive from the MIT-licensed Pi package.
+and `docs/skills.md`. Its unchanged context and modified lines derive from the MIT-licensed Pi package. Directory scope
+is original overlay logic; it reuses Pi's existing path order and `loadSkills` behavior (first name wins and symlink
+aliases of an already-loaded skill are skipped). In the retained releases, Pi's `src/main.ts` passes `--skill` as
+`additionalSkillPaths`; the overlay preserves upstream's placement of those paths after the primary list. It does not
+adopt a new collision policy or copy the loader implementation. Pi 1.6.0 (`faac585884ae2c013a6b1400f3e9e77f10b34bac`,
+MIT) also confirms the boundary used for session activation: `additionalSkillPaths` accepts already resolved paths, and
+ordinary resource paths use Pi's existing `resolvePath`. The overlay passes the validated path without adding another
+expansion step or copying the upstream resolver. Pi 1.6.0's `src/core/skills.ts` checks `.md` on the supplied path for
+individual files, even after following a symlink for `stat`. The overlay keeps that spelling when a canonical spelling
+would lose the suffix, and prevents an unusable persisted spelling from shadowing it in Pi's canonical path merge. It
+does not copy the skill-loading or path-merge code.
+
+On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
+`\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
+`/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed
+`src/utils/paths.ts`, identical in every retained release (checked against the 1.0.3 through 1.6.0 baselines), so
+spellings Pi converts to drive paths stay accepted. Only the match condition was adopted; the conversion itself is still
+performed by Pi's resolver and was not copied.
 
 `pi-overlay/versions/<version>/replacements/dist/bundle/cli-runtime.js` and `rpc-entry.js` are original hand-written
 wrappers, not derived from upstream's generated bundle output. They replace Pi's esbuild-produced bundled entrypoints so
@@ -318,6 +336,53 @@ provider behavior.
 
 This repository vendors no upstream source and maintains no fork. Upstream source is fetched per generation run against
 pinned, checksum-verified inputs, and is not committed here.
+
+## Downstream skills comparison
+
+- Source: [nigel-upstart/pi-buildout](https://github.com/nigel-upstart/pi-buildout), MIT; reviewed downstream `main` at
+  `5853d0a1834f3c361f9a3ccc8985e86a1ecb54c8`.
+- `dc102aa22b5fb616b4e3b014e08b2fc67dc527e2` independently separates resolved remove paths from stored spellings in the
+  fork's global/repository scopes. This cross-check confirmed the single-expansion behavior; this branch computes a
+  comparison key from the original operand and retains its own directory-scope and empty-expansion rules.
+- The downstream Git builder hardening and Pi 1.6.0 overlay were inspected for overlap. No downstream code, artifacts,
+  fork-specific trust rules, release policy, or retained-version choices were imported in this comparison.
+
+The session skill listing uses Pi's existing `file://` operand support in `packages/coding-agent/src/utils/paths.ts`
+(verified across the pinned releases, including 1.6.0 at `faac585884ae2c013a6b1400f3e9e77f10b34bac`) so displayed paths
+with spaces or literal variable syntax can be removed. Persisted add also retains an explicitly supplied `file://`
+operand when it round-trips but the generated path would be misinterpreted. The overlay delegates resolution to Pi; its
+Windows keyed-scope validation uses the same Node `fileURLToPath` decoder to inspect UNC paths before Pi resolves an
+incomplete path against the process drive. It does not copy Pi's path resolver or add a new escape syntax. Only
+`file://` is classified as a URL, matching Pi's decoder. The overlay also recognizes Pi's Windows-only `~\` home-path
+convention before choosing a base for persisted entries; it leaves that spelling literal on POSIX. Across the retained
+releases, Pi's resource loader and `loadSkills` resolve concrete paths with trimming enabled. The overlay rejects or
+skips paths whose whitespace would be trimmed, rather than changing their path normalization. Pi's `resource-loader.ts`
+also recomputes loader diagnostics when extensions supply skill paths. The integration tracks overlay activation
+warnings separately until the next full reload, without changing Pi's skill discovery or diagnostic recomputation.
+
+## Git checkout discovery
+
+- Source: [Git](https://git-scm.com/), [canonical source repository](https://github.com/git/git), `v2.55.0`, GPL-2.0.
+- The output of `git rev-parse --local-env-vars` identified repository-local environment variable names to exclude from
+  the overlay's checkout discovery subprocess. Git's `setup.c` identifies the two C-locale non-repository diagnostics
+  used to distinguish them from other `rev-parse` failures with the same status. The overlay matches those diagnostic
+  strings but does not copy Git's repository discovery implementation. For repository keys, it uses Git's documented
+  `rev-parse` options (`--show-toplevel` and `--absolute-git-dir`) to capture the worktree and metadata together. Git's
+  [`builtin/rev-parse.c` at `v2.45.2`](https://github.com/git/git/blob/v2.45.2/builtin/rev-parse.c) shows that
+  revision-filter flags such as `--max-count` are echoed in argument order. The overlay uses two differently tagged
+  copies of the same paths to identify their boundary without interpreting a later discovery. It does not copy the
+  parser, infer Git metadata locations, or rely on the absence of any particular text from a path. The same source at
+  [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/rev-parse.c) shows that bare repositories omit the root
+  line; the overlay accepts this record shape without inventing a checkout root.
+- Git's documented `--git-dir` option lets remote lookup open the captured checkout's `.git` directly, including a
+  linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling. Git's
+  [`builtin/remote.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/builtin/remote.c) supplies the C-locale
+  `remote get-url` missing-remote diagnostic and exit status used to distinguish absence from a failed probe during
+  repository-scope writes. [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/remote.c) uses a different exact
+  diagnostic and status for the same outcome; both forms are recognized. Git's
+  [`trace.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/trace.c) identifies the legacy `GIT_TRACE` prefix;
+  only the pinned remote probe ignores that prefix before an exact missing-remote diagnostic. No Git implementation code
+  was copied.
 
 ## Pi documentation and examples
 
