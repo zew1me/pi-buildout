@@ -172,9 +172,10 @@ describe("fetch-artificial-analysis-costs CLI", () => {
     assert.match(stderr, /--date must be YYYY-MM-DD/);
   });
 
-  it("fails before calling the API when the key is blank", () => {
+  it("fails before calling the API when the inherited key is blank", () => {
     const { status, stderr } = run([], { ARTIFICIAL_ANALYSIS_API_KEY: " " });
     assert.equal(status, 1);
-    assert.match(stderr, /ARTIFICIAL_ANALYSIS_API_KEY is not set/);
+    assert.match(stderr, /ARTIFICIAL_ANALYSIS_API_KEY is set but empty in the environment/);
+    assert.match(stderr, /Unset it or give it a value/);
   });
 });

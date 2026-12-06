@@ -18,3 +18,11 @@ export function loadApiKey() {
     return undefined;
   }
 }
+
+/** Explains a missing or blank key, distinguishing a blank inherited variable that shadows the env file. */
+export function missingApiKeyMessage() {
+  if (process.env.ARTIFICIAL_ANALYSIS_API_KEY !== undefined) {
+    return `ARTIFICIAL_ANALYSIS_API_KEY is set but empty in the environment, which takes precedence over ${envFile}. Unset it or give it a value.`;
+  }
+  return `ARTIFICIAL_ANALYSIS_API_KEY is not set. Add it to ${envFile} or export it.`;
+}
