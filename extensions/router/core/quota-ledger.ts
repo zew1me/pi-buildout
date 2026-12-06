@@ -50,6 +50,8 @@ function object(value: unknown): Loose | undefined {
 }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+/** A finite timestamp a Date can hold: anything else would poison window maths and newest-wins merges. */
+const timestamp = (value: unknown): value is number => finite(value) && Math.abs(value) <= MAX_DATE_MS;
 
 function cooldownValue(value: unknown): Cooldown | undefined {
   const candidate = object(value);
@@ -65,7 +67,7 @@ function cooldownValue(value: unknown): Cooldown | undefined {
 /** Validates one journal line. Anything malformed is skipped by the caller. */
 function parseQuotaEvent(value: unknown): QuotaEvent | undefined {
   const event = object(value);
-  if (!event || !finite(event.at)) return undefined;
+  if (!event || !timestamp(event.at)) return undefined;
   switch (event.t) {
     case "usage":
       if (
@@ -130,7 +132,7 @@ function normalizeRegisters(value: unknown): Record<string, CooldownRegister> {
   const cooldowns: Record<string, CooldownRegister> = {};
   for (const [key, register] of Object.entries(object(value) ?? {})) {
     const entry = object(register);
-    if (!entry || !finite(entry.at)) continue;
+    if (!entry || !timestamp(entry.at)) continue;
     const cooldown = entry.value === null ? null : cooldownValue(entry.value);
     if (cooldown !== undefined) cooldowns[key] = { at: entry.at, value: cooldown };
   }
@@ -141,7 +143,7 @@ function normalizeObserved(value: unknown): QuotaAggregate["observed"] {
   const observed: QuotaAggregate["observed"] = {};
   for (const [group, observation] of Object.entries(object(value) ?? {})) {
     const entry = object(observation);
-    if (entry && finite(entry.usedFraction) && finite(entry.at)) {
+    if (entry && finite(entry.usedFraction) && timestamp(entry.at)) {
       observed[group] = { usedFraction: entry.usedFraction, at: entry.at };
     }
   }

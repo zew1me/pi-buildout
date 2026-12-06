@@ -148,6 +148,16 @@ describe("quota journal parsing", () => {
     );
   });
 
+  it("drops observations and events whose timestamps a Date cannot hold", () => {
+    const bad = { t: "observed", at: 1e20, group: "g", usedFraction: 0.5 };
+    assert.deepEqual(parseJournal(Buffer.from(`${JSON.stringify(bad)}\n`), 0).events, []);
+    const aggregate = normalizeAggregate({
+      version: 2,
+      observed: { ok: { usedFraction: 0.5, at: 1 }, bad: { usedFraction: 0.5, at: -1e20 } },
+    });
+    assert.deepEqual(Object.keys(aggregate.observed), ["ok"]);
+  });
+
   it("drops malformed events and aggregates", () => {
     assert.deepEqual(parseJournal(Buffer.from('{"t":"usage","at":1}\n{"t":"nope","at":1}\n[]\n'), 0).events, []);
     assert.deepEqual(normalizeAggregate("nope"), emptyAggregate());
