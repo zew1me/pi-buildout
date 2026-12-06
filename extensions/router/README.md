@@ -125,8 +125,10 @@ All Pi processes on the machine share the ledger in two tiers, with no database:
 
 Usage is kept per minute for six hours and per hour after that, for a month. A fully folded journal of an exited process
 is deleted once it is older than the month window, so the aggregate can always be rebuilt from the journals. A
-single-file `quota.json` from earlier versions is imported and renamed to `quota.json.migrated`. Ledger I/O never blocks
-a request, and failures are silent: the ledger is only an approximation, and failed writes are retried on the next
+single-file `quota.json` from earlier versions is imported and renamed to `quota.json.migrated`. Routing never waits for
+the ledger: it reads an in-memory view, and journal appends, folds and reloads run in the background. The lease is taken
+and released with a few small synchronous file calls during a refresh, and shutdown waits up to a second for writes
+already in flight. Failures are silent: the ledger is only an approximation, and failed writes are retried on the next
 refresh.
 
 ## Modes and commands
