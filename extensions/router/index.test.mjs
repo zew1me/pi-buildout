@@ -387,6 +387,7 @@ describe("router extension", () => {
     assert.notEqual(rotated.model.provider, "openai-codex");
 
     // Once the watcher reloads the rotated token and the poll interval passes, the next poll sends it.
+    /** @type {(typeof requests)[number] | undefined} */
     let rotatedRequest;
     for (let attempt = 0; attempt < 100 && !rotatedRequest; attempt++) {
       now += 60_000;
