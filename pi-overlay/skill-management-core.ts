@@ -905,18 +905,11 @@ export function updatePersistedSkill(
     const issue = scopedDriveRelativeIssue(env, scope, source);
     if (issue) throw new Error(`Cannot persist ${source}: ${issue}.`);
   }
-  const identity = persistedIdentity(env, source, resolvedTarget.context, action === "add" ? "insertion" : "candidate");
+  const context = action === "add" ? resolvedTarget.context : { ...resolvedTarget.context, root: undefined };
+  const identity = persistedIdentity(env, source, context, action === "add" ? "insertion" : "candidate");
   const needsMarkdownSpelling =
     action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
-  return updatePersistedSkillByKey(
-    env,
-    action,
-    source,
-    scope,
-    resolvedTarget,
-    persistedKey(identity),
-    needsMarkdownSpelling,
-  );
+  return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, needsMarkdownSpelling);
 }
 
 type PersistedMatch = "same" | "non-markdown" | undefined;
@@ -939,34 +932,75 @@ function addPersistedEntry(
   return same || replace !== -1 ? retained : [...retained, source];
 }
 
-function updatePersistedSkillByKey(
+function removeRepoPathMatches(
+  enabled: unknown[],
+  source: string,
+  operandPath: string,
+  match: (entry: unknown) => { stored: string; identity: PersistedIdentity } | undefined,
+  isRelative: (source: string) => boolean,
+): unknown[] {
+  const matches = enabled.flatMap((entry, index) => {
+    const result = match(entry);
+    if (!result || typeof result.identity !== "object") return [];
+    const { stored, identity } = result;
+    return [{ index, relative: isRelative(stored), spelling: identity.path === operandPath, exact: stored === source }];
+  });
+  let selected = matches;
+  if (new Set(matches.map(({ relative }) => relative)).size > 1) {
+    const spelled = matches.filter(({ spelling }) => spelling);
+    const exact = spelled.find((entry) => entry.exact);
+    selected = exact ? spelled.filter(({ relative }) => relative === exact.relative) : spelled;
+    if (new Set(selected.map(({ relative }) => relative)).size !== 1) {
+      throw new Error(
+        `${source} matches both anchored and checkout-relative skills. Use a path listed by skills active.`,
+      );
+    }
+  }
+  const remove = new Set(selected.map(({ index }) => index));
+  return enabled.filter((_, index) => !remove.has(index));
+}
+
+function updatePersistedSkillByIdentity(
   env: SkillEnvironment,
   action: "add" | "remove",
   source: string,
   scope: SkillScope,
   { location, context }: MutationTarget,
-  key: PersistedKey,
+  operand: PersistedIdentity,
   needsMarkdownSpelling = false,
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
 
+  const key = persistedKey(operand);
   const comparison = action === "add" ? "dedupe" : "stored";
   const checkoutRelative = scope === "repo" && action === "add" ? isCheckoutRelativeSkill(env, source) : undefined;
-  const match = (entry: unknown): PersistedMatch => {
+  const matchingIdentity = (entry: unknown): { stored: string; identity: PersistedIdentity } | undefined => {
     const stored = sourceOf(entry);
-    // Unusable path spellings have no stable path identity; remove them by exact spelling only.
-    if (key === exactStoredSpelling) return action === "remove" && stored === source ? "same" : undefined;
     if (key === undefined || stored === undefined) return undefined;
+    if (key === exactStoredSpelling) {
+      return action === "remove" && stored === source ? { stored, identity: key } : undefined;
+    }
     // One spelling follows the checkout and requires trust; the other works independently of the checkout.
     if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored) !== checkoutRelative) return undefined;
     const identity = persistedIdentity(env, stored, context, comparison);
-    if (persistedKey(identity) !== key) return undefined;
+    return persistedKey(identity) === key ? { stored, identity } : undefined;
+  };
+  const match = (entry: unknown): PersistedMatch => {
+    const found = matchingIdentity(entry);
+    if (!found) return undefined;
+    const { stored, identity } = found;
     if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md")) return "same";
     // Variable-based and checkout-relative repo entries can point to a different skill in another context.
     if (checkoutRelative || stored.search(environmentVariableReference) !== -1) return undefined;
     return "non-markdown";
   };
+  const withoutMatches = (enabled: unknown[]): unknown[] =>
+    typeof operand === "object" && scope === "repo"
+      ? removeRepoPathMatches(enabled, source, operand.path, matchingIdentity, (stored) =>
+          isCheckoutRelativeSkill(env, stored),
+        )
+      : enabled.filter((entry) => !matchingIdentity(entry));
 
   return withSkillConfigLock(env, path, () => {
     rejectRedirectedRemovalBase(env, action, scope, location.key);
@@ -979,7 +1013,7 @@ function updatePersistedSkillByKey(
       target.enabled = addPersistedEntry(enabled, source, match, needsMarkdownSpelling);
     } else {
       // The lock protects the JSON, not symlink targets. Decide whether anything was removed from this pass only.
-      const retained = enabled.filter((entry) => match(entry) !== "same");
+      const retained = withoutMatches(enabled);
       if (retained.length === enabled.length) return false;
       target.enabled = retained;
     }
@@ -1019,15 +1053,13 @@ function removePersistedSkill(
   resolvedTarget: MutationTarget,
 ): boolean {
   const { context } = resolvedTarget;
-  const operand = persistedKey(persistedIdentity(env, source, { ...context, root: undefined }, "candidate"));
-  const remove = (key: typeof operand): boolean =>
-    updatePersistedSkillByKey(env, "remove", source, scope, resolvedTarget, key);
-  return (
-    remove(operand) ||
-    (operand !== exactStoredSpelling &&
-      !looksLikePath(source) &&
-      remove(canonicalSkillPath(env, env.resolvePath(source, context.cwd, { trim: true }))))
-  );
+  const operand = persistedIdentity(env, source, { ...context, root: undefined }, "candidate");
+  const remove = (identity: PersistedIdentity): boolean =>
+    updatePersistedSkillByIdentity(env, "remove", source, scope, resolvedTarget, identity);
+  if (remove(operand)) return true;
+  if (operand === exactStoredSpelling || looksLikePath(source)) return false;
+  const path = env.resolvePath(source, context.cwd, { trim: true });
+  return remove({ path, canonical: canonicalSkillPath(env, path) });
 }
 
 export function getActiveSkillEntries(env: SkillEnvironment, options: ActiveSkillEntriesOptions): ActiveSkillEntry[] {
@@ -1246,10 +1278,15 @@ function runActiveCommand(
     if (!looksLikePath(source)) return undefined;
     const context: EntryContext = { cwd: options.cwd, scope, root };
     try {
-      const key = persistedKey(persistedIdentity(env, source, context, "stored"));
-      if (typeof key !== "string" || !env.path.isAbsolute(key)) return undefined;
-      const url = env.toFileUrl(key).replaceAll("$", "%24");
-      return persistedKey(persistedIdentity(env, url, context, "candidate")) === key ? url : undefined;
+      const identity = persistedIdentity(env, source, context, "stored");
+      if (typeof identity !== "object") return undefined;
+      // Repository removal uses the resolved spelling to distinguish trust classes that share a real path.
+      const path = scope === "repo" ? identity.path : identity.canonical;
+      if (!env.path.isAbsolute(path)) return undefined;
+      const url = env.toFileUrl(path).replaceAll("$", "%24");
+      const candidate = persistedIdentity(env, url, context, "candidate");
+      if (typeof candidate !== "object" || candidate.canonical !== identity.canonical) return undefined;
+      return scope !== "repo" || candidate.path === path ? url : undefined;
     } catch (error) {
       // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
       const code = errorCode(error);

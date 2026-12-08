@@ -504,6 +504,49 @@ test("repo add keeps an anchored path alongside a trust-gated alias to the same 
   });
 });
 
+test("repo removal distinguishes listed paths in different trust classes", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const relative = "./review notes";
+  const anchored = "/opt/review notes";
+  const alias = "/opt/another-alias";
+  const { env, store } = createEnvironment({
+    files: { "/work/review notes": "", [anchored]: "", [alias]: "" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+  });
+  env.path.resolve = posix.resolve;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+  env.fs.realpathSync = (path) => (path === "/work/review notes" || path === alias ? anchored : path);
+  const options = { cwd: "/work/sub", agentDir: "/agent", allowSession: true };
+  const reset = () => store.set(config, JSON.stringify({ [key]: { enabled: [relative, anchored] } }));
+  reset();
+  /** @param {string} source */
+  const remove = (source) => runSkillsCommand(env, ["remove", source, "--repo"], options);
+  const ambiguous = await remove(alias);
+  assert.equal(ambiguous.exitCode, 1);
+  assert.match(ambiguous.lines.join("\n"), /matches both/);
+  assert.deepEqual(readStored(store, config)[key].enabled, [relative, anchored]);
+
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    "  repo: file:///work/review%20notes",
+    "  repo: file:///opt/review%20notes",
+  ]);
+  for (const [line, remaining] of [
+    [active.lines[1] ?? "", anchored],
+    [active.lines[2] ?? "", relative],
+  ]) {
+    reset();
+    assert.ok(line && remaining);
+    const removed = await remove(line.trim().slice("repo: ".length));
+    assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)[key].enabled, [remaining]);
+    // An unambiguous canonical match still removes the remaining entry from a subdirectory.
+    assert.equal((await remove(alias)).exitCode, 0);
+  }
+});
+
 test("worktrees of one repository share repository entries but keep separate directory entries", () => {
   const { env, store } = createEnvironment({ files: { "/home/dev/app": "", "/home/dev/worktrees/feature": "" } });
   withCheckouts(env, {
