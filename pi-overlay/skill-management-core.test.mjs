@@ -2338,6 +2338,7 @@ test("remote lookups stay in the captured checkout even with a path-list separat
   env.execFileSync = (file, args, { env: overrides, ...options }) =>
     execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
 
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
   assert.ok(statSync(join(linked, ".git")).isFile(), "exercise a linked worktree's gitfile");
   assert.equal(resolveRepoKey(env, linked), "github.com:team/outer");
   const nestedRoot = execFileSync("git", ["-C", nested, "rev-parse", "--show-toplevel"], {
@@ -2371,12 +2372,12 @@ test("repository scope uses Git metadata outside the configured worktree", async
   const { env, store } = createEnvironment();
   env.execFileSync = (file, args, { env: overrides, ...options }) =>
     execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
   assert.equal(resolveRepoKey(env, checkout), "github.com:team/separate");
   const treeRoot = execFileSync("git", ["-C", checkout, "rev-parse", "--show-toplevel"], {
     encoding: "utf-8",
     env: childEnv,
   }).trimEnd();
-  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
   env.resolvePath = (input, cwd, options) => resolve(cwd, options.trim ? input.trim() : input);
   const file = join(treeRoot, "skills", "review");
   env.fs.existsSync = (path) => path === file || store.has(path);
