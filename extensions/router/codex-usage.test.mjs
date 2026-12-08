@@ -105,12 +105,17 @@ test("an unblocked response with no windows stays rejected", async () => {
 
 test("a blocked response with no windows is exhausted, with a bounded reset rather than Infinity", async () => {
   for (const blocked of [{ allowed: false }, { limit_reached: true }]) {
+    let now = NOW;
     const poll = new CodexUsage({
-      now: () => NOW,
+      now: () => now,
       fetch: async () => Response.json(usage({ ...blocked, primary_window: null, secondary_window: null })),
     });
     await poll.refresh(INTERVAL, CREDENTIAL);
     assert.equal(poll.fraction(CREDENTIAL), 1);
+    now += 59_999;
+    assert.equal(poll.fraction(CREDENTIAL), 1);
+    now += 1;
+    assert.equal(poll.fraction(CREDENTIAL), undefined);
   }
 });
 
