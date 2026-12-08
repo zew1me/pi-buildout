@@ -180,6 +180,32 @@ test("any failed poll clears a live sample, unlike Go", async () => {
   }
 });
 
+test("an aborted stale poll does not clear a newer account's sample", async () => {
+  /** @type {((error: Error) => void) | undefined} */
+  let rejectFirst;
+  let calls = 0;
+  const poll = new CodexUsage({
+    now: () => NOW,
+    fetch: () => {
+      calls++;
+      if (calls === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return Promise.resolve(Response.json(usage()));
+    },
+  });
+  const first = poll.refresh(INTERVAL, CREDENTIAL);
+  const other = { ...CREDENTIAL, accountId: "acct-2" };
+  await poll.refresh(INTERVAL, other);
+  assert.equal(poll.fraction(other), 0.77);
+  assert.ok(rejectFirst);
+  rejectFirst(new Error("aborted"));
+  await first;
+  assert.equal(poll.fraction(other), 0.77);
+});
+
 test("a rotated token for the same account keeps the sample; a different account drops it", async () => {
   const poll = new CodexUsage({ now: () => NOW, fetch: async () => Response.json(usage()) });
   await poll.refresh(INTERVAL, CREDENTIAL);

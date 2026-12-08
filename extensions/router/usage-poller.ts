@@ -132,7 +132,7 @@ export abstract class UsagePoller<Credential> {
       await Promise.race([this.poll(intervalMs, credential, signal), abortReason(signal)]);
     } catch {
       // Do not log credentials, response bodies or account data. The local ledger remains available.
-      if (this.clearOnPollFailure) this.snapshot = undefined;
+      if (this.clearOnPollFailure && this.request === request) this.snapshot = undefined;
     } finally {
       if (this.request === request) this.request = undefined;
     }
