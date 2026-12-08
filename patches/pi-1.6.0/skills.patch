@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..eaa3404
+index 0000000..78550d1
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1367 @@
+@@ -0,0 +1,1421 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -796,13 +796,15 @@ index 0000000..eaa3404
 +        if (!result || typeof result.identity !== "object")
 +            return [];
 +        const { stored, identity } = result;
-+        return [{ index, relative: isRelative(stored), spelling: identity.path === operandPath, exact: stored === source }];
++        return [{ index, relative: isRelative(stored), spelling: identity.path === operandPath }];
 +    });
 +    let selected = matches;
 +    if (new Set(matches.map(({ relative }) => relative)).size > 1) {
 +        const spelled = matches.filter(({ spelling }) => spelling);
-+        const exact = spelled.find((entry) => entry.exact);
-+        selected = exact ? spelled.filter(({ relative }) => relative === exact.relative) : spelled;
++        selected =
++            new Set(spelled.map(({ relative }) => relative)).size > 1 && looksLikePath(source)
++                ? spelled.filter(({ relative }) => relative === isRelative(source))
++                : spelled;
 +        if (new Set(selected.map(({ relative }) => relative)).size !== 1) {
 +            throw new Error(`${source} matches both anchored and checkout-relative skills. Use a path listed by skills active.`);
 +        }
@@ -1051,6 +1053,24 @@ index 0000000..eaa3404
 +        ...(allowSession ? [`  ${command} reload`] : []),
 +    ];
 +}
++function anchoredRepoEntryPaths(env, entries, cwd, repoRoot) {
++    const paths = new Set();
++    for (const entry of entries) {
++        if (entry.scope !== "repo" || isCheckoutRelativeSkill(env, entry.source))
++            continue;
++        try {
++            const identity = persistedIdentity(env, entry.source, { cwd, scope: "repo", root: repoRoot }, "stored");
++            if (typeof identity === "object")
++                paths.add(identity.path);
++        }
++        catch (error) {
++            const code = errorCode(error);
++            if (code !== "ENOENT" && code !== "ENOTDIR")
++                throw error;
++        }
++    }
++    return paths;
++}
 +function runActiveCommand(env, rest, surface, options) {
 +    if (rest.length !== 0)
 +        throw new Error(`Usage: ${surface} active`);
@@ -1092,6 +1112,16 @@ index 0000000..eaa3404
 +    // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
 +    const splitsInSession = (text) => options.allowSession === true && /\s/.test(text);
 +    const stored = (entry) => splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
++    const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
++    const usableOperand = (path, absolute, allowInteractiveSpaces = false) => {
++        if (options.allowSession) {
++            if (/[\r\n]/.test(path))
++                return false;
++            if (allowInteractiveSpaces ? /(?:^|\s)--/.test(path) : /\s/.test(path))
++                return false;
++        }
++        return resolveSkillPath(env, path, options.cwd) === absolute;
++    };
 +    const operand = (entry) => {
 +        const { source, scope } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
@@ -1106,13 +1136,16 @@ index 0000000..eaa3404
 +        // `remove` resolves an operand against cwd, not the base of a stored entry. Show a path that names
 +        // the same target from this cwd, or label the stored spelling with its base if it cannot round-trip.
 +        const absolute = env.path.resolve(root, value);
-+        const usable = (path) => !(options.allowSession && /\s/.test(path)) && resolveSkillPath(env, path, options.cwd) === absolute;
-+        if (usable(absolute))
++        // When an anchored repo entry also resolves to this path, an anchored operand would select that entry.
++        const anchoredCollision = scope === "repo" && anchoredRepoPaths.has(absolute);
++        if (!anchoredCollision && usableOperand(absolute, absolute))
 +            return absolute;
 +        const relative = `./${env.path.relative(options.cwd, absolute)}`;
-+        if (usable(relative))
++        if (usableOperand(relative, absolute, anchoredCollision) &&
++            (!anchoredCollision || isCheckoutRelativeSkill(env, relative))) {
 +            return relative;
-+        return fileUrlOperand(entry) ?? `${source} (relative to ${root})`;
++        }
++        return (anchoredCollision ? undefined : fileUrlOperand(entry)) ?? `${source} (relative to ${root})`;
 +    };
 +    return {
 +        exitCode: 0,
@@ -1158,16 +1191,16 @@ index 0000000..eaa3404
 +        if (issue)
 +            throw new Error(`Cannot activate ${source}: ${issue}.`);
 +    }
++    const resolvedTarget = scope === "session" ? undefined : mutationTarget(env, scope, options.cwd, options.agentDir);
 +    const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
 +    if (resolution)
 +        validateSkillActivation(env, source, resolution.resolved);
-+    if (scope === "session") {
++    if (scope === "session" || resolvedTarget === undefined) {
 +        // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
 +        const path = resolution?.resolved;
 +        const session = path === undefined ? { action: "remove", source } : { action: "add", path };
 +        return { exitCode: 0, lines: [], session };
 +    }
-+    const resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir);
 +    const updated = resolution
 +        ? updatePersistedSkill(env, "add", persistedAddForm(env, source, resolution.normalized, resolvedTarget.context), scope, options, resolvedTarget)
 +        : removePersistedSkill(env, source, scope, resolvedTarget);
@@ -1415,6 +1448,27 @@ index 0000000..eaa3404
 +    });
 +    return ["Active skills:", ...lines.slice(1), ...sessionLines];
 +}
++function parseInteractiveSkillsArgs(text) {
++    const body = text.slice("/skills".length).trim();
++    if (!body)
++        return [];
++    const space = body.search(/\s/);
++    if (space === -1)
++        return [body];
++    const command = body.slice(0, space);
++    const rest = body.slice(space).trim();
++    if (command === "add" || command === "remove") {
++        const scopeSuffix = /^(.*?)\s+(--(?:global|repo|directory|session))$/.exec(rest);
++        if (scopeSuffix?.[1] && scopeSuffix[2] && !/(?:^|\s)--/.test(scopeSuffix[1])) {
++            return [command, scopeSuffix[1], scopeSuffix[2]];
++        }
++        const scopePrefix = /^(--(?:global|repo|directory|session))\s+(.*)$/.exec(rest);
++        if (scopePrefix?.[1] && scopePrefix[2] && !/(?:^|\s)--/.test(scopePrefix[2])) {
++            return [command, scopePrefix[1], scopePrefix[2]];
++        }
++    }
++    return body.split(/\s+/).filter(Boolean);
++}
 +/**
 + * Runs the interactive `/skills` command.
 + *
@@ -1423,7 +1477,7 @@ index 0000000..eaa3404
 + * API of its own.
 + */
 +export async function handleSkillsInteractive(env, text, context) {
-+    const args = text.slice("/skills".length).trim().split(/\s+/).filter(Boolean);
++    const args = parseInteractiveSkillsArgs(text);
 +    if (args.length === 1 && args[0] === "reload") {
 +        await context.reload();
 +        return;

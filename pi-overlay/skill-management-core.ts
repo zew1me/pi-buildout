@@ -943,13 +943,15 @@ function removeRepoPathMatches(
     const result = match(entry);
     if (!result || typeof result.identity !== "object") return [];
     const { stored, identity } = result;
-    return [{ index, relative: isRelative(stored), spelling: identity.path === operandPath, exact: stored === source }];
+    return [{ index, relative: isRelative(stored), spelling: identity.path === operandPath }];
   });
   let selected = matches;
   if (new Set(matches.map(({ relative }) => relative)).size > 1) {
     const spelled = matches.filter(({ spelling }) => spelling);
-    const exact = spelled.find((entry) => entry.exact);
-    selected = exact ? spelled.filter(({ relative }) => relative === exact.relative) : spelled;
+    selected =
+      new Set(spelled.map(({ relative }) => relative)).size > 1 && looksLikePath(source)
+        ? spelled.filter(({ relative }) => relative === isRelative(source))
+        : spelled;
     if (new Set(selected.map(({ relative }) => relative)).size !== 1) {
       throw new Error(
         `${source} matches both anchored and checkout-relative skills. Use a path listed by skills active.`,
@@ -1253,6 +1255,26 @@ export function usage(allowSession = false): string[] {
   ];
 }
 
+function anchoredRepoEntryPaths(
+  env: SkillEnvironment,
+  entries: ActiveSkillEntry[],
+  cwd: string,
+  repoRoot: string | undefined,
+): Set<string> {
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    if (entry.scope !== "repo" || isCheckoutRelativeSkill(env, entry.source)) continue;
+    try {
+      const identity = persistedIdentity(env, entry.source, { cwd, scope: "repo", root: repoRoot }, "stored");
+      if (typeof identity === "object") paths.add(identity.path);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    }
+  }
+  return paths;
+}
+
 function runActiveCommand(
   env: SkillEnvironment,
   rest: string[],
@@ -1298,6 +1320,14 @@ function runActiveCommand(
   const splitsInSession = (text: string): boolean => options.allowSession === true && /\s/.test(text);
   const stored = (entry: ActiveSkillEntry): string =>
     splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
+  const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
+  const usableOperand = (path: string, absolute: string, allowInteractiveSpaces = false): boolean => {
+    if (options.allowSession) {
+      if (/[\r\n]/.test(path)) return false;
+      if (allowInteractiveSpaces ? /(?:^|\s)--/.test(path) : /\s/.test(path)) return false;
+    }
+    return resolveSkillPath(env, path, options.cwd) === absolute;
+  };
 
   const operand = (entry: ActiveSkillEntry): string => {
     const { source, scope } = entry;
@@ -1312,12 +1342,17 @@ function runActiveCommand(
     // `remove` resolves an operand against cwd, not the base of a stored entry. Show a path that names
     // the same target from this cwd, or label the stored spelling with its base if it cannot round-trip.
     const absolute = env.path.resolve(root, value);
-    const usable = (path: string): boolean =>
-      !(options.allowSession && /\s/.test(path)) && resolveSkillPath(env, path, options.cwd) === absolute;
-    if (usable(absolute)) return absolute;
+    // When an anchored repo entry also resolves to this path, an anchored operand would select that entry.
+    const anchoredCollision = scope === "repo" && anchoredRepoPaths.has(absolute);
+    if (!anchoredCollision && usableOperand(absolute, absolute)) return absolute;
     const relative = `./${env.path.relative(options.cwd, absolute)}`;
-    if (usable(relative)) return relative;
-    return fileUrlOperand(entry) ?? `${source} (relative to ${root})`;
+    if (
+      usableOperand(relative, absolute, anchoredCollision) &&
+      (!anchoredCollision || isCheckoutRelativeSkill(env, relative))
+    ) {
+      return relative;
+    }
+    return (anchoredCollision ? undefined : fileUrlOperand(entry)) ?? `${source} (relative to ${root})`;
   };
   return {
     exitCode: 0,
@@ -1378,17 +1413,17 @@ async function runMutationCommand(
     const issue = scopedDriveRelativeIssue(env, scope, source);
     if (issue) throw new Error(`Cannot activate ${source}: ${issue}.`);
   }
+  const resolvedTarget = scope === "session" ? undefined : mutationTarget(env, scope, options.cwd, options.agentDir);
   const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
   if (resolution) validateSkillActivation(env, source, resolution.resolved);
 
-  if (scope === "session") {
+  if (scope === "session" || resolvedTarget === undefined) {
     // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
     const path = resolution?.resolved;
     const session: SessionSkillChange = path === undefined ? { action: "remove", source } : { action: "add", path };
     return { exitCode: 0, lines: [], session };
   }
 
-  const resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir);
   const updated = resolution
     ? updatePersistedSkill(
         env,
@@ -1712,6 +1747,26 @@ function formatActiveSkillLines(
   return ["Active skills:", ...lines.slice(1), ...sessionLines];
 }
 
+function parseInteractiveSkillsArgs(text: string): string[] {
+  const body = text.slice("/skills".length).trim();
+  if (!body) return [];
+  const space = body.search(/\s/);
+  if (space === -1) return [body];
+  const command = body.slice(0, space);
+  const rest = body.slice(space).trim();
+  if (command === "add" || command === "remove") {
+    const scopeSuffix = /^(.*?)\s+(--(?:global|repo|directory|session))$/.exec(rest);
+    if (scopeSuffix?.[1] && scopeSuffix[2] && !/(?:^|\s)--/.test(scopeSuffix[1])) {
+      return [command, scopeSuffix[1], scopeSuffix[2]];
+    }
+    const scopePrefix = /^(--(?:global|repo|directory|session))\s+(.*)$/.exec(rest);
+    if (scopePrefix?.[1] && scopePrefix[2] && !/(?:^|\s)--/.test(scopePrefix[2])) {
+      return [command, scopePrefix[1], scopePrefix[2]];
+    }
+  }
+  return body.split(/\s+/).filter(Boolean);
+}
+
 /**
  * Runs the interactive `/skills` command.
  *
@@ -1724,7 +1779,7 @@ export async function handleSkillsInteractive(
   text: string,
   context: InteractiveSkillsContext,
 ): Promise<void> {
-  const args = text.slice("/skills".length).trim().split(/\s+/).filter(Boolean);
+  const args = parseInteractiveSkillsArgs(text);
   if (args.length === 1 && args[0] === "reload") {
     await context.reload();
     return;

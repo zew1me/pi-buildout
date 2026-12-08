@@ -547,6 +547,107 @@ test("repo removal distinguishes listed paths in different trust classes", async
   }
 });
 
+test("repo active and removal disambiguate colliding checkout-relative and anchored paths", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const relative = "./review notes";
+  const anchoredUrl = "file:///work/review%20notes";
+  const anchoredAbs = "/work/review notes";
+  const { env, store } = createEnvironment({
+    files: { "/work/review notes": "", "/work/sub": "" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+  });
+  env.path.resolve = posix.resolve;
+  env.path.relative = posix.relative;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+
+  for (const [anchored, cliExpected] of [
+    [anchoredUrl, anchoredUrl],
+    [anchoredAbs, anchoredAbs],
+  ]) {
+    const reset = () => store.set(config, JSON.stringify({ [key]: { enabled: [relative, anchored] } }));
+
+    // Outside session mode (CLI): each listed operand removes only its own trust class.
+    reset();
+    const cliOptions = { cwd: "/work/sub", agentDir: "/agent" };
+    const cliActive = await runSkillsCommand(env, ["active"], cliOptions);
+    assert.deepEqual(cliActive.lines, ["Active skills:", "  repo: ./../review notes", `  repo: ${cliExpected}`]);
+    for (const [line, remaining] of [
+      [cliActive.lines[1] ?? "", anchored],
+      [cliActive.lines[2] ?? "", relative],
+    ]) {
+      reset();
+      assert.ok(line && remaining);
+      const operand = line.trim().slice("repo: ".length);
+      const removed = await runSkillsCommand(env, ["remove", operand, "--repo"], cliOptions);
+      assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+      assert.deepEqual(readStored(store, config)[key].enabled, [remaining]);
+    }
+
+    // Inside session mode (/skills): each listed operand round-trips through interactive removal.
+    reset();
+    const { context, calls } = createInteractiveContext(env);
+    context.cwd = "/work/sub";
+    await handleSkillsInteractive(env, "/skills active", context);
+    const lines = calls.output[0]?.split("\n") ?? [];
+    assert.deepEqual(lines, ["Active skills:", "  repo: ./../review notes", `  repo: ${anchoredUrl}`]);
+    for (const [line, remaining] of [
+      [lines[1] ?? "", anchored],
+      [lines[2] ?? "", relative],
+    ]) {
+      reset();
+      assert.ok(line && remaining);
+      calls.warnings.length = 0;
+      const operand = line.trim().slice("repo: ".length);
+      await handleSkillsInteractive(env, `/skills remove ${operand} --repo`, context);
+      assert.deepEqual(calls.warnings, []);
+      assert.deepEqual(readStored(store, config)[key].enabled, [remaining]);
+    }
+  }
+});
+
+test("directory add captures its target before catalog lookup even if a parent checkout appears", async () => {
+  /** @type {Record<string, string>} */
+  const git = {};
+  const { env, store } = createEnvironment({
+    files: { "/work": "", "/work/sub": "", "/pkg/alpha/SKILL.md": "" },
+    git,
+  });
+  env.resolvePackageResources = async () => {
+    git["rev-parse --show-toplevel"] = "/work";
+    return {
+      skills: [{ path: "/pkg/alpha/SKILL.md", enabled: true, metadata: { origin: "package", source: "npm:test" } }],
+    };
+  };
+  env.loadSkills = () => ({
+    skills: [{ name: "alpha", description: "First", filePath: "/pkg/alpha/SKILL.md" }],
+  });
+
+  const result = await runSkillsCommand(env, ["add", "alpha", "--directory"], {
+    cwd: "/work/sub",
+    agentDir: "/agent",
+  });
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {
+    "/work/sub": { enabled: ["alpha"] },
+  });
+
+  // If the captured invocation directory disappears during catalog lookup, the lock-time check still blocks it.
+  delete git["rev-parse --show-toplevel"];
+  env.resolvePackageResources = async () => {
+    store.delete("/work/sub");
+    return {
+      skills: [{ path: "/pkg/alpha/SKILL.md", enabled: true, metadata: { origin: "package", source: "npm:test" } }],
+    };
+  };
+  const missing = await runSkillsCommand(env, ["add", "alpha", "--directory"], {
+    cwd: "/work/sub",
+    agentDir: "/agent",
+  });
+  assert.equal(missing.exitCode, 1);
+  assert.match(missing.lines.join("\n"), /Directory scope base is unavailable: \/work\/sub/);
+});
+
 test("worktrees of one repository share repository entries but keep separate directory entries", () => {
   const { env, store } = createEnvironment({ files: { "/home/dev/app": "", "/home/dev/worktrees/feature": "" } });
   withCheckouts(env, {
