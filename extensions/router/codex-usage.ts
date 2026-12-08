@@ -9,6 +9,11 @@ import { StoredLogin } from "./stored-login.ts";
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 /** A token this close to expiry is not forwarded; Pi refreshes the login when a model request needs it. */
 const EXPIRY_MARGIN_MS = 60_000;
+/**
+ * Reset assumed for a blocked account whose response carries no window. Short, so a temporary block expires quickly
+ * instead of pinning the route away for the whole window.
+ */
+const BLOCKED_RESET_MS = 60_000;
 
 export const CODEX_PROVIDER = "openai-codex";
 
@@ -66,13 +71,14 @@ function parseWindow(value: unknown, now: number): Snapshot | null | undefined {
 
 function parseUsage(value: unknown, now: number): Snapshot | undefined {
   const limit = object(object(value).rate_limit);
+  // A blocked account is fully used even when the plan carries no windows to measure.
+  const blocked = limit.allowed === false || limit.limit_reached === true;
   const windows = [parseWindow(limit.primary_window, now), parseWindow(limit.secondary_window, now)];
   // A window may be absent, but a malformed one could hide an exhausted limit.
   if (windows.includes(undefined)) return;
   const present = windows.filter((window): window is Snapshot => window != null);
-  if (present.length === 0) return;
+  if (present.length === 0) return blocked ? { fraction: 1, resetAt: now + BLOCKED_RESET_MS } : undefined;
   // Windows are read by their own limits, not by position: plans differ in which windows they enforce.
-  const blocked = limit.allowed === false || limit.limit_reached === true;
   return {
     fraction: blocked ? 1 : Math.max(...present.map((window) => window.fraction)),
     resetAt: Math.min(...present.map((window) => window.resetAt)),
@@ -91,6 +97,12 @@ export class CodexUsage extends UsagePoller<CodexCredential> {
   protected identity({ accountId }: CodexCredential): string {
     return accountId;
   }
+
+  /**
+   * The Codex meter is undocumented and can change without notice. Any failed poll discards its sample so a stale
+   * reading never stands in for a limit the local ledger cannot see. Go keeps its retention behavior.
+   */
+  protected override readonly clearOnPollFailure = true;
 
   protected parse(value: unknown, now: number): Snapshot | undefined {
     return parseUsage(value, now);

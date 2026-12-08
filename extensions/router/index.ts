@@ -148,8 +148,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       codexLogin.reject(credential);
     },
   });
+  // A file change is usually Pi rotating the same account's token. That must not drop a still-valid sample;
+  // the poller identifies by account id, so a logout or account change still clears it in acceptCredential.
+  // Explicit stop() calls on disabling routing, switching models and shutdown are unchanged.
   const codexLogin = new CodexLogin(agentDir, () => {
-    codexUsage.stop();
+    // Intentionally no stop(): see above.
   });
 
   let config: RouterConfig = loadConfig({

@@ -54,6 +54,8 @@ export abstract class UsagePoller<Credential> {
   }
 
   protected abstract readonly url: string;
+  /** When true, a failed poll drops the cached sample. Codex opts in; Go keeps its sample across a failure. */
+  protected readonly clearOnPollFailure: boolean = false;
   protected abstract requestHeaders(credential: Credential): Record<string, string>;
   /** Stable text that changes whenever the credential does. It is hashed, never stored. */
   protected abstract identity(credential: Credential): string;
@@ -99,6 +101,8 @@ export abstract class UsagePoller<Credential> {
       if (response.status === 401 || response.status === 403) {
         this.snapshot = undefined;
         this.options.onAuthRejected?.(credential);
+      } else if (this.clearOnPollFailure) {
+        this.snapshot = undefined;
       }
       return;
     }
@@ -106,7 +110,10 @@ export abstract class UsagePoller<Credential> {
     signal.throwIfAborted();
     const sampledAt = this.options.now();
     const snapshot = this.parse(value, sampledAt);
-    if (!snapshot) return;
+    if (!snapshot) {
+      if (this.clearOnPollFailure) this.snapshot = undefined;
+      return;
+    }
     this.snapshot = { ...snapshot, validUntil: Math.min(snapshot.resetAt, sampledAt + 2 * intervalMs) };
     this.nextPollAt = Math.min(this.nextPollAt, snapshot.resetAt);
   }
@@ -125,6 +132,7 @@ export abstract class UsagePoller<Credential> {
       await Promise.race([this.poll(intervalMs, credential, signal), abortReason(signal)]);
     } catch {
       // Do not log credentials, response bodies or account data. The local ledger remains available.
+      if (this.clearOnPollFailure) this.snapshot = undefined;
     } finally {
       if (this.request === request) this.request = undefined;
     }

@@ -84,7 +84,6 @@ test("clamps an over-100 percentage", async () => {
 });
 
 for (const [name, rateLimit] of /** @type {[string, Record<string, unknown>][]} */ ([
-  ["no windows", { primary_window: null, secondary_window: null }],
   ["a malformed window beside a healthy one", { primary_window: { used_percent: "high" } }],
   ["a negative percentage", { primary_window: window(-1) }],
   ["a window that already reset", { secondary_window: window(10, -1_000) }],
@@ -98,6 +97,21 @@ for (const [name, rateLimit] of /** @type {[string, Record<string, unknown>][]} 
 test("rejects a body without rate limits", async () => {
   assert.equal(await sample({ plan_type: "plus" }), undefined);
   assert.equal(await sample("nope"), undefined);
+});
+
+test("an unblocked response with no windows stays rejected", async () => {
+  assert.equal(await sample(usage({ primary_window: null, secondary_window: null })), undefined);
+});
+
+test("a blocked response with no windows is exhausted, with a bounded reset rather than Infinity", async () => {
+  for (const blocked of [{ allowed: false }, { limit_reached: true }]) {
+    const poll = new CodexUsage({
+      now: () => NOW,
+      fetch: async () => Response.json(usage({ ...blocked, primary_window: null, secondary_window: null })),
+    });
+    await poll.refresh(INTERVAL, CREDENTIAL);
+    assert.equal(poll.fraction(CREDENTIAL), 1);
+  }
 });
 
 test("expires at the earliest reset, and a failed or rejected poll keeps the local ledger in charge", async () => {
@@ -134,6 +148,31 @@ test("expires at the earliest reset, and a failed or rejected poll keeps the loc
   await poll.refresh(INTERVAL, CREDENTIAL);
   assert.equal(poll.fraction(CREDENTIAL), undefined);
   assert.deepEqual(rejected, [CREDENTIAL]);
+});
+
+test("any failed poll clears a live sample, unlike Go", async () => {
+  for (const [name, failure] of /** @type {[string, () => Response | Error][]} */ ([
+    ["a malformed body", () => Response.json({ plan_type: "plus" })],
+    ["a non-auth error status", () => new Response("oops", { status: 500 })],
+    ["a network failure", () => new Error("offline")],
+  ])) {
+    let now = NOW;
+    /** @type {Response | Error} */
+    let next = Response.json(usage());
+    const poll = new CodexUsage({
+      now: () => now,
+      fetch: async () => {
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    });
+    await poll.refresh(INTERVAL, CREDENTIAL);
+    assert.equal(poll.fraction(CREDENTIAL), 0.77, name);
+    now += INTERVAL;
+    next = failure();
+    await poll.refresh(INTERVAL, CREDENTIAL);
+    assert.equal(poll.fraction(CREDENTIAL), undefined, name);
+  }
 });
 
 test("a rotated token for the same account keeps the sample; a different account drops it", async () => {
