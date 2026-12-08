@@ -453,7 +453,7 @@ test("adding a Markdown alias preserves a saved variable that can resolve differ
   });
   env.fs.isDirectory = () => false;
   env.fs.realpathSync = (path) => (path === alias ? target : path);
-  const options = { cwd: "/work", agentDir: "/agent", resolveResourcePath: (path) => path };
+  const options = { cwd: "/work", agentDir: "/agent", resolveResourcePath: String };
   assert.equal(updatePersistedSkill(env, "add", alias, "global", options), true);
   assert.deepEqual(readStored(store, config).enabled, ["$SKILL_PATH", alias]);
   assert.deepEqual((await resolveActiveSkillPaths(env, options)).paths, [alias]);
