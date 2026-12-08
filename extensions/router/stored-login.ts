@@ -7,7 +7,8 @@ const AUTH_FILE = "auth.json";
 
 /**
  * A per-router raw login cache for one `auth.json` entry. Filesystem changes invalidate the credential and its quota
- * sample together. `extract` parses the file and returns a credential only when it is safe to forward.
+ * sample together by default; subclasses can override `onFileChange` to reload in place when token rotation should not
+ * drop a still-valid sample. `extract` parses the file and returns a credential only when it is safe to forward.
  */
 export class StoredLogin<Credential> {
   private watcher: FSWatcher | undefined;
@@ -17,6 +18,7 @@ export class StoredLogin<Credential> {
   private cached: Credential | undefined;
   private readonly agentDir: string;
   private readonly onInvalidate: () => void;
+  private readonly onReload: (() => void) | undefined;
   private readonly extract: (contents: string) => Credential | undefined;
   private readonly same: (a: Credential, b: Credential) => boolean;
 
@@ -25,9 +27,11 @@ export class StoredLogin<Credential> {
     onInvalidate: () => void,
     extract: (contents: string) => Credential | undefined,
     same: (a: Credential, b: Credential) => boolean = Object.is,
+    onReload?: () => void,
   ) {
     this.agentDir = agentDir;
     this.onInvalidate = onInvalidate;
+    this.onReload = onReload;
     this.extract = extract;
     this.same = same;
   }
@@ -56,6 +60,19 @@ export class StoredLogin<Credential> {
     this.invalidate();
   }
 
+  /** Handles a watched `auth.json` change. Defaults to dropping the cached credential and notifying `onInvalidate`. */
+  protected onFileChange(): void {
+    this.invalidate();
+  }
+
+  /** Re-reads `auth.json` without transiently clearing the previous credential while the read is in flight. */
+  protected reload(): void {
+    this.generation++;
+    this.loaded = false;
+    this.load = undefined;
+    void this.refresh();
+  }
+
   private invalidate(): void {
     this.generation++;
     this.cached = undefined;
@@ -68,7 +85,7 @@ export class StoredLogin<Credential> {
     try {
       // Watch the directory, not the inode: Pi can replace auth.json atomically.
       const watcher = watch(this.agentDir, { persistent: false }, (_event, name) => {
-        if (this.watcher === watcher && (name === AUTH_FILE || name === null)) this.invalidate();
+        if (this.watcher === watcher && (name === AUTH_FILE || name === null)) this.onFileChange();
       });
       watcher.on("error", () => {
         if (this.watcher === watcher) this.stop();
@@ -87,16 +104,16 @@ export class StoredLogin<Credential> {
   }
 
   private async read(generation: number): Promise<void> {
+    let credential: Credential | undefined;
     try {
-      const credential = this.extract(await readFile(join(this.agentDir, AUTH_FILE), "utf8"));
-      if (generation === this.generation) this.cached = credential;
+      credential = this.extract(await readFile(join(this.agentDir, AUTH_FILE), "utf8"));
     } catch {
       // No raw credential data or filesystem errors are logged.
-    } finally {
-      if (generation === this.generation) {
-        this.loaded = true;
-        this.load = undefined;
-      }
     }
+    if (generation !== this.generation) return;
+    this.cached = credential;
+    this.loaded = true;
+    this.load = undefined;
+    this.onReload?.();
   }
 }

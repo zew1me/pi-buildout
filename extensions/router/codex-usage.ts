@@ -47,8 +47,13 @@ function storedCodexCredential(contents: string): CodexCredential | undefined {
 
 /** The ChatGPT login Pi stored for `openai-codex`. Pi refreshes it in place; this never refreshes or writes it. */
 export class CodexLogin extends StoredLogin<CodexCredential> {
-  constructor(agentDir: string, onInvalidate: () => void) {
-    super(agentDir, onInvalidate, storedCodexCredential, (a, b) => a.token === b.token);
+  constructor(agentDir: string, onInvalidate: () => void, onReload?: () => void) {
+    super(agentDir, onInvalidate, storedCodexCredential, (a, b) => a.token === b.token, onReload);
+  }
+
+  /** Reload in place so rotating the same account's token does not transiently clear the cached credential. */
+  protected override onFileChange(): void {
+    this.reload();
   }
 
   /** A credential that is not about to expire. */

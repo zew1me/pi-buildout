@@ -359,6 +359,53 @@ describe("router extension", () => {
     const next = await h.route({ reason: "user", messages: h.user("go ahead"), state: incumbent.state });
     assert.notEqual(next.model.provider, "openai-codex");
     assert.equal(h.credentialCalls, 0);
+
+    // Rotating the token for the same account keeps the live sample in /route status and on continue turns.
+    const replaceLogin = (/** @type {string} */ access, accountId = "acct-1") => {
+      const tmp = join(agentDir, "auth.json.tmp");
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          "openai-codex": { type: "oauth", access, refresh: "r", expires: now + 3_600_000, accountId },
+        }),
+      );
+      renameSync(tmp, join(agentDir, "auth.json"));
+    };
+    const hasCodexStatus = async () => {
+      await h.command().handler("status", h.ctx);
+      return expected.test(h.notes.at(-1));
+    };
+    const waitForStatus = async (/** @type {boolean} */ present) => {
+      for (let attempt = 0; attempt < 100 && (await hasCodexStatus()) !== present; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(await hasCodexStatus(), present);
+    };
+    replaceLogin("second-token", "acct-1");
+    assert.equal(await hasCodexStatus(), true);
+    const rotated = await h.route({ reason: "user", messages: h.user("keep going"), state: incumbent.state });
+    assert.notEqual(rotated.model.provider, "openai-codex");
+
+    // Once the watcher reloads the rotated token and the poll interval passes, the next poll sends it.
+    let rotatedRequest;
+    for (let attempt = 0; attempt < 100 && !rotatedRequest; attempt++) {
+      now += 60_000;
+      await h.fire("input", { text: "check again" });
+      for (const request of requests.slice(answered)) {
+        if (request.authorization === "Bearer second-token") rotatedRequest = request;
+        else request.respond(exhausted());
+      }
+      answered = requests.length;
+      if (!rotatedRequest) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(rotatedRequest);
+    assert.equal(rotatedRequest.account, "acct-1");
+    rotatedRequest.respond(exhausted());
+    await waitForStatus(true);
+
+    // Switching to a different account drops the previous account's sample.
+    replaceLogin("other-token", "acct-2");
+    await waitForStatus(false);
   });
 
   it("does not poll the ChatGPT login without the opt-in, for an expired token, or for another auth source", async (t) => {
