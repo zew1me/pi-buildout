@@ -854,11 +854,11 @@ test(
         };
         const configPath = join(agentDir, scope === "directory" ? "directory-skills.json" : "repo-skills.json");
         const config = async () => JSON.parse(await readFile(configPath, "utf8"));
-        const reload = async (projectTrusted) => {
+        const reload = async (projectTrusted, checkout = cwd) => {
           const loader = new DefaultResourceLoader({
-            cwd,
+            cwd: checkout,
             agentDir,
-            settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
+            settingsManager: SettingsManager.create(checkout, agentDir, { projectTrusted }),
           });
           await loader.reload();
           return loader.getSkills();
@@ -880,15 +880,24 @@ test(
         await run("add", "./other.md");
         assert.deepEqual((await config())[key].enabled, ["./review.md"]);
 
-        // An older build could have stored the canonical spelling. Re-add must replace it, not shadow the alias.
+        // Another checkout can use the original spelling even when it is not a loadable file here.
+        const otherCheckout = join(dirname(cwd), "other-checkout");
+        const otherSkill = join(otherCheckout, "review.txt", "SKILL.md");
+        const skillFiles = async (checkout) => (await reload(true, checkout)).skills.map(({ filePath }) => filePath);
         await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
-        assert.deepEqual((await reload(true)).skills, []);
+        assert.deepEqual(await skillFiles(cwd), []);
+        if (scope === "repo") {
+          await mkdir(dirname(otherSkill), { recursive: true });
+          await runGit(otherCheckout, ["init", "--quiet", "--template="]);
+          await runGit(otherCheckout, ["remote", "add", "origin", "https://example.com/org/aliases.git"]);
+          await copyFile(target, otherSkill);
+          assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
+        }
         await run("add", "./review.md");
-        assert.deepEqual((await config())[key].enabled, ["./review.md"]);
-        assert.deepEqual(
-          (await reload(true)).skills.map(({ filePath }) => filePath),
-          [join(cwd, "review.md")],
-        );
+        const expected = scope === "repo" ? ["./review.txt", "./review.md"] : ["./review.md"];
+        assert.deepEqual((await config())[key].enabled, expected);
+        assert.deepEqual(await skillFiles(cwd), [join(cwd, "review.md")]);
+        if (scope === "repo") assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
         await run("remove", "./review.txt");
         assert.deepEqual((await config())[key]?.enabled ?? [], []);
         assert.deepEqual((await reload(true)).skills, []);

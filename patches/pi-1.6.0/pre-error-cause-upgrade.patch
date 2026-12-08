@@ -29,7 +29,7 @@ index 7fb431e..6d06fff 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index dc70fae..06c934c 100644
+index dc70fae..41b9440 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -19,7 +19,9 @@ function readJson(env, path) {
@@ -545,7 +545,7 @@ index dc70fae..06c934c 100644
      return {
          type: "warning",
          message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-@@ -295,75 +618,168 @@ function containsSkills(env, path, options) {
+@@ -295,75 +618,170 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -664,8 +664,10 @@ index dc70fae..06c934c 100644
 +            return undefined;
 +        if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md"))
 +            return "same";
-+        // A saved variable can point to a different skill on the next reload. Prefer the alias only at load time.
-+        return stored.search(environmentVariableReference) === -1 ? "non-markdown" : undefined;
++        // Variable-based and checkout-relative repo entries can point to a different skill in another context.
++        if (checkoutRelative || stored.search(environmentVariableReference) !== -1)
++            return undefined;
++        return "non-markdown";
      };
 -    // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
 -    const { resolvedPath } = options;
@@ -758,7 +760,7 @@ index dc70fae..06c934c 100644
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -376,30 +792,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -376,30 +794,66 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -841,7 +843,7 @@ index dc70fae..06c934c 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -447,7 +899,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -447,7 +901,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -851,7 +853,7 @@ index dc70fae..06c934c 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -462,7 +915,7 @@ function commandName(allowSession = false) {
+@@ -462,7 +917,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -860,7 +862,7 @@ index dc70fae..06c934c 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -476,12 +929,64 @@ export function usage(allowSession = false) {
+@@ -476,12 +931,64 @@ export function usage(allowSession = false) {
  function runActiveCommand(env, rest, surface, options) {
      if (rest.length !== 0)
          throw new Error(`Usage: ${surface} active`);
@@ -928,7 +930,7 @@ index dc70fae..06c934c 100644
          activeEntries: entries,
      };
  }
-@@ -500,50 +1005,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -500,50 +1007,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -1043,7 +1045,7 @@ index dc70fae..06c934c 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -567,83 +1108,110 @@ export async function runSkillsCommand(env, args, options) {
+@@ -567,83 +1110,110 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1204,7 +1206,7 @@ index dc70fae..06c934c 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -660,33 +1228,39 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -660,33 +1230,39 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -1258,7 +1260,7 @@ index dc70fae..06c934c 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -694,17 +1268,20 @@ function applySessionSkillChange(env, session, context) {
+@@ -694,17 +1270,20 @@ function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1288,7 +1290,7 @@ index dc70fae..06c934c 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -733,7 +1310,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -733,7 +1312,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {

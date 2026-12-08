@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..06c934c
+index 0000000..41b9440
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1326 @@
+@@ -0,0 +1,1328 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -810,8 +810,10 @@ index 0000000..06c934c
 +            return undefined;
 +        if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md"))
 +            return "same";
-+        // A saved variable can point to a different skill on the next reload. Prefer the alias only at load time.
-+        return stored.search(environmentVariableReference) === -1 ? "non-markdown" : undefined;
++        // Variable-based and checkout-relative repo entries can point to a different skill in another context.
++        if (checkoutRelative || stored.search(environmentVariableReference) !== -1)
++            return undefined;
++        return "non-markdown";
 +    };
 +    return withSkillConfigLock(env, path, () => {
 +        rejectRedirectedRemovalBase(env, action, scope, location.key);
