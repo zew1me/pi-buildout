@@ -962,9 +962,9 @@ function updatePersistedSkillByKey(
     if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored) !== checkoutRelative) return undefined;
     const identity = persistedIdentity(env, stored, context, comparison);
     if (persistedKey(identity) !== key) return undefined;
-    return needsMarkdownSpelling && typeof identity === "object" && !identity.path.endsWith(".md")
-      ? "non-markdown"
-      : "same";
+    if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md")) return "same";
+    // A saved variable can point to a different skill on the next reload. Prefer the alias only at load time.
+    return stored.search(environmentVariableReference) === -1 ? "non-markdown" : undefined;
   };
 
   return withSkillConfigLock(env, path, () => {

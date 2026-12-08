@@ -442,6 +442,26 @@ test("updatePersistedSkill adds, deduplicates, and removes global entries", () =
   assert.equal(updatePersistedSkill(env, "remove", "absent", "global", options), false);
 });
 
+test("adding a Markdown alias preserves a saved variable that can resolve differently on reload", async () => {
+  const config = "/agent/skills.json";
+  const alias = "/opt/review.md";
+  const target = "/opt/review.txt";
+  const variables = { SKILL_PATH: target };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: ["$SKILL_PATH"] }), [alias]: "", [target]: "", "/opt/other.md": "" },
+    variables,
+  });
+  env.fs.isDirectory = () => false;
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  const options = { cwd: "/work", agentDir: "/agent", resolveResourcePath: (path) => path };
+  assert.equal(updatePersistedSkill(env, "add", alias, "global", options), true);
+  assert.deepEqual(readStored(store, config).enabled, ["$SKILL_PATH", alias]);
+  assert.deepEqual((await resolveActiveSkillPaths(env, options)).paths, [alias]);
+
+  variables.SKILL_PATH = "/opt/other.md";
+  assert.deepEqual((await resolveActiveSkillPaths(env, options)).paths, ["/opt/other.md", alias]);
+});
+
 test("updatePersistedSkill scopes repository entries under the normalized repo key", () => {
   const { env, store } = createEnvironment({
     git: { "rev-parse --show-toplevel": "/work", "remote get-url upstream": "git@github.com:team/repo.git" },
