@@ -1,8 +1,8 @@
 # `router/auto`
 
-A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, and OpenAI.
-Select it with `/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or
-later.
+A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, OpenAI,
+Claude (through the `claude-bridge` provider) and Gemini (through the `antigravity` provider). Select it with
+`/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or later.
 
 ## How it decides
 
@@ -35,13 +35,19 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
 5. **Candidate order.** Prefer the archetype's inclusive range in its tier. If the band has no eligible route, try
    routes at or above its minimum before going below it. Within those choices a candidate ranks by `base × multiplier`.
    Inside the archetype's band, a scored route with a [cost weight](#artificial-analysis-cost-weights) uses
-   `weight ^ costExponent` as its base. The global default is 0.5, so each doubling of cost per task costs about the
-   same as 55 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
+   `weight ^ costExponent` as its base. The global default is 0.15, so each doubling of cost per task costs about the
+   same as 29 % quota use. `light_edit` uses 0.05, so cheaper routes hold only a slight edge. Unweighted routes and
    out-of-band fallbacks use `1 / position`; built-in tiers are ordered by ascending relative intelligence. The quota
    multiplier is `exp(-0.25 · f / (0.98 - f))` for used fraction `f`: 1 when unused, about 0.77 at 50 %, 0.33 at 80 %
    and 0.06 at 90 %, approaching 0 asymptotically at 98 %. Candidates without credentials, in cooldown, at or past 98 %
    of quota, too small for the context, without image input when needed, or without the scored effort in Pi's model
-   catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score.
+   catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score. **Ties
+   go to the maker's own service.** Every provider is tagged `direct` (the maker's own subscription or API:
+   `openai-codex`, `openai`, `claude-bridge`, `antigravity`) or `reseller` (a gateway serving other makers' models:
+   `opencode-go`, `opencode`). When two candidates in a tier score exactly the same after the quota multiplier, a
+   `direct` route is chosen over a provider with no tag, and that over a `reseller`; the configured order breaks any
+   remaining tie. This is only a tie-break: a better cost weight or quota multiplier still wins, and it applies in every
+   tier and archetype. Set your own tags with `providerKinds` in `router.json`.
 
 | Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
 | ------------ | ------ | ---------------------------------- | --------------------- |
@@ -159,6 +165,8 @@ again.
 - `openai-codex`: `/login` with a ChatGPT account (baseline, Codex models and the Luna chat classifier).
 - OpenCode: set `OPENCODE_API_KEY`, or log in to **both** `opencode` and `opencode-go`. The same key serves OpenCode Go
   models and the free Jev classifier, which Pi lists under the `opencode` provider.
+- `claude-bridge` and `antigravity`: are provided by their own Pi extensions; without credentials their routes are
+  skipped.
 - `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
@@ -192,16 +200,47 @@ values weigh cost more heavily, and an archetype's own `costExponent` overrides 
 or unreadable snapshot also falls back to position order.
 
 A pricier route on another provider wins once the cheaper route's quota multiplier falls below `weight ^ exponent`. This
-table assumes the 2026-12-05 snapshot, an unused opencode-go, and configured openai-codex budgets (see
-[Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used.
+table assumes the 2026-12-06 snapshot, every non-Codex provider unused, and configured openai-codex budgets (see
+[Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used. It was computed by
+scanning Codex use against the shipped routes; the tests assert its shape (the crossover exists, stays crossed, and
+`light_edit` crosses before `standard`), not these figures.
 
-| Band         | Exponent | First non-Codex route (weight)      | Takes over at Codex use        |
-| ------------ | -------- | ----------------------------------- | ------------------------------ |
-| `light_edit` | 0.05     | `opencode-go/kimi-k3.1-pro` (1/8)   | ~29 %                          |
-| `standard`   | 0.5      | `opencode-go/gemini-4-argon` (1/16) | ~83 %                          |
-| `deep`       | 0.5      | `opencode/claude-fable-5-2` (1/32)  | ~86 %                          |
-| `trivial`    | 0.5      | `opencode-go/claude-haiku-5-5` (1)  | any recorded use (tie on cost) |
-| `review`     | 0.5      | none in band                        | only when Codex is ineligible  |
+| Band         | Exponent | First non-Codex route (weight)             | Takes over at Codex use        |
+| ------------ | -------- | ------------------------------------------ | ------------------------------ |
+| `light_edit` | 0.05     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~21 %                          |
+| `standard`   | 0.15     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~45 %                          |
+| `review`     | 0.15     | `antigravity/gemini-4-neon:medium` (1/4)   | ~45 %                          |
+| `deep`       | 0.15     | `antigravity/gemini-4-neon:high` (1/4)     | ~45 %                          |
+| `trivial`    | 0.15     | `opencode-go/gpt-6-luna:medium` (1)        | any recorded use (tie on cost) |
+
+Before the Claude and Gemini routes were added, `light_edit` handed over at ~29 % (Kimi K3.1 Pro, 1/8), `standard` at
+~83 % (Gemini 4 Argon, 1/16), `deep` at ~86 % (Fable, 1/32) and `review` had no non-Codex route. Gemini 4 Hydrogen and
+Neon carry higher cost weights (1/4) than those routes, so they take over sooner. The global exponent was also lowered
+from 0.5 to 0.15, which moves the `standard`, `review` and `deep` handover from ~72 % to ~45 %; `light_edit` has its own
+exponent and is unaffected. `claude-bridge` routes weigh 1/4 or less in every band and only win once cheaper routes are
+tapped out.
+
+## Built-in routes and exclusions
+
+Scores are Artificial Analysis Intelligence Index integers for the exact model and effort. Efforts follow what each
+provider accepts: Pi's catalog for `openai-codex`, `opencode-go`, `opencode` and (for `claude-bridge`) Anthropic's
+models, and the antigravity bridge's model list for `antigravity` (Hydrogen and Neon: low to xhigh; Carbon: low to
+high). Artificial Analysis' bare slug is the model's top effort. The route table has no copy of these scores in the
+tests: they check invariants (every provider has a quota group, every in-band route has a cost weight, no stale weights,
+efforts are supported, higher efforts never score lower).
+
+`claude-bridge` and `antigravity` have default quota groups so their usage is attributed, but no budgets or native usage
+polling yet (#134–#137).
+
+Scoped models that are deliberately **not** routed:
+
+| Model                                                     | Reason                                                                |
+| --------------------------------------------------------- | --------------------------------------------------------------------- |
+| `kimi-k3`, `claude-opus-4-6`                              | No Artificial Analysis Intelligence Index score to rank them by       |
+| `gemini-pro-orchestrator`, `gemini-pro-orchestrator-neon` | No score                                                              |
+| `opencode` free models, `*-contributor` models            | Free-tier or data-sharing terms are unsuitable for unattended routing |
+| `nemotron-3.5-*`, `minimax-m3`, `deepseek-v4-pro`         | Weak, and beaten by routed models at the same score                   |
+| `qwen3.8-flash`                                           | Artificial Analysis lists only `qwen3-8-flash-next`; unclear match    |
 
 ## Configuration
 
@@ -227,8 +266,9 @@ Invalid values are ignored with a warning. Tier lists replace the default list f
   "quotaGroups": {
     "opencode-go": { "providers": ["opencode-go"], "budgets": { "fiveHour": 300, "week": 3000 } }
   },
+  "providerKinds": { "my-gateway": "reseller" },
   "modelWeights": { "opencode-go/kimi-k3.1-pro": 3 },
-  "costExponent": 0.5
+  "costExponent": 0.15
 }
 ```
 

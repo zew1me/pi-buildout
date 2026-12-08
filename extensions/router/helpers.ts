@@ -75,6 +75,7 @@ export function buildCandidates(
         tier,
         index,
         eligible: exclusion === undefined,
+        ...(config.providerKinds[route.provider] && { kind: config.providerKinds[route.provider] }),
         ...(exclusion ? { exclusion } : {}),
         multiplier: quotaMultiplier(fraction),
         price: {
