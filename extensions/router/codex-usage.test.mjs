@@ -225,6 +225,36 @@ test("does not poll when disabled or without a credential, and never reveals a s
   assert.equal(poll.fraction(CREDENTIAL), undefined);
 });
 
+test("keeps its sample through the margin before a login expires, without polling with that login", async () => {
+  let calls = 0;
+  let now = NOW;
+  let authorization = "";
+  const poll = new CodexUsage({
+    now: () => now,
+    fetch: async (_url, options) => {
+      calls++;
+      authorization = new Headers(options?.headers).get("Authorization") ?? "";
+      return Response.json(usage());
+    },
+  });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(poll.fraction(CREDENTIAL), 0.77);
+
+  // Inside the margin the login is not used to poll, but its sample for the same account stays valid.
+  now = NOW + 90_000;
+  const nearExpiry = { ...CREDENTIAL, expiresAt: now + 30_000 };
+  await poll.refresh(INTERVAL, nearExpiry);
+  assert.equal(calls, 1);
+  assert.equal(poll.fraction(nearExpiry), 0.77);
+
+  // The rotated token is used for the next poll, and the sample is kept across the rotation.
+  const rotated = { ...CREDENTIAL, token: "rotated-token", expiresAt: now + 3_600_000 };
+  await poll.refresh(INTERVAL, rotated);
+  assert.equal(calls, 2);
+  assert.equal(authorization, "Bearer rotated-token");
+  assert.equal(poll.fraction(rotated), 0.77);
+});
+
 /** @param {Record<string, unknown>} entry @param {import("node:test").TestContext} t */
 async function loginFor(entry, t) {
   const dir = await mkdtemp(join(tmpdir(), "router-codex-login-"));
@@ -246,11 +276,9 @@ const OAUTH = {
   accountId: "acct-1",
 };
 
-test("reads a stored OAuth login and withholds it when it is about to expire", async (t) => {
+test("reads a stored OAuth login", async (t) => {
   const login = await loginFor(OAUTH, t);
-  assert.deepEqual(login.usable(NOW), { token: "header.payload.sig", accountId: "acct-1", expiresAt: OAUTH.expires });
-  assert.equal(login.usable(OAUTH.expires - 30_000), undefined);
-  assert.equal(login.usable(OAUTH.expires + 1), undefined);
+  assert.deepEqual(login.current(), { token: "header.payload.sig", accountId: "acct-1", expiresAt: OAUTH.expires });
 });
 
 for (const [name, entry] of /** @type {[string, Record<string, unknown>][]} */ ([
@@ -263,19 +291,19 @@ for (const [name, entry] of /** @type {[string, Record<string, unknown>][]} */ (
   ["a non-numeric expiry", { ...OAUTH, expires: "soon" }],
 ])) {
   test(`ignores ${name}`, async (t) => {
-    assert.equal((await loginFor(entry, t)).usable(NOW), undefined);
+    assert.equal((await loginFor(entry, t)).current(), undefined);
   });
 }
 
 test("does not reuse a rejected token until the login file is read again", async (t) => {
   const login = await loginFor(OAUTH, t);
-  const credential = login.usable(NOW);
+  const credential = login.current();
   assert.ok(credential);
   login.reject({ ...credential, token: "other" });
-  assert.ok(login.usable(NOW));
+  assert.ok(login.current());
   login.reject(credential);
-  assert.equal(login.usable(NOW), undefined);
+  assert.equal(login.current(), undefined);
   login.stop();
   await login.refresh();
-  assert.ok(login.usable(NOW));
+  assert.ok(login.current());
 });

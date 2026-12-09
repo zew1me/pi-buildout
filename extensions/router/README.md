@@ -120,7 +120,8 @@ failure silently falls back to the local ledger. It does not need an API key; it
 - Same lifecycle as Go: prompt-driven, memory-only, throttled, expiring at the earliest reset or after two intervals.
   Unlike Go, any failed poll clears the sample, including a rejected token (401/403). It is also cleared on a changed
   account, switching away from `router/auto`, or shutdown. A token rotation for the same account keeps a still-valid
-  sample. Set `codexUsagePollMs` in `router.json` (default `60000`, minimum `10000`, `0` to disable).
+  sample. Within a minute of the login's expiry no poll is sent with it, but the sample is kept. Set `codexUsagePollMs`
+  in `router.json` (default `60000`, minimum `10000`, `0` to disable).
 - A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
   observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
 

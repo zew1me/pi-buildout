@@ -54,6 +54,11 @@ export class OpenCodeUsage extends UsagePoller<string> {
     return key;
   }
 
+  /** An API key does not expire. */
+  protected pollableUntil(): number {
+    return Number.POSITIVE_INFINITY;
+  }
+
   protected parse(value: unknown, now: number): Snapshot | undefined {
     return parseUsage(value, now);
   }

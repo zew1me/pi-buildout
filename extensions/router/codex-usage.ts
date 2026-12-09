@@ -7,7 +7,7 @@ import { StoredLogin } from "./stored-login.ts";
  * without notice, so every failure leaves the local ledger in charge.
  */
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-/** A token this close to expiry is not forwarded; Pi refreshes the login when a model request needs it. */
+/** A login this close to expiry is not used to poll; Pi refreshes it when a model request needs it. */
 const EXPIRY_MARGIN_MS = 60_000;
 /**
  * Reset assumed for a blocked account whose response carries no window. Short, so a temporary block expires quickly
@@ -56,10 +56,9 @@ export class CodexLogin extends StoredLogin<CodexCredential> {
     this.reload();
   }
 
-  /** A credential that is not about to expire. */
-  usable(now: number): CodexCredential | undefined {
-    const { credential } = this;
-    return credential && credential.expiresAt - EXPIRY_MARGIN_MS > now ? credential : undefined;
+  /** The stored login, even one about to expire: `CodexUsage` decides when it may poll, and keeps its sample. */
+  current(): CodexCredential | undefined {
+    return this.credential;
   }
 }
 
@@ -101,6 +100,11 @@ export class CodexUsage extends UsagePoller<CodexCredential> {
   /** The account, not the token: Pi rotates the token, which must not discard a still-valid sample. */
   protected identity({ accountId }: CodexCredential): string {
     return accountId;
+  }
+
+  /** Polls stop inside the margin before expiry, when Pi refreshes the login on use. */
+  protected pollableUntil({ expiresAt }: CodexCredential): number {
+    return expiresAt - EXPIRY_MARGIN_MS;
   }
 
   /**

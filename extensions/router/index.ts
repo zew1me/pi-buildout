@@ -157,7 +157,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       codexUsage.stop();
     },
     () => {
-      codexUsage.fraction(codexLogin.usable(now()));
+      codexUsage.fraction(codexLogin.current());
     },
   );
 
@@ -331,7 +331,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   function nativeCodexCredential(ctx: ExtensionContext): CodexCredential | undefined {
-    return nativeCodexAuth(ctx) ? codexLogin.usable(now()) : undefined;
+    return nativeCodexAuth(ctx) ? codexLogin.current() : undefined;
   }
 
   function refreshCodexUsage(ctx: ExtensionContext, allowRead = true): void {
@@ -344,7 +344,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const generation = sessionGeneration;
     void codexLogin.refresh().then(() => {
       if (generation === sessionGeneration && nativeCodexAuth(ctx)) {
-        void codexUsage.refresh(config.codexUsagePollMs, codexLogin.usable(now()));
+        void codexUsage.refresh(config.codexUsagePollMs, codexLogin.current());
       }
     });
   }

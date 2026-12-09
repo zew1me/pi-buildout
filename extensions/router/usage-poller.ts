@@ -61,6 +61,8 @@ export abstract class UsagePoller<Credential> {
   protected abstract identity(credential: Credential): string;
   /** Every meter the response reports must parse, or the whole sample is rejected: a partial one could hide a limit. */
   protected abstract parse(value: unknown, now: number): Snapshot | undefined;
+  /** The last instant a credential may be used to poll; the sample for its identity is kept regardless. */
+  protected abstract pollableUntil(credential: Credential): number;
 
   fraction(credential: Credential | undefined): number | undefined {
     this.acceptCredential(credential);
@@ -124,7 +126,9 @@ export abstract class UsagePoller<Credential> {
       return;
     }
     this.acceptCredential(credential);
-    if (credential === undefined || this.request || this.options.now() < this.nextPollAt) return;
+    if (credential === undefined || this.request) return;
+    const now = this.options.now();
+    if (now < this.nextPollAt || now >= this.pollableUntil(credential)) return;
     const request = new AbortController();
     this.request = request;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(this.options.timeoutMs ?? TIMEOUT_MS)]);
