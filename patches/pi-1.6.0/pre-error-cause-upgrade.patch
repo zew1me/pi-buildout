@@ -29,7 +29,7 @@ index 7fb431e..6d06fff 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index dc70fae..661d9c0 100644
+index dc70fae..4864b01 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -19,7 +19,9 @@ function readJson(env, path) {
@@ -403,7 +403,10 @@ index dc70fae..661d9c0 100644
 +            return invalidFileUrl;
 +        throw error;
 +    }
-+}
+ }
+-/** The checkout root for `cwd`; relative repository entries resolve against it. */
+-function findRepoRoot(env, cwd) {
+-    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
 +/**
 + * Why a Windows keyed-scope entry cannot be resolved the same way by every process, or undefined.
 + *
@@ -431,10 +434,7 @@ index dc70fae..661d9c0 100644
 +}
 +function resolveAtSkillBase(env, value, base, resolve) {
 +    return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
- }
--/** The checkout root for `cwd`; relative repository entries resolve against it. */
--function findRepoRoot(env, cwd) {
--    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
++}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
  }
@@ -624,9 +624,7 @@ index dc70fae..661d9c0 100644
 +    const identity = persistedIdentity(env, source, context, action === "add" ? "insertion" : "candidate");
 +    const needsMarkdownSpelling = action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
 +    return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, needsMarkdownSpelling);
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +function addPersistedEntry(enabled, source, match, needsMarkdownSpelling) {
 +    if (!needsMarkdownSpelling)
 +        return enabled.some((entry) => match(entry) === "same") ? enabled : [...enabled, source];
@@ -639,7 +637,9 @@ index dc70fae..661d9c0 100644
 +        enabled[replace] = source;
 +    const retained = enabled.filter((_, index) => matches[index] !== "non-markdown" || index === replace);
 +    return same || replace !== -1 ? retained : [...retained, source];
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +function removeRepoPathMatches(enabled, source, operandPath, match, isRelative) {
 +    const matches = enabled.flatMap((entry, index) => {
 +        const result = match(entry);
@@ -685,15 +685,7 @@ index dc70fae..661d9c0 100644
 +            return undefined;
 +        const identity = persistedIdentity(env, stored, context, comparison);
 +        return persistedKey(identity) === key ? { stored, identity } : undefined;
-     };
--    // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
--    const { resolvedPath } = options;
--    const key = resolvedPath === undefined
--        ? normalizePersistedSource(env, source, context)
--        : env.fs.existsSync(resolvedPath)
--            ? env.fs.realpathSync(resolvedPath)
--            : resolvedPath;
--    const matches = (entry) => normalizePersistedSource(env, sourceOf(entry), context) === key;
++    };
 +    const match = (entry) => {
 +        const found = matchingIdentity(entry);
 +        if (!found)
@@ -705,7 +697,15 @@ index dc70fae..661d9c0 100644
 +        if (checkoutRelative || stored.search(environmentVariableReference) !== -1)
 +            return undefined;
 +        return "non-markdown";
-+    };
+     };
+-    // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
+-    const { resolvedPath } = options;
+-    const key = resolvedPath === undefined
+-        ? normalizePersistedSource(env, source, context)
+-        : env.fs.existsSync(resolvedPath)
+-            ? env.fs.realpathSync(resolvedPath)
+-            : resolvedPath;
+-    const matches = (entry) => normalizePersistedSource(env, sourceOf(entry), context) === key;
 +    const withoutMatches = (enabled) => typeof operand === "object" && scope === "repo"
 +        ? removeRepoPathMatches(enabled, source, operand.path, matchingIdentity, (stored) => isCheckoutRelativeSkill(env, stored))
 +        : enabled.filter((entry) => !matchingIdentity(entry));
@@ -826,11 +826,11 @@ index dc70fae..661d9c0 100644
 +    let discovery;
 +    try {
 +        discovery = findCheckout(env, cwd, needsDirectoryKey);
-+    }
-+    catch (error) {
-+        discovery = { error };
      }
 -    return entries;
++    catch (error) {
++        discovery = { error };
++    }
 +    const repoRoot = "value" in discovery ? discovery.value : undefined;
 +    const key = resolveRepoKey(env, cwd, "value" in discovery ? discovery : { value: undefined });
 +    if (key)
@@ -1202,12 +1202,12 @@ index dc70fae..661d9c0 100644
 -                paths.push(resolved);
 -            else
 -                diagnostics.push(unresolvedSkillDiagnostic(env, entry));
-+        if (entry.scope === "directory" && directoryUnavailable)
-             continue;
+-            continue;
 -        }
 -        const path = entryPath(entry);
 -        if (path === undefined)
--            continue;
++        if (entry.scope === "directory" && directoryUnavailable)
+             continue;
 -        if (env.fs.existsSync(path))
 +        const entryIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source) ??
 +            (requiresTrust(entry) ? "repository-relative active skill requires project trust" : undefined);
@@ -1218,8 +1218,7 @@ index dc70fae..661d9c0 100644
          else
 -            diagnostics.push(unresolvedSkillDiagnostic(env, entry));
 +            diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
-     }
--    return { paths, diagnostics };
++    }
 +    return { paths: preferMarkdownAliasPaths(env, paths), diagnostics };
 +}
 +/** Avoid having Pi's canonical merge hide an eligible Markdown alias behind an unusable spelling. */
@@ -1242,7 +1241,8 @@ index dc70fae..661d9c0 100644
 +        const canonical = realPathOrSpelling(path);
 +        if (isMarkdownPathAlias(env, path, canonical))
 +            aliased.add(canonical);
-+    }
+     }
+-    return { paths, diagnostics };
 +    // The input already passed trust checks. This changes neither saved entries nor other path precedence.
 +    return aliased.size === 0
 +        ? paths
@@ -1310,10 +1310,7 @@ index dc70fae..661d9c0 100644
 +        if (!additionalSkillPaths.includes(session.path))
 +            additionalSkillPaths.push(session.path);
 +        return `Enabled ${session.path} for this session.`;
-     }
--    // Removal must not resolve packages or re-expand the already-normalized path.
--    // Recover bare names from the already-enabled paths instead.
--    const skillPaths = looksLikePath(session.source)
++    }
 +    // Removal must not resolve packages. Recover bare names from the already-enabled paths, and compare explicit
 +    // paths after expanding once and trimming, just as session add does.
 +    const pathSource = looksLikePath(session.source);
@@ -1326,7 +1323,10 @@ index dc70fae..661d9c0 100644
 +    if (normalized === invalidFileUrl) {
 +        context.showError(`Invalid file URL: ${session.source}`);
 +        return undefined;
-+    }
+     }
+-    // Removal must not resolve packages or re-expand the already-normalized path.
+-    // Recover bare names from the already-enabled paths instead.
+-    const skillPaths = looksLikePath(session.source)
 +    const skillPaths = pathSource
          ? []
          : env
@@ -1342,7 +1342,7 @@ index dc70fae..661d9c0 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -694,17 +1349,41 @@ function applySessionSkillChange(env, session, context) {
+@@ -694,17 +1349,53 @@ function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1370,30 +1370,42 @@ index dc70fae..661d9c0 100644
 +    });
 +    return ["Active skills:", ...lines.slice(1), ...sessionLines];
 +}
++const interactiveScopeFlags = new Set(scopeFlags(true));
++function splitFirstToken(text) {
++    const end = text.search(/\s/);
++    return end === -1 ? undefined : [text.slice(0, end), text.slice(end).trimStart()];
++}
++function splitLastToken(text) {
++    let index = text.length;
++    while (index > 0 && !/\s/.test(text[index - 1] ?? ""))
++        index -= 1;
++    if (index === 0)
++        return undefined;
++    return [text.slice(0, index).trimEnd(), text.slice(index)];
++}
 +function parseInteractiveSkillsArgs(text) {
 +    const body = text.slice("/skills".length).trim();
 +    if (!body)
 +        return [];
-+    const space = body.search(/\s/);
-+    if (space === -1)
++    const first = splitFirstToken(body);
++    if (!first)
 +        return [body];
-+    const command = body.slice(0, space);
-+    const rest = body.slice(space).trim();
++    const [command, rest] = first;
 +    if (command === "add" || command === "remove") {
-+        const scopeSuffix = /^(.*?)\s+(--(?:global|repo|directory|session))$/.exec(rest);
-+        if (scopeSuffix?.[1] && scopeSuffix[2] && !/(?:^|\s)--/.test(scopeSuffix[1])) {
-+            return [command, scopeSuffix[1], scopeSuffix[2]];
++        const suffix = splitLastToken(rest);
++        if (suffix && interactiveScopeFlags.has(suffix[1]) && !/(?:^|\s)--/.test(suffix[0])) {
++            return [command, suffix[0], suffix[1]];
 +        }
-+        const scopePrefix = /^(--(?:global|repo|directory|session))\s+(.*)$/.exec(rest);
-+        if (scopePrefix?.[1] && scopePrefix[2] && !/(?:^|\s)--/.test(scopePrefix[2])) {
-+            return [command, scopePrefix[1], scopePrefix[2]];
++        const prefix = splitFirstToken(rest);
++        if (prefix && interactiveScopeFlags.has(prefix[0]) && !/(?:^|\s)--/.test(prefix[1])) {
++            return [command, prefix[0], prefix[1]];
 +        }
 +    }
 +    return body.split(/\s+/).filter(Boolean);
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -714,7 +1393,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
+@@ -714,7 +1405,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
   * API of its own.
   */
  export async function handleSkillsInteractive(env, text, context) {
@@ -1402,7 +1414,7 @@ index dc70fae..661d9c0 100644
      if (args.length === 1 && args[0] === "reload") {
          await context.reload();
          return;
-@@ -733,7 +1412,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -733,7 +1424,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {

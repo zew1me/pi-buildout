@@ -1755,21 +1755,34 @@ function formatActiveSkillLines(
   return ["Active skills:", ...lines.slice(1), ...sessionLines];
 }
 
+const interactiveScopeFlags = new Set(scopeFlags(true));
+
+function splitFirstToken(text: string): [string, string] | undefined {
+  const end = text.search(/\s/);
+  return end === -1 ? undefined : [text.slice(0, end), text.slice(end).trimStart()];
+}
+
+function splitLastToken(text: string): [string, string] | undefined {
+  let index = text.length;
+  while (index > 0 && !/\s/.test(text[index - 1] ?? "")) index -= 1;
+  if (index === 0) return undefined;
+  return [text.slice(0, index).trimEnd(), text.slice(index)];
+}
+
 function parseInteractiveSkillsArgs(text: string): string[] {
   const body = text.slice("/skills".length).trim();
   if (!body) return [];
-  const space = body.search(/\s/);
-  if (space === -1) return [body];
-  const command = body.slice(0, space);
-  const rest = body.slice(space).trim();
+  const first = splitFirstToken(body);
+  if (!first) return [body];
+  const [command, rest] = first;
   if (command === "add" || command === "remove") {
-    const scopeSuffix = /^(.*?)\s+(--(?:global|repo|directory|session))$/.exec(rest);
-    if (scopeSuffix?.[1] && scopeSuffix[2] && !/(?:^|\s)--/.test(scopeSuffix[1])) {
-      return [command, scopeSuffix[1], scopeSuffix[2]];
+    const suffix = splitLastToken(rest);
+    if (suffix && interactiveScopeFlags.has(suffix[1]) && !/(?:^|\s)--/.test(suffix[0])) {
+      return [command, suffix[0], suffix[1]];
     }
-    const scopePrefix = /^(--(?:global|repo|directory|session))\s+(.*)$/.exec(rest);
-    if (scopePrefix?.[1] && scopePrefix[2] && !/(?:^|\s)--/.test(scopePrefix[2])) {
-      return [command, scopePrefix[1], scopePrefix[2]];
+    const prefix = splitFirstToken(rest);
+    if (prefix && interactiveScopeFlags.has(prefix[0]) && !/(?:^|\s)--/.test(prefix[1])) {
+      return [command, prefix[0], prefix[1]];
     }
   }
   return body.split(/\s+/).filter(Boolean);

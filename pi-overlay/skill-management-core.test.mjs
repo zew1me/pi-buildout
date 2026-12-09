@@ -3386,6 +3386,24 @@ test("/skills without a subcommand shows usage instead of reloading", async () =
   assert.match(calls.warnings[0] ?? "", /^Usage: \/skills/);
 });
 
+test("/skills parses leading and trailing scopes in linear time and rejects extra flags", async () => {
+  const { env } = createEnvironment();
+  const { context, calls } = createInteractiveContext(env);
+  const start = performance.now();
+  await handleSkillsInteractive(env, `/skills remove alpha${" ".repeat(20_000)}beta`, context);
+  assert.ok(performance.now() - start < 500, "long whitespace run without a trailing scope must not backtrack");
+  assert.equal(calls.warnings.length, 1);
+
+  calls.warnings.length = 0;
+  await handleSkillsInteractive(env, "/skills remove alpha --global --repo", context);
+  assert.equal(calls.warnings.length, 1);
+  assert.match(calls.warnings[0] ?? "", /Specify exactly one scope/);
+
+  calls.warnings.length = 0;
+  await handleSkillsInteractive(env, "/skills remove --session ./review notes", context);
+  assert.deepEqual(calls.errors, ["Skill is not enabled for this session: ./review notes"]);
+});
+
 test("/skills active includes session paths alongside persisted scopes", async () => {
   const { env } = createEnvironment({
     files: { "/agent/skills.json": JSON.stringify({ enabled: ["global-skill"] }) },
