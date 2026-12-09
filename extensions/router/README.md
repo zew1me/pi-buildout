@@ -117,10 +117,10 @@ failure silently falls back to the local ledger. It does not need an API key; it
 - The fraction is the highest window's used percentage, read by content rather than position, since plans differ in
   which windows they enforce (a plan with one window works). An account the endpoint reports as blocked counts as fully
   used. A malformed window rejects the whole sample.
-- Same lifecycle as Go: prompt-driven, memory-only, throttled, expiring at the earliest reset or after two intervals,
-  and cleared on a changed account, a rejected token (401/403), switching away from `router/auto`, or shutdown. A token
-  rotation for the same account keeps a still-valid sample. Set `codexUsagePollMs` in `router.json` (default `60000`,
-  minimum `10000`, `0` to disable).
+- Same lifecycle as Go: prompt-driven, memory-only, throttled, expiring at the earliest reset or after two intervals.
+  Unlike Go, any failed poll clears the sample, including a rejected token (401/403). It is also cleared on a changed
+  account, switching away from `router/auto`, or shutdown. A token rotation for the same account keeps a still-valid
+  sample. Set `codexUsagePollMs` in `router.json` (default `60000`, minimum `10000`, `0` to disable).
 - A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
   observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
 
