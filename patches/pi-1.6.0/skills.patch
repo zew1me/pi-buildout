@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..78550d1
+index 0000000..661d9c0
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1421 @@
+@@ -0,0 +1,1428 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -1145,7 +1145,14 @@ index 0000000..78550d1
 +            (!anchoredCollision || isCheckoutRelativeSkill(env, relative))) {
 +            return relative;
 +        }
-+        return (anchoredCollision ? undefined : fileUrlOperand(entry)) ?? `${source} (relative to ${root})`;
++        const fallback = anchoredCollision ? undefined : fileUrlOperand(entry);
++        if (fallback !== undefined)
++            return fallback;
++        if (usableOperand(source, absolute, anchoredCollision) &&
++            (!anchoredCollision || isCheckoutRelativeSkill(env, source))) {
++            return source;
++        }
++        return `${source} (relative to ${root})`;
 +    };
 +    return {
 +        exitCode: 0,

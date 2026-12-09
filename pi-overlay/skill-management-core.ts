@@ -1352,7 +1352,15 @@ function runActiveCommand(
     ) {
       return relative;
     }
-    return (anchoredCollision ? undefined : fileUrlOperand(entry)) ?? `${source} (relative to ${root})`;
+    const fallback = anchoredCollision ? undefined : fileUrlOperand(entry);
+    if (fallback !== undefined) return fallback;
+    if (
+      usableOperand(source, absolute, anchoredCollision) &&
+      (!anchoredCollision || isCheckoutRelativeSkill(env, source))
+    ) {
+      return source;
+    }
+    return `${source} (relative to ${root})`;
   };
   return {
     exitCode: 0,

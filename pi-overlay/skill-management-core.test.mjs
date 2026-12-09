@@ -606,6 +606,35 @@ test("repo active and removal disambiguate colliding checkout-relative and ancho
   }
 });
 
+test("repo active keeps the saved variable operand when a colliding relative path contains a literal variable", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const relative = "$REL";
+  const anchored = "file:///work/%24LEAF/review";
+  const { env, store } = createEnvironment({
+    files: { "/work/$LEAF/review": "", "/work/other/review": "", "/work/sub": "" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+    variables: { REL: "./$LEAF/review", LEAF: "other" },
+  });
+  env.path.resolve = posix.resolve;
+  env.path.relative = posix.relative;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+  const reset = () => store.set(config, JSON.stringify({ [key]: { enabled: [relative, anchored] } }));
+
+  reset();
+  const rootOptions = { cwd: "/work", agentDir: "/agent" };
+  const active = await runSkillsCommand(env, ["active"], rootOptions);
+  assert.deepEqual(active.lines, ["Active skills:", "  repo: $REL", `  repo: ${anchored}`]);
+  const removed = await runSkillsCommand(env, ["remove", "$REL", "--repo"], rootOptions);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
+
+  // From a subdirectory, $REL resolves against cwd (/work/sub/$LEAF/review), so active must not print $REL as an operand.
+  reset();
+  const subActive = await runSkillsCommand(env, ["active"], { cwd: "/work/sub", agentDir: "/agent" });
+  assert.deepEqual(subActive.lines, ["Active skills:", "  repo: $REL (relative to /work)", `  repo: ${anchored}`]);
+});
+
 test("directory add captures its target before catalog lookup even if a parent checkout appears", async () => {
   /** @type {Record<string, string>} */
   const git = {};
