@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..4864b01
+index 0000000..2b3df9d
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1440 @@
+@@ -0,0 +1,1443 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -1117,7 +1117,7 @@ index 0000000..4864b01
 +        if (options.allowSession) {
 +            if (/[\r\n]/.test(path))
 +                return false;
-+            if (allowInteractiveSpaces ? /(?:^|\s)--/.test(path) : /\s/.test(path))
++            if (allowInteractiveSpaces ? hasDisallowedInteractiveFlag(path) : /\s/.test(path))
 +                return false;
 +        }
 +        return resolveSkillPath(env, path, options.cwd) === absolute;
@@ -1456,6 +1456,9 @@ index 0000000..4864b01
 +    return ["Active skills:", ...lines.slice(1), ...sessionLines];
 +}
 +const interactiveScopeFlags = new Set(scopeFlags(true));
++function hasDisallowedInteractiveFlag(operand) {
++    return operand.startsWith("--") || operand.split(/\s+/).some((token) => interactiveScopeFlags.has(token));
++}
 +function splitFirstToken(text) {
 +    const end = text.search(/\s/);
 +    return end === -1 ? undefined : [text.slice(0, end), text.slice(end).trimStart()];
@@ -1478,11 +1481,11 @@ index 0000000..4864b01
 +    const [command, rest] = first;
 +    if (command === "add" || command === "remove") {
 +        const suffix = splitLastToken(rest);
-+        if (suffix && interactiveScopeFlags.has(suffix[1]) && !/(?:^|\s)--/.test(suffix[0])) {
++        if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
 +            return [command, suffix[0], suffix[1]];
 +        }
 +        const prefix = splitFirstToken(rest);
-+        if (prefix && interactiveScopeFlags.has(prefix[0]) && !/(?:^|\s)--/.test(prefix[1])) {
++        if (prefix && interactiveScopeFlags.has(prefix[0]) && !hasDisallowedInteractiveFlag(prefix[1])) {
 +            return [command, prefix[0], prefix[1]];
 +        }
 +    }

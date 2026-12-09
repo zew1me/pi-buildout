@@ -1324,7 +1324,7 @@ function runActiveCommand(
   const usableOperand = (path: string, absolute: string, allowInteractiveSpaces = false): boolean => {
     if (options.allowSession) {
       if (/[\r\n]/.test(path)) return false;
-      if (allowInteractiveSpaces ? /(?:^|\s)--/.test(path) : /\s/.test(path)) return false;
+      if (allowInteractiveSpaces ? hasDisallowedInteractiveFlag(path) : /\s/.test(path)) return false;
     }
     return resolveSkillPath(env, path, options.cwd) === absolute;
   };
@@ -1757,6 +1757,10 @@ function formatActiveSkillLines(
 
 const interactiveScopeFlags = new Set(scopeFlags(true));
 
+function hasDisallowedInteractiveFlag(operand: string): boolean {
+  return operand.startsWith("--") || operand.split(/\s+/).some((token) => interactiveScopeFlags.has(token));
+}
+
 function splitFirstToken(text: string): [string, string] | undefined {
   const end = text.search(/\s/);
   return end === -1 ? undefined : [text.slice(0, end), text.slice(end).trimStart()];
@@ -1777,11 +1781,11 @@ function parseInteractiveSkillsArgs(text: string): string[] {
   const [command, rest] = first;
   if (command === "add" || command === "remove") {
     const suffix = splitLastToken(rest);
-    if (suffix && interactiveScopeFlags.has(suffix[1]) && !/(?:^|\s)--/.test(suffix[0])) {
+    if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
       return [command, suffix[0], suffix[1]];
     }
     const prefix = splitFirstToken(rest);
-    if (prefix && interactiveScopeFlags.has(prefix[0]) && !/(?:^|\s)--/.test(prefix[1])) {
+    if (prefix && interactiveScopeFlags.has(prefix[0]) && !hasDisallowedInteractiveFlag(prefix[1])) {
       return [command, prefix[0], prefix[1]];
     }
   }

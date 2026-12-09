@@ -635,6 +635,40 @@ test("repo active keeps the saved variable operand when a colliding relative pat
   assert.deepEqual(subActive.lines, ["Active skills:", "  repo: $REL (relative to /work)", `  repo: ${anchored}`]);
 });
 
+test("interactive repo active and removal support colliding paths with non-scope -- components", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const relative = "./review --notes";
+  const anchored = "file:///work/review%20--notes";
+  const { env, store } = createEnvironment({
+    files: { "/work/review --notes": "", "/work/sub": "" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+  });
+  env.path.resolve = posix.resolve;
+  env.path.relative = posix.relative;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+  const reset = () => store.set(config, JSON.stringify({ [key]: { enabled: [relative, anchored] } }));
+
+  reset();
+  const { context, calls } = createInteractiveContext(env);
+  context.cwd = "/work";
+  await handleSkillsInteractive(env, "/skills active", context);
+  const lines = calls.output[0]?.split("\n") ?? [];
+  assert.deepEqual(lines, ["Active skills:", "  repo: ./review --notes", `  repo: ${anchored}`]);
+  for (const [line, remaining] of [
+    [lines[1] ?? "", anchored],
+    [lines[2] ?? "", relative],
+  ]) {
+    reset();
+    assert.ok(line && remaining);
+    calls.warnings.length = 0;
+    const operand = line.trim().slice("repo: ".length);
+    await handleSkillsInteractive(env, `/skills remove ${operand} --repo`, context);
+    assert.deepEqual(calls.warnings, []);
+    assert.deepEqual(readStored(store, config)[key].enabled, [remaining]);
+  }
+});
+
 test("directory add captures its target before catalog lookup even if a parent checkout appears", async () => {
   /** @type {Record<string, string>} */
   const git = {};
