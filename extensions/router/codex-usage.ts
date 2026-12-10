@@ -87,13 +87,19 @@ function parseUsage(value: unknown, now: number): Snapshot | undefined {
       ? { fraction: 1, resetAt: now + BLOCKED_RESET_MS, exhaustedUntil: now + BLOCKED_RESET_MS }
       : undefined;
   }
-  // A blocked account names no window, so it stays blocked until every window has reset.
-  const exhausted = blocked ? present : present.filter((window) => window.fraction >= QUOTA_ASYMPTOTE);
+  // Held until the used-up windows reset. A blocked account with no window full is held only to the earliest reset:
+  // the next poll extends a block that persists, while a hold too long would outlast the block by days.
+  const full = present.filter((window) => window.fraction >= QUOTA_ASYMPTOTE);
+  const exhaustedUntil = full.length
+    ? Math.max(...full.map((window) => window.resetAt))
+    : blocked
+      ? Math.min(...present.map((window) => window.resetAt))
+      : undefined;
   // Windows are read by their own limits, not by position: plans differ in which windows they enforce.
   return {
     fraction: blocked ? 1 : Math.max(...present.map((window) => window.fraction)),
     resetAt: Math.min(...present.map((window) => window.resetAt)),
-    ...(exhausted.length ? { exhaustedUntil: Math.max(...exhausted.map((window) => window.resetAt)) } : {}),
+    ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }),
   };
 }
 

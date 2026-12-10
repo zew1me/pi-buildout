@@ -775,6 +775,67 @@ describe("router extension", () => {
     assert.ok(journaled(h.agentDir).some((e) => e.t === "cooldown" && e.key === "group:opencode-go" && !e.value));
   });
 
+  it("clears a held openai-codex group within one poll once the Codex meter reports room", async (t) => {
+    let now = 1_000_000_000;
+    const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+    writeFileSync(
+      join(agentDir, "auth.json"),
+      JSON.stringify({
+        "openai-codex": {
+          type: "oauth",
+          access: "test-token",
+          refresh: "r",
+          expires: now + 86_400_000,
+          accountId: "a",
+        },
+      }),
+    );
+    /** @type {((response: Response) => void)[]} */
+    const pending = [];
+    const h = harness({
+      agentDir,
+      env: { PI_ROUTER_CODEX_USAGE: "1" },
+      now: () => now,
+      answers: { ...IMPLEMENT, risk: answer("high") },
+      config: { mode: "active", costExponent: 0 },
+      usageFetch: () => new Promise((respond) => pending.push(respond)),
+    });
+    t.after(() => h.fire("session_shutdown"));
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+    assert.equal(first.model.provider, "openai-codex");
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": String(3 * 86_400) } });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "You have hit your ChatGPT usage limit", timestamp: 1 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /cooldowns: group:openai-codex/);
+
+    now += 60_000;
+    const room = () =>
+      Response.json({
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: { used_percent: 10, reset_at: Math.floor((now + 3_600_000) / 1_000) },
+          secondary_window: { used_percent: 20, reset_at: Math.floor((now + 86_400_000) / 1_000) },
+        },
+      });
+    // Some watch backends abort the first poll; answer every request and prompt until a reading lands.
+    await eventuallyStatus(h, (text) => {
+      for (const respond of pending.splice(0)) respond(room());
+      void h.fire("input", { text: "go ahead" });
+      assert.doesNotMatch(text, /group:openai-codex/);
+    });
+    assert.equal(h.credentialCalls, 0);
+  });
+
   it("moves a held quota group's end to the reset the meter reports when it is exhausted", async () => {
     const u = usageHarness();
     const { h, requests } = u;

@@ -325,21 +325,31 @@ test("reports when the exhausted windows reset, not the earliest reset", async (
   assert.equal(samples[0].requestedAt, NOW);
 });
 
-test("holds a blocked account until every window has reset", async () => {
-  /** @type {any[]} */
-  const samples = [];
-  const poll = new CodexUsage({
-    now: () => NOW,
-    fetch: async () =>
-      Response.json(
-        usage({
-          allowed: false,
-          primary_window: window(30, INTERVAL),
-          secondary_window: window(60, 50 * INTERVAL),
-        }),
-      ),
-    onSample: (sample) => samples.push(sample),
-  });
-  await poll.refresh(INTERVAL, CREDENTIAL);
-  assert.equal(samples[0].exhaustedUntil, seconds(NOW + 50 * INTERVAL) * 1_000);
+test("holds a blocked account until its full windows reset, or else until the earliest reset", async () => {
+  /** @param {Record<string, unknown>} rateLimit */
+  const exhaustedUntil = async (rateLimit) => {
+    /** @type {any[]} */
+    const samples = [];
+    const poll = new CodexUsage({
+      now: () => NOW,
+      fetch: async () => Response.json(usage(rateLimit)),
+      onSample: (sample) => samples.push(sample),
+    });
+    await poll.refresh(INTERVAL, CREDENTIAL);
+    return samples[0]?.exhaustedUntil;
+  };
+  // A five-hour block must not stretch to the weekly reset.
+  const fiveHourBlock = {
+    limit_reached: true,
+    primary_window: window(100, 2 * INTERVAL),
+    secondary_window: window(77, 10 * INTERVAL),
+  };
+  assert.equal(await exhaustedUntil(fiveHourBlock), seconds(NOW + 2 * INTERVAL) * 1_000);
+  const unexplained = {
+    allowed: false,
+    primary_window: window(30, INTERVAL),
+    secondary_window: window(60, 50 * INTERVAL),
+  };
+  assert.equal(await exhaustedUntil(unexplained), seconds(NOW + INTERVAL) * 1_000);
+  assert.equal(await exhaustedUntil({}), undefined);
 });
