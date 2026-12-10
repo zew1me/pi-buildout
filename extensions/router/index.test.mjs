@@ -99,7 +99,7 @@ function codexReply(timestamp) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -152,7 +152,9 @@ function harness(options = {}) {
     modelRegistry: {
       find: (/** @type {string} */ provider, /** @type {string} */ id) => {
         const found = catalog.find((m) => m.provider === provider && m.id === id);
-        if (!found || !options.usageFetch || provider !== "opencode-go") return found;
+        if (!found || !options.usageFetch) return found;
+        if (provider === "openai-codex") return { ...found, baseUrl: "https://chatgpt.com/backend-api" };
+        if (provider !== "opencode-go") return found;
         return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
       },
       getApiKeyAndHeaders: forbiddenCredentialLookup,
@@ -164,6 +166,7 @@ function harness(options = {}) {
       getProviderAuthStatus: (/** @type {string} */ provider) => ({
         configured: authed.has(provider),
         ...(provider === "opencode-go" && { source: options.goAuthSource ?? "environment", label: "OPENCODE_API_KEY" }),
+        ...(provider === "openai-codex" && { source: options.codexAuthSource ?? "stored" }),
       }),
       findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
         provider,
@@ -289,6 +292,155 @@ describe("router extension", () => {
     assert.equal(u.requests[1]?.signal?.aborted, true);
     assert.equal(u.requests[2]?.authorization, "Bearer other-test-key");
     await h.fire("session_shutdown");
+  });
+
+  it("polls the stored ChatGPT login and leaves an exhausted Codex route without waiting for the poll", async (t) => {
+    let now = 1_000_000_000;
+    const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+    const login = (/** @type {string} */ access, expires = now + 3_600_000) =>
+      writeFileSync(
+        join(agentDir, "auth.json"),
+        JSON.stringify({ "openai-codex": { type: "oauth", access, refresh: "r", expires, accountId: "acct-1" } }),
+      );
+    login("first-token");
+    /** @type {{ respond: (response: Response) => void, authorization: string | null, account: string | null, url: string }[]} */
+    const requests = [];
+    const h = harness({
+      agentDir,
+      env: { PI_ROUTER_CODEX_USAGE: "1" },
+      now: () => now,
+      answers: { ...IMPLEMENT, risk: answer("high") },
+      config: { mode: "active", costExponent: 0 },
+      usageFetch: (url, options) =>
+        new Promise((respond) =>
+          requests.push({
+            respond,
+            url: String(url),
+            authorization: new Headers(options?.headers).get("Authorization"),
+            account: new Headers(options?.headers).get("ChatGPT-Account-Id"),
+          }),
+        ),
+    });
+    t.after(() => h.fire("session_shutdown"));
+    await h.fire("session_start", { reason: "startup" });
+    assert.equal(requests.length, 0); // Nothing is read or polled until a prompt.
+
+    const incumbent = await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+    assert.equal(incumbent.model.provider, "openai-codex");
+    const exhausted = () =>
+      Response.json({
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_at: Math.floor((now + 120_000) / 1_000) },
+          secondary_window: { used_percent: 77, reset_at: Math.floor((now + 600_000) / 1_000) },
+        },
+      });
+    const expected = /ChatGPT\/Codex subscription \(undocumented API\): 100% used/;
+    // Some watch backends deliver recent file events after subscription, which aborts the first poll.
+    // Answer every request, and keep prompting until one survives.
+    let answered = 0;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      for (const request of requests.slice(answered)) {
+        assert.equal(request.url, "https://chatgpt.com/backend-api/wham/usage");
+        assert.equal(request.authorization, "Bearer first-token");
+        assert.equal(request.account, "acct-1");
+        request.respond(exhausted());
+      }
+      answered = requests.length;
+      await h.command().handler("status", h.ctx);
+      if (expected.test(h.notes.at(-1))) break;
+      await h.fire("input", { text: "go ahead" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.match(h.notes.at(-1), expected);
+
+    now += 1_000;
+    const next = await h.route({ reason: "user", messages: h.user("go ahead"), state: incumbent.state });
+    assert.notEqual(next.model.provider, "openai-codex");
+    assert.equal(h.credentialCalls, 0);
+
+    // Rotating the token for the same account keeps the live sample in /route status and on continue turns.
+    const replaceLogin = (/** @type {string} */ access, accountId = "acct-1") => {
+      const tmp = join(agentDir, "auth.json.tmp");
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          "openai-codex": { type: "oauth", access, refresh: "r", expires: now + 3_600_000, accountId },
+        }),
+      );
+      renameSync(tmp, join(agentDir, "auth.json"));
+    };
+    const hasCodexStatus = async () => {
+      await h.command().handler("status", h.ctx);
+      return expected.test(h.notes.at(-1));
+    };
+    const waitForStatus = async (/** @type {boolean} */ present) => {
+      for (let attempt = 0; attempt < 100 && (await hasCodexStatus()) !== present; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(await hasCodexStatus(), present);
+    };
+    replaceLogin("second-token", "acct-1");
+    assert.equal(await hasCodexStatus(), true);
+    const rotated = await h.route({ reason: "user", messages: h.user("keep going"), state: incumbent.state });
+    assert.notEqual(rotated.model.provider, "openai-codex");
+
+    // Once the watcher reloads the rotated token and the poll interval passes, the next poll sends it.
+    /** @type {(typeof requests)[number] | undefined} */
+    let rotatedRequest;
+    for (let attempt = 0; attempt < 100 && !rotatedRequest; attempt++) {
+      now += 60_000;
+      await h.fire("input", { text: "check again" });
+      for (const request of requests.slice(answered)) {
+        if (request.authorization === "Bearer second-token") rotatedRequest = request;
+        else request.respond(exhausted());
+      }
+      answered = requests.length;
+      if (!rotatedRequest) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(rotatedRequest);
+    assert.equal(rotatedRequest.account, "acct-1");
+    rotatedRequest.respond(exhausted());
+    await waitForStatus(true);
+
+    // Switching to a different account drops the previous account's sample.
+    replaceLogin("other-token", "acct-2");
+    await waitForStatus(false);
+  });
+
+  it("does not poll the ChatGPT login without the opt-in, for an expired token, or for another auth source", async (t) => {
+    for (const scenario of ["no opt-in", "expired token", "environment auth"]) {
+      const now = 1_000_000_000;
+      const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+      writeFileSync(
+        join(agentDir, "auth.json"),
+        JSON.stringify({
+          "openai-codex": {
+            type: "oauth",
+            access: "tok",
+            refresh: "r",
+            expires: scenario === "expired token" ? now - 1 : now + 3_600_000,
+            accountId: "acct-1",
+          },
+        }),
+      );
+      let calls = 0;
+      const h = harness({
+        agentDir,
+        env: scenario === "no opt-in" ? {} : { PI_ROUTER_CODEX_USAGE: "1" },
+        ...(scenario === "environment auth" && { codexAuthSource: "environment" }),
+        now: () => now,
+        answers: IMPLEMENT,
+        config: { mode: "active" },
+        usageFetch: async () => (calls++, new Response("{}")),
+      });
+      t.after(() => h.fire("session_shutdown"));
+      await h.fire("session_start", { reason: "startup" });
+      await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(calls, 0, scenario);
+    }
   });
 
   it("lazily reuses a stored Go login and drops its sample on rotation and logout", async (t) => {

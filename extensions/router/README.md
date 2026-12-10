@@ -107,11 +107,35 @@ and cancels its request. A same-key sample can survive a same-process `session_s
 from `router/auto`, and session shutdown clear it and cancel any in-flight refresh. Samples expire at the earliest meter
 reset or after two poll intervals, whichever comes first.
 
+### ChatGPT/Codex subscription meter
+
+`openai-codex` has the same opt-in treatment. Set `PI_ROUTER_CODEX_USAGE=1` in Pi's environment and the router reads the
+subscription's 5-hour and weekly limits from `https://chatgpt.com/backend-api/wham/usage`, the endpoint the Codex CLI
+itself polls. It is **undocumented** and OpenAI may change or remove it without notice, so a changed shape or any
+failure silently falls back to the local ledger. It does not need an API key; it needs the ChatGPT login you saved with
+`/login`.
+
+- Only a stored OAuth login on Pi's native `https://chatgpt.com/backend-api` provider is used. Environment keys,
+  provider overrides and custom base URLs are ignored. The poller reads the `openai-codex` entry of `auth.json`
+  asynchronously on first use, forwards only the access token and account id, and never refreshes or writes the login:
+  Pi refreshes it when a model request needs it, and the router picks up the new file. A token within a minute of expiry
+  is not used.
+- The fraction is the highest window's used percentage, read by content rather than position, since plans differ in
+  which windows they enforce (a plan with one window works). An account the endpoint reports as blocked counts as fully
+  used. A malformed window rejects the whole sample.
+- Same lifecycle as Go: prompt-driven, memory-only, throttled, expiring at the earliest reset or after two intervals.
+  Unlike Go, any failed poll clears the sample, including a rejected token (401/403). It is also cleared on a changed
+  account, switching away from `router/auto`, or shutdown. A token rotation for the same account keeps a still-valid
+  sample. Within a minute of the login's expiry no poll is sent with it, but the sample is kept. Set `codexUsagePollMs`
+  in `router.json` (default `60000`, minimum `10000`, `0` to disable).
+- A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
+  observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
+
 When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota/`): requests per model
 and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model request
-weights to turn the ledger into a usage fraction. A fresh native Go meter is authoritative and supersedes those local
-request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale. Fresh
-provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
+weights to turn the ledger into a usage fraction. A fresh native Go or Codex meter is authoritative and supersedes those
+local request/budget estimates, so the configured budgets apply only while the native sample is unavailable or stale.
+Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native meter is available.
 
 The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
 subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
@@ -245,13 +269,15 @@ Scoped models that are deliberately **not** routed:
 ## Configuration
 
 Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
-`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` opt-in is separate from these settings.
-Invalid values are ignored with a warning. Tier lists replace the default list for that tier.
+`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` and `PI_ROUTER_CODEX_USAGE=1` opt-ins are
+separate from these settings. Invalid values are ignored with a warning. Tier lists replace the default list for that
+tier.
 
 ```json
 {
   "mode": "active",
   "openCodeUsagePollMs": 60000,
+  "codexUsagePollMs": 60000,
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [
