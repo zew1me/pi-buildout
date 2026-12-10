@@ -88,8 +88,10 @@ success can arrive to clear it. Two signals lift it early:
   the router decides, and the request sent there is the probe. The probe is journaled on the hold, so this and other
   instances keep the group held for the next interval, which doubles with each probe up to four hours. Other instances
   see the probe within one fold interval (about 15 s), so two instances can occasionally probe at once. A successful
-  response clears the hold through the usual path; a failure re-holds it. Out-of-loop (`direct`) requests never probe. A
-  hold written before holds recorded their start is due a probe at once, and any meter reading with room clears it.
+  response clears the hold through the usual path; a failure re-holds it. A probe lifts only the hold: while a fresh
+  meter, configured budget or rate-limit header puts the group at or past 98 %, its routes stay excluded and no probe is
+  sent. Out-of-loop (`direct`) requests never probe. A hold written before holds recorded their start is due a probe at
+  once, and any meter reading with room clears it.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or

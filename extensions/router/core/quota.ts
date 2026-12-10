@@ -237,7 +237,10 @@ export function markProbe(state: QuotaState, key: string, now: number): QuotaSta
 
 /**
  * The hold excluding a route, if any. With `allowProbe`, a group hold whose probe is due does not exclude it: the
- * caller must then `markProbe` if it dispatches there.
+ * caller must then `markProbe` if it dispatches there. A probe lifts only the hold, never the quota check that
+ * follows: a used fraction at or past the asymptote (a fresh meter, a configured budget or a rate-limit header) still
+ * excludes the route, since a request sent then is expected to fail. The meter moves such a hold to its reset, and a
+ * budget frees itself as its window rolls on.
  */
 export function activeCooldown(
   state: QuotaState,
