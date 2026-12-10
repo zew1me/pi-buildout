@@ -952,6 +952,36 @@ describe("router extension", () => {
     await h.fire("session_shutdown");
   });
 
+  it("starts a fresh hold when a later tool-call turn fails, not the hold a successful probe cleared", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    const turn = await h.route({ reason: "continuation", state: probe.state, previous: { model: probe.model } });
+    assert.equal(turn.model.provider, "opencode-go");
+    await h.fire("after_provider_response", { status: 429, headers: {} });
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "429", timestamp: 3 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    // A one-minute rate-limit hold of its own, not the old three-day hold and its probe history.
+    assert.ok(
+      h.notes.at(-1).includes("group:opencode-go until 1970-01-12T14:17:40.000Z (rate_limit, streak 0"),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
   it("never probes a held quota group from an out-of-loop request", async () => {
     let now = 1_000_000_000;
     const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });

@@ -195,8 +195,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
   /**
-   * The group hold the last dispatched request's 2xx status cleared. A stream can still fail after its status, and a
-   * failure from that same request re-holds the group from this hold, keeping its streak, start and probe count.
+   * The group hold the last request's 2xx status cleared. A stream can still fail after its status, and a failure
+   * from that same request re-holds the group from this hold, keeping its streak, start and probe count. Every new
+   * request (dispatch, continuation or direct) drops it, so a later request's failure starts a fresh hold.
    */
   let clearedHold: { key: string; hold: Cooldown } | undefined;
   let pendingFloor: Tier | undefined;
@@ -570,6 +571,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   /** Tool-call turns of one prompt keep the model and its cache; only the cache clock moves. */
   function routeContinuation(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
+    // A new request: a failure from here on is not the cleared request's own.
+    clearedHold = undefined;
     const state = normalizeRouterState(request.state);
     // Each tool-call turn also refreshes the provider's prompt cache, so restart the cache clock.
     const refreshed = state.lease
@@ -671,6 +674,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     async route(request, ctx) {
       switch (request.reason) {
         case "direct": {
+          clearedHold = undefined;
           // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
           const route =
             mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
