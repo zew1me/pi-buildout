@@ -240,6 +240,21 @@ describe("meter reconciliation", () => {
     assert.equal(steps[1]?.cooldowns[key]?.streak, 4);
   });
 
+  it("ignores an exhausted reading sent before the hold began, so it cannot shorten it", () => {
+    const sample = { fraction: 1, requestedAt: since - 1, exhaustedUntil: now + HOUR };
+    assert.deepEqual(reconcileGroupHold(state, key, sample, now), []);
+  });
+
+  it("ignores a reading sent before a failed probe re-applied the hold, and takes the next one", () => {
+    let probed = markProbe(state, key, since + 30 * 60_000);
+    const failed = since + 31 * 60_000;
+    probed = applyCooldown(probed, key, { now: failed, reason: "quota" });
+    assert.equal(probed.cooldowns[key]?.since, since);
+    assert.deepEqual(reconcileGroupHold(probed, key, { fraction: 0.2, requestedAt: failed - 1 }, failed + 1), []);
+    const fresh = reconcileGroupHold(probed, key, { fraction: 0.2, requestedAt: failed + 1 }, failed + 2);
+    assert.equal(fresh[0]?.cooldowns[key], undefined);
+  });
+
   it("leaves things alone with no hold in force or no reset to move to", () => {
     assert.deepEqual(reconcileGroupHold(emptyQuotaState(), key, { fraction: 0, requestedAt: now }, now), []);
     assert.deepEqual(reconcileGroupHold(state, key, { fraction: 0.4, requestedAt: now }, since + 73 * HOUR), []);

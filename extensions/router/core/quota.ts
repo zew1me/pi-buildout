@@ -39,6 +39,8 @@ export type Cooldown = {
   reason: string;
   /** When the hold began; kept while it is extended. Holds written before this field existed have none. */
   since?: number;
+  /** When the latest failure set or extended the hold. A meter reading sent before it cannot change the hold. */
+  failedAt?: number;
   /** Group holds only: when the last probe request was let through, and how many have been. */
   probeAt?: number;
   probes?: number;
@@ -283,6 +285,7 @@ export function applyCooldown(
         streak,
         reason: options.reason,
         ...(since === undefined ? {} : { since }),
+        failedAt: options.now,
         ...(live?.probeAt === undefined ? {} : { probeAt: live.probeAt }),
         ...(live?.probes === undefined ? {} : { probes: live.probes }),
       },
@@ -294,18 +297,19 @@ export function applyCooldown(
 export type MeterSample = { fraction: number; requestedAt: number; exhaustedUntil?: number };
 
 /**
- * Reconciles a group hold with a fresh meter reading. A reading taken after the hold began that shows room clears
- * it. One at or past the asymptote moves its end to when the exhausted windows reset. With no hold in force, or a
- * reading older than the hold, nothing changes. Returns the steps to journal in order: shortening a hold takes a
- * clear and then the new hold, because the shared ledger otherwise keeps the longer of two holds.
+ * Reconciles a group hold with a fresh meter reading. Only a reading whose poll was sent after the hold's latest
+ * failure counts. One that shows room clears the hold; one at or past the asymptote moves its end to when the
+ * exhausted windows reset. With no hold in force, or an older reading, nothing changes. Returns the steps to journal
+ * in order: shortening a hold takes a clear and then the new hold, because the shared ledger otherwise keeps the
+ * longer of two holds.
  */
 export function reconcileGroupHold(state: QuotaState, key: string, sample: MeterSample, now: number): QuotaState[] {
   const hold = state.cooldowns[key];
   if (!hold || hold.until <= now) return [];
-  if (sample.fraction < QUOTA_ASYMPTOTE) {
-    if (hold.since !== undefined && sample.requestedAt <= hold.since) return [];
-    return [{ ...state, cooldowns: omitKeys(state.cooldowns, key) }];
-  }
+  // A poll sent before the latest failure describes usage before it, whichever way it reads.
+  const failedAt = hold.failedAt ?? hold.since;
+  if (failedAt !== undefined && sample.requestedAt <= failedAt) return [];
+  if (sample.fraction < QUOTA_ASYMPTOTE) return [{ ...state, cooldowns: omitKeys(state.cooldowns, key) }];
   if (sample.exhaustedUntil === undefined || sample.exhaustedUntil <= now) return [];
   const until = Math.min(sample.exhaustedUntil, now + COOLDOWN_CAP_MS);
   if (until === hold.until) return [];

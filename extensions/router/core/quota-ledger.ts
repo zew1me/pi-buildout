@@ -83,6 +83,7 @@ function cooldownValue(value: unknown): Cooldown | undefined {
     streak: candidate.streak,
     reason: typeof candidate.reason === "string" ? candidate.reason : "",
     ...(timestamp(candidate.since) ? { since: candidate.since } : {}),
+    ...(timestamp(candidate.failedAt) ? { failedAt: candidate.failedAt } : {}),
     ...(timestamp(candidate.probeAt) ? { probeAt: candidate.probeAt } : {}),
     ...(finite(candidate.probes) && candidate.probes >= 0 ? { probes: candidate.probes } : {}),
   };
@@ -229,6 +230,8 @@ function outlasts(a: Cooldown, b: Cooldown): boolean {
   if (a.reason !== b.reason) return a.reason > b.reason;
   if ((a.probeAt ?? -Infinity) !== (b.probeAt ?? -Infinity)) return (a.probeAt ?? -Infinity) > (b.probeAt ?? -Infinity);
   if ((a.probes ?? 0) !== (b.probes ?? 0)) return (a.probes ?? 0) > (b.probes ?? 0);
+  if ((a.failedAt ?? -Infinity) !== (b.failedAt ?? -Infinity))
+    return (a.failedAt ?? -Infinity) > (b.failedAt ?? -Infinity);
   return (a.since ?? -Infinity) > (b.since ?? -Infinity);
 }
 
@@ -322,6 +325,7 @@ const sameCooldown = (a: Cooldown | undefined, b: Cooldown | undefined): boolean
   a?.streak === b?.streak &&
   a?.reason === b?.reason &&
   a?.since === b?.since &&
+  a?.failedAt === b?.failedAt &&
   a?.probeAt === b?.probeAt &&
   a?.probes === b?.probes;
 
