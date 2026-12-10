@@ -29,7 +29,7 @@ index 7fb431e..6d06fff 100644
              if (isLocalPath(p)) {
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 0b4ae56..2b3df9d 100644
+index 0b4ae56..f170bf9 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -19,7 +19,9 @@ function readJson(env, path) {
@@ -375,11 +375,18 @@ index 0b4ae56..2b3df9d 100644
  function isAnchoredPath(env, value) {
 -    return env.path.isAbsolute(value) || value === "~" || value.startsWith("~/") || value.startsWith("file:");
 +    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
-+}
+ }
+-/** The checkout root for `cwd`; relative repository entries resolve against it. */
+-function findRepoRoot(env, cwd) {
+-    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
 +function isFileUrl(value) {
 +    // Match Pi's decoder; `file:review/skill` is a regular relative path.
 +    return value.startsWith("file://");
-+}
+ }
+-/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
+-function pathInside(env, root, path) {
+-    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
+-    const relative = env.path.relative(real(root), real(path));
 +const invalidFileUrl = Symbol("invalid file URL");
 +/** Distinguish URL syntax errors from unexpected resolver failures. */
 +function resolvePathWithUrlCheck(value, resolve) {
@@ -428,17 +435,10 @@ index 0b4ae56..2b3df9d 100644
 +}
 +function resolveAtSkillBase(env, value, base, resolve) {
 +    return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
- }
--/** The checkout root for `cwd`; relative repository entries resolve against it. */
--function findRepoRoot(env, cwd) {
--    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
++}
 +function isHomeRelativePath(env, value) {
 +    return value === "~" || value.startsWith("~/") || (env.path.sep === "\\" && value.startsWith("~\\"));
- }
--/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
--function pathInside(env, root, path) {
--    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
--    const relative = env.path.relative(real(root), real(path));
++}
 +/** `path` relative to `root` with `/` separators, or undefined when it lies outside. */
 +function relativeInside(env, root, path) {
 +    const relative = env.path.relative(root, path);
@@ -765,11 +765,11 @@ index 0b4ae56..2b3df9d 100644
 +        return false;
 +    const path = env.resolvePath(source, context.cwd, { trim: true });
 +    return remove({ path, canonical: canonicalSkillPath(env, path) });
-+}
-+export function getActiveSkillEntries(env, options) {
-+    return readActiveSkillEntries(env, options).entries;
  }
 -export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++export function getActiveSkillEntries(env, options) {
++    return readActiveSkillEntries(env, options).entries;
++}
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
@@ -810,11 +810,11 @@ index 0b4ae56..2b3df9d 100644
 +    let discovery;
 +    try {
 +        discovery = findCheckout(env, cwd, needsDirectoryKey);
-+    }
-+    catch (error) {
-+        discovery = { error };
      }
 -    return entries;
++    catch (error) {
++        discovery = { error };
++    }
 +    const repoRoot = "value" in discovery ? discovery.value : undefined;
 +    const key = resolveRepoKey(env, cwd, "value" in discovery ? discovery : { value: undefined });
 +    if (key)
@@ -880,7 +880,7 @@ index 0b4ae56..2b3df9d 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -456,15 +962,112 @@ export function usage(allowSession = false) {
+@@ -456,15 +962,127 @@ export function usage(allowSession = false) {
          ...(allowSession ? [`  ${command} reload`] : []),
      ];
  }
@@ -954,6 +954,16 @@ index 0b4ae56..2b3df9d 100644
 +        }
 +        return resolveSkillPath(env, path, options.cwd) === absolute;
 +    };
++    const interactiveLiteralOperand = (path, absolute) => {
++        if (!options.allowSession || /[\r\n]/.test(path) || path.trim() !== path)
++            return undefined;
++        if (!hasDisallowedInteractiveFlag(path))
++            return undefined;
++        if (resolveSkillPath(env, path, options.cwd) !== absolute || !isCheckoutRelativeSkill(env, path)) {
++            return undefined;
++        }
++        return `${path} (remove with: ${surface} remove --repo -- ${path})`;
++    };
 +    const operand = (entry) => {
 +        const { source, scope } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
@@ -984,6 +994,11 @@ index 0b4ae56..2b3df9d 100644
 +            (!anchoredCollision || isCheckoutRelativeSkill(env, source))) {
 +            return source;
 +        }
++        if (anchoredCollision) {
++            const literal = interactiveLiteralOperand(relative, absolute) ?? interactiveLiteralOperand(source, absolute);
++            if (literal !== undefined)
++                return literal;
++        }
 +        return `${source} (relative to ${root})`;
 +    };
      return {
@@ -996,7 +1011,7 @@ index 0b4ae56..2b3df9d 100644
          activeEntries: entries,
      };
  }
-@@ -483,46 +1086,86 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -483,46 +1101,101 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -1011,18 +1026,35 @@ index 0b4ae56..2b3df9d 100644
 -    });
 +    return persistedForm(env, source, target, context);
  }
- async function runMutationCommand(env, command, rest, surface, options) {
+-async function runMutationCommand(env, command, rest, surface, options) {
 -    const scopeList = `--global|--repo${options.allowSession ? "|--session" : ""}`;
-+    const scopes = scopeList(options.allowSession ?? false);
++function parseMutationArgs(rest, surface, command, allowSession) {
++    const usage = `Usage: ${surface} ${command} <skill-or-path> ${scopeList(allowSession)}`;
++    const separator = rest.indexOf("--");
++    if (separator !== -1) {
++        const before = rest.slice(0, separator);
++        const after = rest.slice(separator + 1);
++        if (after.length !== 1 || !after[0])
++            throw new Error(usage);
++        const scope = scopeFromArgs(before, allowSession);
++        if (before.length !== 1)
++            throw new Error(usage);
++        return { source: after[0], scope };
++    }
      const source = rest.find((arg) => !arg.startsWith("--"));
      if (!source)
 -        throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopeList}`);
-+        throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopes}`);
-     const scope = scopeFromArgs(rest, options.allowSession);
+-    const scope = scopeFromArgs(rest, options.allowSession);
++        throw new Error(usage);
++    const scope = scopeFromArgs(rest, allowSession);
      if (rest.length !== 2 || rest.some((arg) => ![source, `--${scope}`].includes(arg))) {
 -        throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopeList}`);
-+        throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopes}`);
++        throw new Error(usage);
      }
++    return { source, scope };
++}
++async function runMutationCommand(env, command, rest, surface, options) {
++    const { source, scope } = parseMutationArgs(rest, surface, command, options.allowSession ?? false);
      // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
      // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
 +    if (command === "add") {
@@ -1107,7 +1139,7 @@ index 0b4ae56..2b3df9d 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -546,70 +1189,110 @@ export async function runSkillsCommand(env, args, options) {
+@@ -546,70 +1219,110 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1185,8 +1217,7 @@ index 0b4ae56..2b3df9d 100644
          else
 -            diagnostics.push(unresolvedSkillDiagnostic(env, entry));
 +            diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
-     }
--    return { paths, diagnostics };
++    }
 +    return { paths: preferMarkdownAliasPaths(env, paths), diagnostics };
 +}
 +/** Avoid having Pi's canonical merge hide an eligible Markdown alias behind an unusable spelling. */
@@ -1209,7 +1240,8 @@ index 0b4ae56..2b3df9d 100644
 +        const canonical = realPathOrSpelling(path);
 +        if (isMarkdownPathAlias(env, path, canonical))
 +            aliased.add(canonical);
-+    }
+     }
+-    return { paths, diagnostics };
 +    // The input already passed trust checks. This changes neither saved entries nor other path precedence.
 +    return aliased.size === 0
 +        ? paths
@@ -1255,7 +1287,7 @@ index 0b4ae56..2b3df9d 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -625,38 +1308,40 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -625,38 +1338,40 @@ export async function resolveSkillEntryPath(env, context, source) {
   * Returns the line to show, or `undefined` when it has already reported an error. The list is mutated in
   * place because the loader holds the same array.
   */
@@ -1314,7 +1346,7 @@ index 0b4ae56..2b3df9d 100644
      const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
      if (!additionalSkillPaths.some(matches)) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -664,17 +1349,56 @@ async function applySessionSkillChange(env, session, context) {
+@@ -664,17 +1379,66 @@ async function applySessionSkillChange(env, session, context) {
      }
      const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
@@ -1358,6 +1390,21 @@ index 0b4ae56..2b3df9d 100644
 +        return undefined;
 +    return [text.slice(0, index).trimEnd(), text.slice(index)];
 +}
++function parseInteractiveMutationArgs(command, rest) {
++    const prefix = splitFirstToken(rest);
++    if (prefix && interactiveScopeFlags.has(prefix[0])) {
++        const literal = splitFirstToken(prefix[1]);
++        if (literal?.[0] === "--")
++            return [command, prefix[0], "--", literal[1]];
++        if (!hasDisallowedInteractiveFlag(prefix[1]))
++            return [command, prefix[0], prefix[1]];
++    }
++    const suffix = splitLastToken(rest);
++    if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
++        return [command, suffix[0], suffix[1]];
++    }
++    return undefined;
++}
 +function parseInteractiveSkillsArgs(text) {
 +    const body = text.slice("/skills".length).trim();
 +    if (!body)
@@ -1367,20 +1414,15 @@ index 0b4ae56..2b3df9d 100644
 +        return [body];
 +    const [command, rest] = first;
 +    if (command === "add" || command === "remove") {
-+        const suffix = splitLastToken(rest);
-+        if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
-+            return [command, suffix[0], suffix[1]];
-+        }
-+        const prefix = splitFirstToken(rest);
-+        if (prefix && interactiveScopeFlags.has(prefix[0]) && !hasDisallowedInteractiveFlag(prefix[1])) {
-+            return [command, prefix[0], prefix[1]];
-+        }
++        const parsed = parseInteractiveMutationArgs(command, rest);
++        if (parsed)
++            return parsed;
 +    }
 +    return body.split(/\s+/).filter(Boolean);
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -684,7 +1408,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
+@@ -684,7 +1448,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
   * API of its own.
   */
  export async function handleSkillsInteractive(env, text, context) {
@@ -1389,7 +1431,7 @@ index 0b4ae56..2b3df9d 100644
      if (args.length === 1 && args[0] === "reload") {
          await context.reload();
          return;
-@@ -697,13 +1421,13 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -697,13 +1461,13 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      let lines = result.lines;
      if (result.session) {

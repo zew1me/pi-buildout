@@ -1329,6 +1329,15 @@ function runActiveCommand(
     return resolveSkillPath(env, path, options.cwd) === absolute;
   };
 
+  const interactiveLiteralOperand = (path: string, absolute: string): string | undefined => {
+    if (!options.allowSession || /[\r\n]/.test(path) || path.trim() !== path) return undefined;
+    if (!hasDisallowedInteractiveFlag(path)) return undefined;
+    if (resolveSkillPath(env, path, options.cwd) !== absolute || !isCheckoutRelativeSkill(env, path)) {
+      return undefined;
+    }
+    return `${path} (remove with: ${surface} remove --repo -- ${path})`;
+  };
+
   const operand = (entry: ActiveSkillEntry): string => {
     const { source, scope } = entry;
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
@@ -1359,6 +1368,10 @@ function runActiveCommand(
       (!anchoredCollision || isCheckoutRelativeSkill(env, source))
     ) {
       return source;
+    }
+    if (anchoredCollision) {
+      const literal = interactiveLiteralOperand(relative, absolute) ?? interactiveLiteralOperand(source, absolute);
+      if (literal !== undefined) return literal;
     }
     return `${source} (relative to ${root})`;
   };
@@ -1399,6 +1412,31 @@ function persistedAddForm(env: SkillEnvironment, source: string, target: string,
   return persistedForm(env, source, target, context);
 }
 
+function parseMutationArgs(
+  rest: string[],
+  surface: string,
+  command: "add" | "remove",
+  allowSession: boolean,
+): { source: string; scope: SkillScope } {
+  const usage = `Usage: ${surface} ${command} <skill-or-path> ${scopeList(allowSession)}`;
+  const separator = rest.indexOf("--");
+  if (separator !== -1) {
+    const before = rest.slice(0, separator);
+    const after = rest.slice(separator + 1);
+    if (after.length !== 1 || !after[0]) throw new Error(usage);
+    const scope = scopeFromArgs(before, allowSession);
+    if (before.length !== 1) throw new Error(usage);
+    return { source: after[0], scope };
+  }
+  const source = rest.find((arg) => !arg.startsWith("--"));
+  if (!source) throw new Error(usage);
+  const scope = scopeFromArgs(rest, allowSession);
+  if (rest.length !== 2 || rest.some((arg) => ![source, `--${scope}`].includes(arg))) {
+    throw new Error(usage);
+  }
+  return { source, scope };
+}
+
 async function runMutationCommand(
   env: SkillEnvironment,
   command: "add" | "remove",
@@ -1406,14 +1444,7 @@ async function runMutationCommand(
   surface: string,
   options: SkillCommandOptions,
 ): Promise<SkillCommandResult> {
-  const scopes = scopeList(options.allowSession ?? false);
-  const source = rest.find((arg) => !arg.startsWith("--"));
-  if (!source) throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopes}`);
-
-  const scope = scopeFromArgs(rest, options.allowSession);
-  if (rest.length !== 2 || rest.some((arg) => ![source, `--${scope}`].includes(arg))) {
-    throw new Error(`Usage: ${surface} ${command} <skill-or-path> ${scopes}`);
-  }
+  const { source, scope } = parseMutationArgs(rest, surface, command, options.allowSession ?? false);
 
   // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
   // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
@@ -1773,6 +1804,20 @@ function splitLastToken(text: string): [string, string] | undefined {
   return [text.slice(0, index).trimEnd(), text.slice(index)];
 }
 
+function parseInteractiveMutationArgs(command: string, rest: string): string[] | undefined {
+  const prefix = splitFirstToken(rest);
+  if (prefix && interactiveScopeFlags.has(prefix[0])) {
+    const literal = splitFirstToken(prefix[1]);
+    if (literal?.[0] === "--") return [command, prefix[0], "--", literal[1]];
+    if (!hasDisallowedInteractiveFlag(prefix[1])) return [command, prefix[0], prefix[1]];
+  }
+  const suffix = splitLastToken(rest);
+  if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
+    return [command, suffix[0], suffix[1]];
+  }
+  return undefined;
+}
+
 function parseInteractiveSkillsArgs(text: string): string[] {
   const body = text.slice("/skills".length).trim();
   if (!body) return [];
@@ -1780,14 +1825,8 @@ function parseInteractiveSkillsArgs(text: string): string[] {
   if (!first) return [body];
   const [command, rest] = first;
   if (command === "add" || command === "remove") {
-    const suffix = splitLastToken(rest);
-    if (suffix && interactiveScopeFlags.has(suffix[1]) && !hasDisallowedInteractiveFlag(suffix[0])) {
-      return [command, suffix[0], suffix[1]];
-    }
-    const prefix = splitFirstToken(rest);
-    if (prefix && interactiveScopeFlags.has(prefix[0]) && !hasDisallowedInteractiveFlag(prefix[1])) {
-      return [command, prefix[0], prefix[1]];
-    }
+    const parsed = parseInteractiveMutationArgs(command, rest);
+    if (parsed) return parsed;
   }
   return body.split(/\s+/).filter(Boolean);
 }

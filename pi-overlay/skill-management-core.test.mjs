@@ -669,6 +669,63 @@ test("interactive repo active and removal support colliding paths with non-scope
   }
 });
 
+test("interactive repo active and literal -- removal support colliding paths containing scope flags", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const relative = "./review --repo draft";
+  const anchored = "file:///work/review%20--repo%20draft";
+  const { env, store } = createEnvironment({
+    files: { "/work/review --repo draft": "", "/work/sub": "" },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+  });
+  env.path.resolve = posix.resolve;
+  env.path.relative = posix.relative;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+  const reset = () => store.set(config, JSON.stringify({ [key]: { enabled: [relative, anchored] } }));
+
+  for (const { cwd, displayed } of [
+    { cwd: "/work", displayed: "./review --repo draft" },
+    { cwd: "/work/sub", displayed: "./../review --repo draft" },
+  ]) {
+    reset();
+    const { context, calls } = createInteractiveContext(env);
+    context.cwd = cwd;
+    await handleSkillsInteractive(env, "/skills active", context);
+    const expectedCommand = `/skills remove --repo -- ${displayed}`;
+    assert.deepEqual(calls.output[0]?.split("\n"), [
+      "Active skills:",
+      `  repo: ${displayed} (remove with: ${expectedCommand})`,
+      `  repo: ${anchored}`,
+    ]);
+
+    // Ordinary forms with an embedded scope flag are still rejected without modifying storage.
+    for (const bad of [
+      `/skills remove ${displayed} --repo`,
+      `/skills remove --repo ${displayed}`,
+      "/skills remove --repo --",
+    ]) {
+      calls.warnings.length = 0;
+      await handleSkillsInteractive(env, bad, context);
+      assert.equal(calls.warnings.length, 1);
+      assert.deepEqual(readStored(store, config)[key].enabled, [relative, anchored]);
+    }
+
+    // The explicit literal form removes only the checkout-relative entry.
+    calls.warnings.length = 0;
+    await handleSkillsInteractive(env, expectedCommand, context);
+    assert.deepEqual(calls.warnings, []);
+    assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
+  }
+
+  // The anchored file URL removes only the anchored entry.
+  reset();
+  const { context, calls } = createInteractiveContext(env);
+  context.cwd = "/work";
+  await handleSkillsInteractive(env, `/skills remove ${anchored} --repo`, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, config)[key].enabled, [relative]);
+});
+
 test("directory add captures its target before catalog lookup even if a parent checkout appears", async () => {
   /** @type {Record<string, string>} */
   const git = {};
