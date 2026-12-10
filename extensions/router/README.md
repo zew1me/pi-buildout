@@ -154,6 +154,7 @@ mode keep the failed model when Pi supplies an allowed one; otherwise they try t
 | `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
 | `/route pin <tier\|auto>`     | Force a tier                                                    |
 | `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
+| `/route escalate`             | Raise the current task's tier floor by one tier                 |
 | `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
 
 An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the

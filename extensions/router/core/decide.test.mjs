@@ -373,6 +373,42 @@ describe("decide", () => {
     assert.equal(d.lease.failureFloor, undefined);
   });
 
+  it("escalates to a manual floor without features, bypasses the switch gate, and drops it on a new task", () => {
+    const warm = {
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "short", { distributions: { horizon: { short: 0.6, multi_step: 0.4 } } }),
+      context: { tokens: 400_000, cachedShare: 0.99 },
+    };
+    const held = run({ ...warm, lease: lease("low") });
+    assert.equal(held.reason, "hold");
+
+    const manual = run({ ...warm, lease: lease("low", { manualFloor: "medium" }) });
+    assert.equal(manual.reason, "escalate");
+    assert.equal(manual.tier, "medium");
+    assert.equal(manual.lease.manualFloor, "medium");
+    assert.ok(manual.notes.some((note) => note.includes("manual escalation raised the floor to medium")));
+
+    const continued = run({ lease: manual.lease, gate: { action: "continue", reason: "x" } });
+    assert.equal(continued.reason, "hold");
+    assert.equal(continued.tier, "medium");
+
+    const unclassified = run({
+      lease: lease("low", { manualFloor: "medium" }),
+      gate: { action: "continue", reason: "x" },
+    });
+    assert.equal(unclassified.reason, "escalate");
+    assert.equal(unclassified.tier, "medium");
+    assert.ok(unclassified.notes.some((note) => note.includes("manual escalation raised the floor to medium")));
+
+    const fresh = run({
+      lease: manual.lease,
+      gate: { action: "new_task", reason: "x", hardBoundary: "manual_reset" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(fresh.tier, "micro");
+    assert.equal(fresh.lease.manualFloor, undefined);
+  });
+
   it("records the replacement's own tier when a deferred downgrade cannot keep the incumbent", () => {
     const now = 1_000_000_000;
     const d = run({

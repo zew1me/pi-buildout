@@ -159,6 +159,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
   let pendingFloor: Tier | undefined;
+  let pendingManualFloor: Tier | undefined;
   let last: LastDecision | undefined;
   const processedFailures = new Set<number>();
   const failureCounts = new Map<string, { count: number; editSince: boolean }>();
@@ -340,15 +341,37 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
     const shadow = mode() === "shadow";
     if (!last) {
-      ctx.ui.setStatus(STATUS_KEY, `router ${mode()}`);
+      const floor = pendingManualFloor ? ` (floor:${pendingManualFloor})` : "";
+      ctx.ui.setStatus(STATUS_KEY, `router ${mode()}${floor}`);
       return;
     }
     const d = last.decision;
     const would = `${d.tier}:${d.route.modelId}@${d.route.effort}`;
+    const floor = pendingManualFloor ? `, floor:${pendingManualFloor}` : "";
     ctx.ui.setStatus(
       STATUS_KEY,
-      shadow ? `router shadow → would ${would} (${d.reason})` : `router ${would} (${d.reason})`,
+      shadow ? `router shadow → would ${would} (${d.reason}${floor})` : `router ${would} (${d.reason}${floor})`,
     );
+  }
+
+  function activeTaskLease(ctx: ExtensionContext): Lease | undefined {
+    if (pendingBoundary) return undefined;
+    const branchLease = normalizeRouterState(storedRouterState(ctx.sessionManager.getBranch())).lease;
+    if (branchLease && (!last || branchLease.taskId === last.decision.lease.taskId)) return branchLease;
+    return last?.decision.lease;
+  }
+
+  function withPendingFloors(lease: Lease | undefined): Lease | undefined {
+    const failure = pendingFloor;
+    const manual = pendingManualFloor;
+    pendingFloor = undefined;
+    pendingManualFloor = undefined;
+    if (!lease || (!failure && !manual)) return lease;
+    return {
+      ...lease,
+      ...(failure ? { failureFloor: maxTier(lease.failureFloor ?? "micro", failure) } : {}),
+      ...(manual ? { manualFloor: maxTier(lease.manualFloor ?? "micro", manual) } : {}),
+    };
   }
 
   async function routeUser(
@@ -365,9 +388,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const steering = steerPending;
     steerPending = false;
 
-    let lease: Lease | undefined = state.lease;
-    if (lease && pendingFloor) lease = { ...lease, failureFloor: maxTier(lease.failureFloor ?? "micro", pendingFloor) };
-    pendingFloor = undefined;
+    const lease = withPendingFloors(state.lease);
 
     const gate = steering
       ? ({ action: "continue", reason: "steering/follow-up stays in the running task" } as const)
@@ -588,6 +609,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       event.reason === "startup" || event.reason === "resume" || event.reason === "reload" ? undefined : "new_session";
     prefetch = undefined;
     pendingFloor = undefined;
+    pendingManualFloor = undefined;
     failureCounts.clear();
     last = undefined;
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
@@ -598,6 +620,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   // Settings live on the branch: /tree navigation must load the new branch's settings.
   pi.on("session_tree", (_event, ctx) => {
     settings = branchSettings(ctx);
+    pendingFloor = undefined;
+    pendingManualFloor = undefined;
+    last = undefined;
     setStatus(ctx);
   });
 
@@ -612,6 +637,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("session_compact", () => {
     pendingBoundary = "post_compaction";
+    pendingManualFloor = undefined;
   });
 
   pi.on("session_shutdown", async () => {
@@ -721,10 +747,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   function statusText(ctx: ExtensionContext): string {
+    const floor = pendingManualFloor ?? activeTaskLease(ctx)?.manualFloor;
     const lines = [
       `mode: ${mode()}${settings.mode ? " (session)" : ""}  pin: ${
         settings.pin.tier ?? "auto"
-      }/${settings.pin.effort ?? "auto"}`,
+      }/${settings.pin.effort ?? "auto"}${floor ? `  floor: ${floor}` : ""}`,
       `baseline: ${routeKey(config.baseline)}@${config.baseline.effort}`,
     ];
     if (last) {
@@ -755,10 +782,42 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return lines.join("\n");
   }
 
-  const SUBCOMMANDS = ["status", "shadow", "active", "reset", "pin", "effort", "fail"];
+  async function escalateTask(ctx: ExtensionContext): Promise<void> {
+    if (settings.pin.tier) {
+      ctx.ui.notify(`Tier is pinned to "${settings.pin.tier}"; unpin first with /route pin auto`, "error");
+      return;
+    }
+    const lease = activeTaskLease(ctx);
+    if (!lease) {
+      ctx.ui.notify("Nothing routed yet", "warning");
+      return;
+    }
+    const baseTier = maxTier(lease.tier, maxTier(lease.manualFloor ?? "micro", lease.failureFloor ?? "micro"));
+    const currentTier = pendingManualFloor ? maxTier(baseTier, pendingManualFloor) : baseTier;
+    const next = nextTierUp(currentTier);
+    if (next === currentTier) {
+      ctx.ui.notify(`Already at the maximum tier (${currentTier})`, "error");
+      return;
+    }
+    pendingManualFloor = next;
+    setStatus(ctx);
+    ctx.ui.notify(`Escalated task tier from ${currentTier} to ${next}`, "info");
+    await emit(
+      {
+        kind: "settings",
+        mode: mode(),
+        pin: settings.pin,
+        escalate: { from: currentTier, to: next, taskId: lease.taskId },
+      },
+      ctx,
+    );
+  }
+
+  const SUBCOMMANDS = ["status", "shadow", "active", "reset", "pin", "effort", "escalate", "fail"];
 
   pi.registerCommand("route", {
-    description: "Model router: status | shadow | active | reset | pin <tier|auto> | effort <level|auto> | fail",
+    description:
+      "Model router: status | shadow | active | reset | pin <tier|auto> | effort <level|auto> | escalate | fail",
     getArgumentCompletions: (prefix) =>
       SUBCOMMANDS.filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name })),
     handler: async (args, ctx) => {
@@ -775,6 +834,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
           break;
         case "reset":
           pendingBoundary = "manual_reset";
+          pendingFloor = undefined;
+          pendingManualFloor = undefined;
           settings = { pin: {} };
           break;
         case "pin":
@@ -795,6 +856,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
             return;
           }
           break;
+        case "escalate":
+          await escalateTask(ctx);
+          return;
         case "fail":
           if (!lastDispatched) {
             ctx.ui.notify("Nothing routed yet", "warning");
