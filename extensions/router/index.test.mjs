@@ -1135,6 +1135,31 @@ describe("router extension", () => {
     await h.command().handler("escalate", h.ctx);
     assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
   });
+
+  it("preserves pending manual escalation if routing fails before resolving a model", async () => {
+    const authed = new Set(["openai-codex", "opencode-go", "opencode"]);
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    h.ctx.modelRegistry.hasConfiguredAuth = (/** @type {any} */ m) => authed.has(m.provider);
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    await h.command().handler("escalate", h.ctx);
+    authed.clear();
+    await assert.rejects(() => h.route({ reason: "user", state: first.state, messages: h.user("go ahead") }));
+
+    authed.add("openai-codex");
+    const recovered = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(recovered.state.lease.tier, "low");
+    assert.equal(recovered.state.lease.manualFloor, "low");
+  });
 });
 
 describe("Pi contract canary", () => {

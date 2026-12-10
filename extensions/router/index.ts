@@ -362,17 +362,22 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return last?.decision.lease;
   }
 
-  function withPendingFloors(lease: Lease | undefined): Lease | undefined {
-    const failure = pendingFloor;
-    const manual = pendingManualFloor;
-    pendingFloor = undefined;
-    pendingManualFloor = undefined;
+  function mergePendingFloors(
+    lease: Lease | undefined,
+    failure: Tier | undefined,
+    manual: Tier | undefined,
+  ): Lease | undefined {
     if (!lease || (!failure && !manual)) return lease;
     return {
       ...lease,
       ...(failure ? { failureFloor: maxTier(lease.failureFloor ?? "micro", failure) } : {}),
       ...(manual ? { manualFloor: maxTier(lease.manualFloor ?? "micro", manual) } : {}),
     };
+  }
+
+  function clearConsumedFloors(failure: Tier | undefined, manual: Tier | undefined): void {
+    if (pendingFloor === failure) pendingFloor = undefined;
+    if (pendingManualFloor === manual) pendingManualFloor = undefined;
   }
 
   async function routeUser(
@@ -389,7 +394,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const steering = steerPending;
     steerPending = false;
 
-    const lease = withPendingFloors(state.lease);
+    const failure = pendingFloor;
+    const manual = pendingManualFloor;
+    const lease = mergePendingFloors(state.lease, failure, manual);
 
     const gate = steering
       ? ({ action: "continue", reason: "steering/follow-up stays in the running task" } as const)
@@ -426,6 +433,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const currentMode = mode();
     const target = currentMode === "active" ? decision.route : config.baseline;
     const resolved = resolve(ctx, target, request.previous);
+    clearConsumedFloors(failure, manual);
     lastDispatched = resolved.route;
     if (decision.lease.taskId !== lease?.taskId) failureCounts.clear();
     last = {
