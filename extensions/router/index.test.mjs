@@ -1047,6 +1047,40 @@ describe("router extension", () => {
     await h.command().handler("escalate", h.ctx);
     assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
   });
+
+  it("advances /route escalate above a pending failure floor", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    // stopReason === "length" queues pendingFloor = "low"; escalating should advance to "medium".
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: first.model.provider,
+          model: first.model.id,
+          stopReason: "length",
+          content: [],
+          timestamp: 1,
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20 },
+        },
+      ],
+    });
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from low to medium", level: "info" });
+
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(next.state.lease.tier, "medium");
+  });
 });
 
 describe("Pi contract canary", () => {

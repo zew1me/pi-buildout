@@ -792,7 +792,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       ctx.ui.notify("Nothing routed yet", "warning");
       return;
     }
-    const baseTier = maxTier(lease.tier, maxTier(lease.manualFloor ?? "micro", lease.failureFloor ?? "micro"));
+    const baseTier = maxTier(
+      maxTier(lease.tier, lease.manualFloor ?? "micro"),
+      maxTier(lease.failureFloor ?? "micro", pendingFloor ?? "micro"),
+    );
     const currentTier = pendingManualFloor ? maxTier(baseTier, pendingManualFloor) : baseTier;
     const next = nextTierUp(currentTier);
     if (next === currentTier) {
