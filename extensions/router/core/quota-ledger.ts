@@ -285,14 +285,19 @@ function latestBy(holds: readonly Hold[], field: (value: Cooldown) => number | u
   return latest;
 }
 
-/** The hold in force, if any, carrying the latest failure and probe of any hold since the last clear. */
+/**
+ * The hold in force, if any, carrying the latest failure of any hold since the last clear, and the latest probe made
+ * since the hold in force began.
+ */
 function heldCooldown(register: CooldownRegister): Cooldown | undefined {
   let held = register.holds.at(-1)?.value;
   if (!held) return undefined;
   const failedAt = register.failure?.value.failedAt;
   if (failedAt !== undefined && failedAt > (held.failedAt ?? -Infinity)) held = { ...held, failedAt };
   const probe = register.probe?.value;
-  if (probe?.probeAt !== undefined && probe.probeAt > (held.probeAt ?? -Infinity)) {
+  // A hold that expired leaves its probe behind; only a probe within the hold in force (since it began) carries over.
+  const current = probe?.probeAt !== undefined && probe.probeAt >= (held.since ?? -Infinity);
+  if (current && probe.probeAt !== undefined && probe.probeAt > (held.probeAt ?? -Infinity)) {
     held = { ...held, probeAt: probe.probeAt, probes: Math.max(held.probes ?? 0, probe.probes ?? 0) };
   }
   return held;

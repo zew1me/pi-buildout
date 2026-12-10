@@ -112,6 +112,28 @@ describe("quota ledger fold", () => {
     assert.equal(held(after, "k")?.probeAt, undefined);
   });
 
+  it("does not carry a probe over from a hold that expired into a new one", () => {
+    const old = {
+      until: NOW - 20,
+      streak: 3,
+      reason: "quota",
+      since: NOW - 90,
+      failedAt: NOW - 60,
+      probeAt: NOW - 60,
+      probes: 1,
+    };
+    const fresh = { until: NOW + 30, streak: 4, reason: "quota", since: NOW - 10, failedAt: NOW - 10 };
+    /** @type {import("./quota-ledger.ts").QuotaEvent[]} */
+    const events = [
+      { t: "cooldown", at: NOW - 60, key: "k", value: old },
+      { t: "cooldown", at: NOW - 10, key: "k", value: fresh },
+    ];
+    for (const order of permutations(events)) {
+      const aggregate = applyQuotaEvents(emptyAggregate(), order, NOW);
+      assert.deepEqual(held(normalizeAggregate(JSON.parse(JSON.stringify(aggregate))), "k"), fresh);
+    }
+  });
+
   it("shortens a hold when a clear precedes the shorter hold", () => {
     const events = [cooldown("k", NOW - 9, NOW + 1_000), cooldown("k", NOW, null), cooldown("k", NOW + 1, NOW + 10)];
     for (const order of permutations(events)) {
