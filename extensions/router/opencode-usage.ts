@@ -1,3 +1,4 @@
+import { QUOTA_ASYMPTOTE } from "./core/quota.ts";
 import type { Snapshot } from "./usage-poller.ts";
 import { object, UsagePoller } from "./usage-poller.ts";
 
@@ -33,13 +34,15 @@ function parseUsage(value: unknown, now: number): Snapshot | undefined {
   const usage = object(object(value).usage);
   let fraction = 0;
   let resetAt = Infinity;
+  let exhaustedUntil: number | undefined;
   for (const window of WINDOWS) {
     const meter = parseMeter(usage[window], now);
     if (!meter) return;
     fraction = Math.max(fraction, meter.fraction);
     resetAt = Math.min(resetAt, meter.resetAt);
+    if (meter.fraction >= QUOTA_ASYMPTOTE) exhaustedUntil = Math.max(exhaustedUntil ?? -Infinity, meter.resetAt);
   }
-  return { fraction, resetAt };
+  return { fraction, resetAt, ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }) };
 }
 
 /** The official Go usage endpoint with a plain API key. */

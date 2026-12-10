@@ -35,6 +35,39 @@ const permutations = (items) =>
       );
 
 describe("quota ledger fold", () => {
+  it("keeps a hold's start and probe marker through a journal round trip", () => {
+    const value = { until: NOW + 5, streak: 1, reason: "quota", since: NOW - 9, probeAt: NOW - 1, probes: 2 };
+    const line = new TextEncoder().encode(`${JSON.stringify({ t: "cooldown", at: NOW, key: "group:g", value })}\n`);
+    const folded = applyQuotaEvents(emptyAggregate(), parseJournal(line, 0).events, NOW);
+    assert.deepEqual(held(normalizeAggregate(JSON.parse(JSON.stringify(folded))), "group:g"), value);
+  });
+
+  it("journals a probe marker, and the newer marker is the hold in force", () => {
+    const before = { until: NOW + 5, streak: 1, reason: "quota", since: NOW - 9 };
+    const after = { ...before, probeAt: NOW, probes: 1 };
+    const events = quotaDiffEvents(
+      { ...emptyQuotaState(), cooldowns: { k: before } },
+      { ...emptyQuotaState(), cooldowns: { k: after } },
+      NOW,
+    );
+    assert.equal(events.length, 1);
+    /** @type {import("./quota-ledger.ts").QuotaEvent} */
+    const old = { t: "cooldown", at: NOW - 9, key: "k", value: before };
+    for (const order of permutations([old, ...events])) {
+      assert.deepEqual(held(applyQuotaEvents(emptyAggregate(), order, NOW), "k"), after);
+    }
+  });
+
+  it("shortens a hold when a clear precedes the shorter hold", () => {
+    const events = [cooldown("k", NOW - 9, NOW + 1_000), cooldown("k", NOW, null), cooldown("k", NOW + 1, NOW + 10)];
+    for (const order of permutations(events)) {
+      assert.equal(held(applyQuotaEvents(emptyAggregate(), order, NOW), "k")?.until, NOW + 10);
+    }
+    // Without the clear, the longer hold stays in force.
+    const unclear = [cooldown("k", NOW - 9, NOW + 1_000), cooldown("k", NOW + 1, NOW + 10)];
+    assert.equal(held(applyQuotaEvents(emptyAggregate(), unclear, NOW), "k")?.until, NOW + 1_000);
+  });
+
   it("adds usage from every journal, whatever the order", () => {
     const a = applyQuotaEvents(applyQuotaEvents(emptyAggregate(), [usage("1")], NOW), [usage("2"), usage("3")], NOW);
     const b = applyQuotaEvents(applyQuotaEvents(emptyAggregate(), [usage("2"), usage("3")], NOW), [usage("1")], NOW);

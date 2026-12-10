@@ -82,6 +82,9 @@ function cooldownValue(value: unknown): Cooldown | undefined {
     until: candidate.until,
     streak: candidate.streak,
     reason: typeof candidate.reason === "string" ? candidate.reason : "",
+    ...(timestamp(candidate.since) ? { since: candidate.since } : {}),
+    ...(timestamp(candidate.probeAt) ? { probeAt: candidate.probeAt } : {}),
+    ...(finite(candidate.probes) && candidate.probes >= 0 ? { probes: candidate.probes } : {}),
   };
 }
 
@@ -216,11 +219,17 @@ export function normalizeAggregate(value: unknown): QuotaAggregate {
 
 type Folded = Pick<QuotaAggregate, "usage" | "cooldowns" | "observed">;
 
-/** Longer `until` first; equal holds are ordered by streak, then reason, so every fold picks the same one. */
+/**
+ * Longer `until` first; equal holds are ordered by streak, reason, then the later probe, so every fold picks the
+ * same one.
+ */
 function outlasts(a: Cooldown, b: Cooldown): boolean {
   if (a.until !== b.until) return a.until > b.until;
   if (a.streak !== b.streak) return a.streak > b.streak;
-  return a.reason > b.reason;
+  if (a.reason !== b.reason) return a.reason > b.reason;
+  if ((a.probeAt ?? -Infinity) !== (b.probeAt ?? -Infinity)) return (a.probeAt ?? -Infinity) > (b.probeAt ?? -Infinity);
+  if ((a.probes ?? 0) !== (b.probes ?? 0)) return (a.probes ?? 0) > (b.probes ?? 0);
+  return (a.since ?? -Infinity) > (b.since ?? -Infinity);
 }
 
 /**
@@ -309,7 +318,12 @@ export function quotaView(aggregate: QuotaAggregate, unfolded: readonly QuotaEve
 }
 
 const sameCooldown = (a: Cooldown | undefined, b: Cooldown | undefined): boolean =>
-  a?.until === b?.until && a?.streak === b?.streak && a?.reason === b?.reason;
+  a?.until === b?.until &&
+  a?.streak === b?.streak &&
+  a?.reason === b?.reason &&
+  a?.since === b?.since &&
+  a?.probeAt === b?.probeAt &&
+  a?.probes === b?.probes;
 
 /**
  * Cooldown and observation events for one local mutation. Diff only around a mutation, never across a

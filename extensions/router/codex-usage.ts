@@ -1,3 +1,4 @@
+import { QUOTA_ASYMPTOTE } from "./core/quota.ts";
 import type { Snapshot } from "./usage-poller.ts";
 import { object, UsagePoller } from "./usage-poller.ts";
 import { StoredLogin } from "./stored-login.ts";
@@ -81,11 +82,18 @@ function parseUsage(value: unknown, now: number): Snapshot | undefined {
   // A window may be absent, but a malformed one could hide an exhausted limit.
   if (windows.includes(undefined)) return;
   const present = windows.filter((window): window is Snapshot => window != null);
-  if (present.length === 0) return blocked ? { fraction: 1, resetAt: now + BLOCKED_RESET_MS } : undefined;
+  if (present.length === 0) {
+    return blocked
+      ? { fraction: 1, resetAt: now + BLOCKED_RESET_MS, exhaustedUntil: now + BLOCKED_RESET_MS }
+      : undefined;
+  }
+  // A blocked account names no window, so it stays blocked until every window has reset.
+  const exhausted = blocked ? present : present.filter((window) => window.fraction >= QUOTA_ASYMPTOTE);
   // Windows are read by their own limits, not by position: plans differ in which windows they enforce.
   return {
     fraction: blocked ? 1 : Math.max(...present.map((window) => window.fraction)),
     resetAt: Math.min(...present.map((window) => window.resetAt)),
+    ...(exhausted.length ? { exhaustedUntil: Math.max(...exhausted.map((window) => window.resetAt)) } : {}),
   };
 }
 

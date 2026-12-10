@@ -307,3 +307,39 @@ test("does not reuse a rejected token until the login file is read again", async
   await login.refresh();
   assert.ok(login.current());
 });
+
+test("reports when the exhausted windows reset, not the earliest reset", async () => {
+  /** @type {any[]} */
+  const samples = [];
+  const poll = new CodexUsage({
+    now: () => NOW,
+    fetch: async () =>
+      Response.json(usage({ primary_window: window(30, INTERVAL), secondary_window: window(100, 50 * INTERVAL) })),
+    onSample: (sample) => samples.push(sample),
+  });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].fraction, 1);
+  assert.equal(samples[0].resetAt, seconds(NOW + INTERVAL) * 1_000);
+  assert.equal(samples[0].exhaustedUntil, seconds(NOW + 50 * INTERVAL) * 1_000);
+  assert.equal(samples[0].requestedAt, NOW);
+});
+
+test("holds a blocked account until every window has reset", async () => {
+  /** @type {any[]} */
+  const samples = [];
+  const poll = new CodexUsage({
+    now: () => NOW,
+    fetch: async () =>
+      Response.json(
+        usage({
+          allowed: false,
+          primary_window: window(30, INTERVAL),
+          secondary_window: window(60, 50 * INTERVAL),
+        }),
+      ),
+    onSample: (sample) => samples.push(sample),
+  });
+  await poll.refresh(INTERVAL, CREDENTIAL);
+  assert.equal(samples[0].exhaustedUntil, seconds(NOW + 50 * INTERVAL) * 1_000);
+});
