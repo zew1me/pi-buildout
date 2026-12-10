@@ -58,6 +58,31 @@ describe("quota ledger fold", () => {
     }
   });
 
+  it("keeps the latest failure time when a longer hold from another instance wins", () => {
+    // One instance re-held the group after a failed probe; another, not yet aware, extended it from a meter reading.
+    const failed = { until: NOW + 72, streak: 3, reason: "quota", since: NOW - 50, failedAt: NOW - 5 };
+    const extended = { until: NOW + 100, streak: 2, reason: "quota", since: NOW - 50, failedAt: NOW - 40 };
+    /** @type {import("./quota-ledger.ts").QuotaEvent[]} */
+    const events = [
+      { t: "cooldown", at: NOW - 5, key: "k", value: failed },
+      { t: "cooldown", at: NOW - 3, key: "k", value: extended },
+    ];
+    for (const order of permutations(events)) {
+      const aggregate = applyQuotaEvents(emptyAggregate(), order, NOW);
+      assert.deepEqual(held(aggregate, "k"), { ...extended, failedAt: NOW - 5 });
+      // It survives writing and reloading the aggregate.
+      assert.equal(held(normalizeAggregate(JSON.parse(JSON.stringify(aggregate))), "k")?.failedAt, NOW - 5);
+    }
+    // A clear forgets failures older than it.
+    const cleared = applyQuotaEvents(emptyAggregate(), [...events, cooldown("k", NOW - 1, null)], NOW);
+    const after = applyQuotaEvents(
+      cleared,
+      [{ t: "cooldown", at: NOW, key: "k", value: { ...extended, failedAt: NOW - 1 } }],
+      NOW,
+    );
+    assert.equal(held(after, "k")?.failedAt, NOW - 1);
+  });
+
   it("shortens a hold when a clear precedes the shorter hold", () => {
     const events = [cooldown("k", NOW - 9, NOW + 1_000), cooldown("k", NOW, null), cooldown("k", NOW + 1, NOW + 10)];
     for (const order of permutations(events)) {
