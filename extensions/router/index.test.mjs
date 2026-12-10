@@ -1081,6 +1081,60 @@ describe("router extension", () => {
     const next = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
     assert.equal(next.state.lease.tier, "medium");
   });
+
+  it("clears floor status on compaction, /route pin, and /tree after reset, and logs escalate telemetry", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    assert.ok(
+      h
+        .command()
+        .getArgumentCompletions("esc")
+        .some((/** @type {any} */ c) => c.value === "escalate"),
+    );
+
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: first.state },
+    });
+
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Telemetry records the manual escalation event.
+    const telemetryPath = join(h.agentDir, "router", "events.jsonl");
+    await eventually(() => {
+      const log = readFileSync(telemetryPath, "utf8");
+      assert.match(log, /"escalate":\{"from":"micro","to":"low","taskId":"/);
+    });
+
+    // Setting a tier pin clears pendingManualFloor and suppresses floor display.
+    await h.command().handler("pin medium", h.ctx);
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /floor:/);
+    await h.command().handler("pin auto", h.ctx);
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Compaction clears pendingManualFloor and refreshes the status line.
+    await h.fire("session_compact", {});
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+
+    // /tree clears pendingBoundary from reset/compaction so a branch lease can be escalated again.
+    await h.fire("session_tree", {});
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
+  });
 });
 
 describe("Pi contract canary", () => {

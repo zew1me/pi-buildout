@@ -340,14 +340,15 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       return;
     }
     const shadow = mode() === "shadow";
+    const pending = settings.pin.tier ? undefined : pendingManualFloor;
     if (!last) {
-      const floor = pendingManualFloor ? ` (floor:${pendingManualFloor})` : "";
+      const floor = pending ? ` (floor:${pending})` : "";
       ctx.ui.setStatus(STATUS_KEY, `router ${mode()}${floor}`);
       return;
     }
     const d = last.decision;
     const would = `${d.tier}:${d.route.modelId}@${d.route.effort}`;
-    const floor = pendingManualFloor ? `, floor:${pendingManualFloor}` : "";
+    const floor = pending ? `, floor:${pending}` : "";
     ctx.ui.setStatus(
       STATUS_KEY,
       shadow ? `router shadow → would ${would} (${d.reason}${floor})` : `router ${would} (${d.reason}${floor})`,
@@ -620,6 +621,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   // Settings live on the branch: /tree navigation must load the new branch's settings.
   pi.on("session_tree", (_event, ctx) => {
     settings = branchSettings(ctx);
+    pendingBoundary = undefined;
     pendingFloor = undefined;
     pendingManualFloor = undefined;
     last = undefined;
@@ -635,9 +637,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
   });
 
-  pi.on("session_compact", () => {
+  pi.on("session_compact", (_event, ctx) => {
     pendingBoundary = "post_compaction";
+    pendingFloor = undefined;
     pendingManualFloor = undefined;
+    setStatus(ctx);
   });
 
   pi.on("session_shutdown", async () => {
@@ -747,7 +751,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   function statusText(ctx: ExtensionContext): string {
-    const floor = pendingManualFloor ?? activeTaskLease(ctx)?.manualFloor;
+    const floor = settings.pin.tier ? undefined : (pendingManualFloor ?? activeTaskLease(ctx)?.manualFloor);
     const lines = [
       `mode: ${mode()}${settings.mode ? " (session)" : ""}  pin: ${
         settings.pin.tier ?? "auto"
@@ -844,8 +848,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         case "pin":
           if (value === "auto" || value === undefined)
             settings = { ...settings, pin: withoutKey(settings.pin, "tier") };
-          else if (isTier(value)) settings = { ...settings, pin: { ...settings.pin, tier: value } };
-          else {
+          else if (isTier(value)) {
+            pendingManualFloor = undefined;
+            settings = { ...settings, pin: { ...settings.pin, tier: value } };
+          } else {
             ctx.ui.notify(`Unknown tier "${value}" (micro, low, medium, high, auto)`, "error");
             return;
           }
