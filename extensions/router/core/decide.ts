@@ -327,7 +327,7 @@ function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   const floor = lease && !newTask ? taskFloor(lease) : undefined;
   if (lease && floor && tierIndex(floor.tier) > tierIndex(lease.tier)) {
     const raised = pickCandidate(candidates, floor.tier);
-    if (raised) {
+    if (raised && (tierIndex(raised.tier) > tierIndex(lease.tier) || !turn.currentUsable)) {
       turn.notes.push(floor.reason);
       return result(turn, "escalate", raised.tier, raised.route, false);
     }
