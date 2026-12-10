@@ -924,6 +924,34 @@ describe("router extension", () => {
     await h.fire("session_shutdown");
   });
 
+  it("keeps a probe's history when its stream fails after a 2xx status", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 2 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    // The streak, start and probe count carry on: the next probe waits the doubled interval.
+    assert.ok(
+      h.notes.at(-1).includes("(quota, streak 3, set 1970-01-12T13:46:40.000Z, next probe 1970-01-12T15:16:40.000Z)"),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
   it("never probes a held quota group from an out-of-loop request", async () => {
     let now = 1_000_000_000;
     const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });

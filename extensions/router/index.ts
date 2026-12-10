@@ -194,6 +194,11 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   /** Cache share of the last response, tied to the route that produced it. */
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
+  /**
+   * The group hold the last dispatched request's 2xx status cleared. A stream can still fail after its status, and a
+   * failure from that same request re-holds the group from this hold, keeping its streak, start and probe count.
+   */
+  let clearedHold: { key: string; hold: Cooldown } | undefined;
   let pendingFloor: Tier | undefined;
   let last: LastDecision | undefined;
   const processedFailures = new Set<number>();
@@ -233,6 +238,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
    */
   function dispatch(route: RouteRef): void {
     lastDispatched = route;
+    clearedHold = undefined;
     const key = groupCooldownKey(quotaGroupFor(config, route.provider));
     const hold = quota.cooldowns[key];
     if (hold && probeDue(hold, now())) updateQuota(markProbe(quota, key, now()));
@@ -640,8 +646,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (processedFailures.size > 100 && !oldest.done) processedFailures.delete(oldest.value);
     const failure = classifyFailure(errorMessage);
     const key = failure.groupWide ? groupCooldownKey(quotaGroupFor(config, route.provider)) : routeKey(route);
+    const restored =
+      clearedHold?.key === key && !quota.cooldowns[key]
+        ? { ...quota, cooldowns: { ...quota.cooldowns, [key]: clearedHold.hold } }
+        : quota;
+    clearedHold = undefined;
     updateQuota(
-      applyCooldown(quota, key, {
+      applyCooldown(restored, key, {
         now: now(),
         reason: failure.kind,
         initialStep: failure.initialStep,
@@ -763,6 +774,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const used = parseRateLimitUsedFraction(event.headers);
     let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
     if (event.status >= 200 && event.status < 300) {
+      const key = groupCooldownKey(group);
+      const hold = next.cooldowns[key];
+      clearedHold = hold ? { key, hold } : undefined;
       next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
       lastRetryAfterMs = undefined;
     } else {
