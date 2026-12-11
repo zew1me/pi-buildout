@@ -342,8 +342,10 @@ removal of unresolvable entries, `hasRepositoryRelativeSkills`, `projectTrustIsI
 refactored to pass this repository's lint and complexity gates and covered by new unit tests. The 1.9-only inputs are
 optional, so Pi 1.6.0 builds from the same overlay and gains the saved-path handling through a `pre-literal-paths`
 upgrade migration. Not adopted from the fork: its Pi 1.7.0 and 1.8.0 patches, its narrower project-trust resolution for
-`pi skills add` (`commandNeedsProjectTrust`), its multi-version test harness and release packaging changes, and its
-other extensions. The repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
+`pi skills add` (`commandNeedsProjectTrust`), its retry of a relative repository removal against the checkout root (this
+repository resolves relative operands against the working directory), its multi-version test harness and release
+packaging changes, and its other extensions. The reload trust guard is wired only into the 1.9.x integrations. The
+repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
 
 ## Pi `/skills` TypeScript overlay
 

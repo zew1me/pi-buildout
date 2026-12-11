@@ -4,8 +4,9 @@ This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.
 [TypeScript overlay](../../pi-overlay), the CLI/RPC wrappers shared with Pi 1.6.0, and a
 [version-specific integration patch](../../pi-overlay/versions/1.9.0/integration.patch).
 
-Pi 1.9 adds trusted project `.agents/skills/` directories to the catalog; they stay inactive until enabled. Because Pi
-1.9 can also save project trust implicitly when a reload finds new project resources, the integration patch:
+Trusted project `.agents/skills/` directories appear in the catalog but stay inactive until enabled. Because Pi saves
+project trust implicitly when a reload finds trust-requiring project resources that the session started without,
+the integration patch:
 
 - treats a configured checkout-relative repository activation as a trust-requiring project resource at startup;
 - refuses to save implicit trust on reload when a repository activation is checkout-relative, could become

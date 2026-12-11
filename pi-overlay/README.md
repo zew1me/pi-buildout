@@ -58,13 +58,15 @@ byte-identical across them; integration patches touch only upstream files. Pi 1.
 second import from the same module, and has its own patch because upstream changed the model-resolver import next to the
 CLI seam.
 
-Pi 1.9 can save project trust implicitly after a reload and adds `.agents/skills/` as a trust-requiring project
-resource, so its seams make more calls: `main.ts` and `project-trust.ts` count configured checkout-relative repository
-activations as trust-requiring resources and tell the loader when trust was only implicit, the reload in
-`interactive-mode.ts` asks `hasRepositoryRelativeSkills(..., { includePotential: true })` before saving trust, and the
-interactive `/skills` handler is bound to the session that issued it. The logic behind those calls lives in the shared
-core. Its 1.9-only inputs (`projectTrustIsImplicit`, `isCurrentSession`) are optional, so Pi 1.6.0's seams are
-unchanged. Pi 1.9.1's integration patch differs from 1.9.0's only in `interactive-mode.ts` hunk offsets.
+Pi saves project trust implicitly when a reload finds trust-requiring project resources that the session started
+without. The Pi 1.9 seams guard that save against repository skill activations, so they make more calls: `main.ts` and
+`project-trust.ts` count configured checkout-relative repository activations as trust-requiring resources and tell the
+loader when trust was only implicit, the reload in `interactive-mode.ts` asks
+`hasRepositoryRelativeSkills(..., { includePotential: true })` before saving trust, and the interactive `/skills`
+handler is bound to the session that issued it. The logic behind those calls lives in the shared core. Its 1.9-only
+inputs (`projectTrustIsImplicit`, `isCurrentSession`) are optional, so Pi 1.6.0's seams are unchanged; Pi 1.6.0 also
+saves implicit trust on reload, but its integration does not wire the guard. Pi 1.9.1's integration patch differs from
+1.9.0's only in `interactive-mode.ts` hunk offsets.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
