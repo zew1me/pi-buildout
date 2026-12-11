@@ -85,10 +85,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..f170bf9
+index 0000000..3722c1f
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1483 @@
+@@ -0,0 +1,1498 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -319,14 +319,16 @@ index 0000000..f170bf9
 +        if (strictDiscovery !== "repo" || !(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) {
 +            throw error;
 +        }
-+        // Some Git versions stop at --show-toplevel in bare repositories. Confirm that discovery is still bare
-+        // and capture its metadata together, so a newly visible worktree is not treated as rootless.
-+        const prefix = "true\n";
-+        const output = git(env, cwd, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"], "repo");
++        // Some Git versions stop at --show-toplevel in bare repositories and inside Git metadata. Confirm
++        // the current context is still inside Git metadata, not a newly visible worktree, and pin its Git dir.
++        const output = git(env, cwd, ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"], "repo");
 +        const record = output === undefined ? "" : stripGitTerminator(env, output);
-+        const normalized = env.path.sep === "\\" ? record.replace(/^true\r\n/, prefix) : record;
-+        const gitDir = normalized.slice(prefix.length);
-+        if (!normalized.startsWith(prefix) || !env.path.isAbsolute(gitDir))
++        const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
++        const prefix = flags.exec(record)?.[0];
++        if (prefix === undefined)
++            throw error;
++        const gitDir = record.slice(prefix.length);
++        if (!env.path.isAbsolute(gitDir))
 +            throw error;
 +        return { value: undefined, gitDir };
 +    }
@@ -1132,6 +1134,19 @@ index 0000000..f170bf9
 +        }
 +        return `${path} (remove with: ${surface} remove --repo -- ${path})`;
 +    };
++    const relativeCollisionFallback = (source, root, absolute, relative) => {
++        // An expanded path may contain literal variable references. Prefix the saved spelling instead so
++        // remove can expand it once, then check that it names the same checkout-relative entry from cwd.
++        const toRoot = env.path.relative(options.cwd, root).split(env.path.sep).join("/");
++        const rebased = toRoot === "" || env.path.isAbsolute(toRoot) ? undefined : `./${toRoot}/${source.trim()}`;
++        if (rebased !== undefined && usableOperand(rebased, absolute, true) && isCheckoutRelativeSkill(env, rebased)) {
++            return rebased;
++        }
++        const literal = interactiveLiteralOperand(relative, absolute) ??
++            interactiveLiteralOperand(source, absolute) ??
++            (rebased === undefined ? undefined : interactiveLiteralOperand(rebased, absolute));
++        return literal;
++    };
 +    const operand = (entry) => {
 +        const { source, scope } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
@@ -1162,11 +1177,11 @@ index 0000000..f170bf9
 +            (!anchoredCollision || isCheckoutRelativeSkill(env, source))) {
 +            return source;
 +        }
-+        if (anchoredCollision) {
-+            const literal = interactiveLiteralOperand(relative, absolute) ?? interactiveLiteralOperand(source, absolute);
-+            if (literal !== undefined)
-+                return literal;
-+        }
++        const collisionFallback = anchoredCollision
++            ? relativeCollisionFallback(source, root, absolute, relative)
++            : undefined;
++        if (collisionFallback !== undefined)
++            return collisionFallback;
 +        return `${source} (relative to ${root})`;
 +    };
 +    return {
@@ -1203,7 +1218,7 @@ index 0000000..f170bf9
 +    if (separator !== -1) {
 +        const before = rest.slice(0, separator);
 +        const after = rest.slice(separator + 1);
-+        if (after.length !== 1 || !after[0])
++        if (after.length !== 1 || !after[0]?.trim())
 +            throw new Error(usage);
 +        const scope = scopeFromArgs(before, allowSession);
 +        if (before.length !== 1)
@@ -1211,7 +1226,7 @@ index 0000000..f170bf9
 +        return { source: after[0], scope };
 +    }
 +    const source = rest.find((arg) => !arg.startsWith("--"));
-+    if (!source)
++    if (!source?.trim())
 +        throw new Error(usage);
 +    const scope = scopeFromArgs(rest, allowSession);
 +    if (rest.length !== 2 || rest.some((arg) => ![source, `--${scope}`].includes(arg))) {
