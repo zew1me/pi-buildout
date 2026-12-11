@@ -238,3 +238,30 @@ test("ignores a late response from the previous credential", async () => {
   await new Promise(setImmediate);
   assert.equal(poll.fraction("key-b"), 0.55);
 });
+
+test("reports each new reading once, with when the exhausted windows reset", async () => {
+  let now = NOW;
+  /** @type {any[]} */
+  const samples = [];
+  const body = usage(now);
+  const weeklyReset = new Date(now + 9 * INTERVAL).toISOString();
+  body.usage.weekly = { status: "ok", percent: 99, resetsAt: weeklyReset };
+  const poll = new OpenCodeUsage({
+    now: () => now,
+    fetch: async () => Response.json(body),
+    onSample: (sample) => samples.push(sample),
+  });
+  await poll.refresh(INTERVAL, KEY);
+  assert.deepEqual(samples, [
+    { fraction: 0.99, resetAt: NOW + 3 * INTERVAL, exhaustedUntil: Date.parse(weeklyReset), requestedAt: NOW },
+  ]);
+  // A cached reading is never reported again.
+  assert.equal(poll.fraction(KEY), 0.99);
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(samples.length, 1);
+  now += INTERVAL;
+  body.usage.weekly.percent = 50;
+  await poll.refresh(INTERVAL, KEY);
+  assert.equal(samples.length, 2);
+  assert.equal(samples[1]?.exhaustedUntil, undefined);
+});

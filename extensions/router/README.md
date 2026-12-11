@@ -74,8 +74,24 @@ baseline is unavailable.
 
 Cooldowns normally start at 60 s, but a first quota or client error starts at backoff step 2 (16 minutes). The backoff
 multiplies by four on each repeat failure. A longer provider `Retry-After` can extend the cooldown, but the wait is
-capped at one week. A successful response clears the responding model's cooldown and its quota group's cooldown, but not
-another model's cooldown.
+capped at one week; the streak stops growing at the step that reaches the cap. A successful response clears the
+responding model's cooldown and its quota group's cooldown, but not another model's cooldown.
+
+A quota group hold would otherwise only end by expiring: while it is in force nothing is sent to the group, so no
+success can arrive to clear it. Two signals lift it early:
+
+- **Native meter.** Each new Go or Codex meter reading reconciles the provider's group hold. A reading whose poll was
+  sent after the hold began and shows room (below 98 %) clears it. A reading at or past 98 % moves the hold's end to
+  when the exhausted windows reset (the latest of them, never more than a week away), shorter or longer. A shorter end
+  is journaled as a clear followed by the new hold, so other instances do not keep the longer one.
+- **Probe.** Once a group hold has lasted 30 minutes, the group's routes are eligible again for the next prompt or retry
+  the router decides, and the request sent there is the probe. The probe is journaled on the hold, so this and other
+  instances keep the group held for the next interval, which doubles with each probe up to four hours. Other instances
+  see the probe within one fold interval (about 15 s), so two instances can occasionally probe at once. A successful
+  response clears the hold through the usual path; a failure re-holds it. A probe lifts only the hold: while a fresh
+  meter, configured budget or rate-limit header puts the group at or past 98 %, its routes stay excluded and no probe is
+  sent. Out-of-loop (`direct`) requests never probe. A hold written before holds recorded their start is due a probe at
+  once, and any meter reading with room clears it.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
@@ -107,11 +123,35 @@ and cancels its request. A same-key sample can survive a same-process `session_s
 from `router/auto`, and session shutdown clear it and cancel any in-flight refresh. Samples expire at the earliest meter
 reset or after two poll intervals, whichever comes first.
 
+### ChatGPT/Codex subscription meter
+
+`openai-codex` has the same opt-in treatment. Set `PI_ROUTER_CODEX_USAGE=1` in Pi's environment and the router reads the
+subscription's 5-hour and weekly limits from `https://chatgpt.com/backend-api/wham/usage`, the endpoint the Codex CLI
+itself polls. It is **undocumented** and OpenAI may change or remove it without notice, so a changed shape or any
+failure silently falls back to the local ledger. It does not need an API key; it needs the ChatGPT login you saved with
+`/login`.
+
+- Only a stored OAuth login on Pi's native `https://chatgpt.com/backend-api` provider is used. Environment keys,
+  provider overrides and custom base URLs are ignored. The poller reads the `openai-codex` entry of `auth.json`
+  asynchronously on first use, forwards only the access token and account id, and never refreshes or writes the login:
+  Pi refreshes it when a model request needs it, and the router picks up the new file. A token within a minute of expiry
+  is not used.
+- The fraction is the highest window's used percentage, read by content rather than position, since plans differ in
+  which windows they enforce (a plan with one window works). An account the endpoint reports as blocked counts as fully
+  used. A malformed window rejects the whole sample.
+- Same lifecycle as Go: prompt-driven, memory-only, throttled, expiring at the earliest reset or after two intervals.
+  Unlike Go, any failed poll clears the sample, including a rejected token (401/403). It is also cleared on a changed
+  account, switching away from `router/auto`, or shutdown. A token rotation for the same account keeps a still-valid
+  sample. Within a minute of the login's expiry no poll is sent with it, but the sample is kept. Set `codexUsagePollMs`
+  in `router.json` (default `60000`, minimum `10000`, `0` to disable).
+- A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
+  observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
+
 When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota/`): requests per model
 and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model request
-weights to turn the ledger into a usage fraction. A fresh native Go meter is authoritative and supersedes those local
-request/budget estimates, so the configured Go budgets apply only while the native sample is unavailable or stale. Fresh
-provider `x-ratelimit-*` observations and explicit cooldowns still apply even when the Go meter is available.
+weights to turn the ledger into a usage fraction. A fresh native Go or Codex meter is authoritative and supersedes those
+local request/budget estimates, so the configured budgets apply only while the native sample is unavailable or stale.
+Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native meter is available.
 
 The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
 subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
@@ -146,16 +186,22 @@ in the status line. The default baseline is `openai-codex/gpt-6.2-sol` at medium
 the previously dispatched model when Pi supplies an allowed one, even after switching to shadow mode. Retries in shadow
 mode keep the failed model when Pi supplies an allowed one; otherwise they try the baseline.
 
-| Command                       | Effect                                                          |
-| ----------------------------- | --------------------------------------------------------------- |
-| `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
-| `/route active`               | Apply decisions                                                 |
-| `/route shadow`               | Log decisions without applying them                             |
-| `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
-| `/route pin <tier\|auto>`     | Force a tier                                                    |
-| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
-| `/route escalate`             | Raise the current task's tier floor by one tier                 |
-| `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
+| Command                       | Effect                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes, quota and cooldowns |
+| `/route active`               | Apply decisions                                                                     |
+| `/route shadow`               | Log decisions without applying them                                                 |
+| `/route reset`                | Clear pins and session mode; the next turn starts a new task                        |
+| `/route pin <tier\|auto>`     | Force a tier                                                                        |
+| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                                     |
+| `/route escalate`             | Raise the current task's tier floor by one tier                                     |
+| `/route fail`                 | Cool down the last dispatched model so the next turn falls back                     |
+
+`/route status` lists each cooldown in force with its end, reason, backoff streak and start
+(`set before start times were kept` for an older hold), and for a group hold when its next probe is due. The
+`quota (Pi-sent requests vs budget, rate-limit headers)` line counts only requests Pi processes on this machine sent
+against the configured budgets, plus fresh rate-limit headers: it never sees usage from outside Pi. The native meter
+lines are the provider's own figures.
 
 An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the
 configured default, including on resume. `/route reset` clears the session override, so the configured mode applies
@@ -246,13 +292,15 @@ Scoped models that are deliberately **not** routed:
 ## Configuration
 
 Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
-`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` opt-in is separate from these settings.
-Invalid values are ignored with a warning. Tier lists replace the default list for that tier.
+`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` and `PI_ROUTER_CODEX_USAGE=1` opt-ins are
+separate from these settings. Invalid values are ignored with a warning. Tier lists replace the default list for that
+tier.
 
 ```json
 {
   "mode": "active",
   "openCodeUsagePollMs": 60000,
+  "codexUsagePollMs": 60000,
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [

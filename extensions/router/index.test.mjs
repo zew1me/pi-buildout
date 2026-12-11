@@ -52,6 +52,21 @@ async function eventually(check, timeoutMs = 5_000) {
   }
 }
 
+/** Polls `/route status` until its text passes `check`. @param {any} h @param {(text: string) => void} check */
+async function eventuallyStatus(h, check, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await h.command().handler("status", h.ctx);
+    try {
+      check(h.notes.at(-1) ?? "");
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
+
 /** @param {string} provider @param {string} id @param {Record<string, any>} [extra] */
 function model(provider, id, extra = {}) {
   return {
@@ -99,7 +114,7 @@ function codexReply(timestamp) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -157,7 +172,9 @@ function harness(options = {}) {
     modelRegistry: {
       find: (/** @type {string} */ provider, /** @type {string} */ id) => {
         const found = catalog.find((m) => m.provider === provider && m.id === id);
-        if (!found || !options.usageFetch || provider !== "opencode-go") return found;
+        if (!found || !options.usageFetch) return found;
+        if (provider === "openai-codex") return { ...found, baseUrl: "https://chatgpt.com/backend-api" };
+        if (provider !== "opencode-go") return found;
         return { ...found, baseUrl: "https://opencode.ai/inference/go/openai/v1" };
       },
       getApiKeyAndHeaders: forbiddenCredentialLookup,
@@ -169,6 +186,7 @@ function harness(options = {}) {
       getProviderAuthStatus: (/** @type {string} */ provider) => ({
         configured: authed.has(provider),
         ...(provider === "opencode-go" && { source: options.goAuthSource ?? "environment", label: "OPENCODE_API_KEY" }),
+        ...(provider === "openai-codex" && { source: options.codexAuthSource ?? "stored" }),
       }),
       findOfType: (/** @type {string} */ _type, /** @type {string} */ provider, /** @type {string} */ id) => ({
         provider,
@@ -221,6 +239,11 @@ const IMPLEMENT = {
   continuity: answer("new"),
 };
 
+function roomyUsage() {
+  const meter = { status: "ok", percent: 10, resetsAt: new Date(1_000_000_000 + 3_600_000).toISOString() };
+  return Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } });
+}
+
 function exhaustedUsage() {
   const meter = { status: "rate-limited", percent: 100, resetsAt: new Date(1_000_120_000).toISOString() };
   return Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } });
@@ -264,6 +287,25 @@ async function publishExhausted({ h, requests }) {
   assert.match(h.notes.at(-1), expected);
 }
 
+/**
+ * Holds the Go quota group for three days: a 429 carrying a long retry-after, then the quota error Pi retries on.
+ * @param {any} h @param {any} first the route that went to Go
+ */
+async function holdGoGroup(h, first) {
+  assert.equal(first.model.provider, "opencode-go");
+  await h.fire("after_provider_response", { status: 429, headers: { "retry-after": String(3 * 86_400) } });
+  const retry = await h.route({
+    reason: "retry",
+    state: first.state,
+    failed: {
+      model: first.model,
+      thinkingLevel: first.thinkingLevel,
+      message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 1 },
+    },
+  });
+  assert.equal(retry.model.provider, "openai-codex");
+}
+
 describe("router extension", () => {
   it("registers router/auto and /route", () => {
     const h = harness();
@@ -295,6 +337,155 @@ describe("router extension", () => {
     assert.equal(u.requests[1]?.signal?.aborted, true);
     assert.equal(u.requests[2]?.authorization, "Bearer other-test-key");
     await h.fire("session_shutdown");
+  });
+
+  it("polls the stored ChatGPT login and leaves an exhausted Codex route without waiting for the poll", async (t) => {
+    let now = 1_000_000_000;
+    const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+    const login = (/** @type {string} */ access, expires = now + 3_600_000) =>
+      writeFileSync(
+        join(agentDir, "auth.json"),
+        JSON.stringify({ "openai-codex": { type: "oauth", access, refresh: "r", expires, accountId: "acct-1" } }),
+      );
+    login("first-token");
+    /** @type {{ respond: (response: Response) => void, authorization: string | null, account: string | null, url: string }[]} */
+    const requests = [];
+    const h = harness({
+      agentDir,
+      env: { PI_ROUTER_CODEX_USAGE: "1" },
+      now: () => now,
+      answers: { ...IMPLEMENT, risk: answer("high") },
+      config: { mode: "active", costExponent: 0 },
+      usageFetch: (url, options) =>
+        new Promise((respond) =>
+          requests.push({
+            respond,
+            url: String(url),
+            authorization: new Headers(options?.headers).get("Authorization"),
+            account: new Headers(options?.headers).get("ChatGPT-Account-Id"),
+          }),
+        ),
+    });
+    t.after(() => h.fire("session_shutdown"));
+    await h.fire("session_start", { reason: "startup" });
+    assert.equal(requests.length, 0); // Nothing is read or polled until a prompt.
+
+    const incumbent = await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+    assert.equal(incumbent.model.provider, "openai-codex");
+    const exhausted = () =>
+      Response.json({
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_at: Math.floor((now + 120_000) / 1_000) },
+          secondary_window: { used_percent: 77, reset_at: Math.floor((now + 600_000) / 1_000) },
+        },
+      });
+    const expected = /ChatGPT\/Codex subscription \(undocumented API\): 100% used/;
+    // Some watch backends deliver recent file events after subscription, which aborts the first poll.
+    // Answer every request, and keep prompting until one survives.
+    let answered = 0;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      for (const request of requests.slice(answered)) {
+        assert.equal(request.url, "https://chatgpt.com/backend-api/wham/usage");
+        assert.equal(request.authorization, "Bearer first-token");
+        assert.equal(request.account, "acct-1");
+        request.respond(exhausted());
+      }
+      answered = requests.length;
+      await h.command().handler("status", h.ctx);
+      if (expected.test(h.notes.at(-1))) break;
+      await h.fire("input", { text: "go ahead" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.match(h.notes.at(-1), expected);
+
+    now += 1_000;
+    const next = await h.route({ reason: "user", messages: h.user("go ahead"), state: incumbent.state });
+    assert.notEqual(next.model.provider, "openai-codex");
+    assert.equal(h.credentialCalls, 0);
+
+    // Rotating the token for the same account keeps the live sample in /route status and on continue turns.
+    const replaceLogin = (/** @type {string} */ access, accountId = "acct-1") => {
+      const tmp = join(agentDir, "auth.json.tmp");
+      writeFileSync(
+        tmp,
+        JSON.stringify({
+          "openai-codex": { type: "oauth", access, refresh: "r", expires: now + 3_600_000, accountId },
+        }),
+      );
+      renameSync(tmp, join(agentDir, "auth.json"));
+    };
+    const hasCodexStatus = async () => {
+      await h.command().handler("status", h.ctx);
+      return expected.test(h.notes.at(-1));
+    };
+    const waitForStatus = async (/** @type {boolean} */ present) => {
+      for (let attempt = 0; attempt < 100 && (await hasCodexStatus()) !== present; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(await hasCodexStatus(), present);
+    };
+    replaceLogin("second-token", "acct-1");
+    assert.equal(await hasCodexStatus(), true);
+    const rotated = await h.route({ reason: "user", messages: h.user("keep going"), state: incumbent.state });
+    assert.notEqual(rotated.model.provider, "openai-codex");
+
+    // Once the watcher reloads the rotated token and the poll interval passes, the next poll sends it.
+    /** @type {(typeof requests)[number] | undefined} */
+    let rotatedRequest;
+    for (let attempt = 0; attempt < 100 && !rotatedRequest; attempt++) {
+      now += 60_000;
+      await h.fire("input", { text: "check again" });
+      for (const request of requests.slice(answered)) {
+        if (request.authorization === "Bearer second-token") rotatedRequest = request;
+        else request.respond(exhausted());
+      }
+      answered = requests.length;
+      if (!rotatedRequest) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(rotatedRequest);
+    assert.equal(rotatedRequest.account, "acct-1");
+    rotatedRequest.respond(exhausted());
+    await waitForStatus(true);
+
+    // Switching to a different account drops the previous account's sample.
+    replaceLogin("other-token", "acct-2");
+    await waitForStatus(false);
+  });
+
+  it("does not poll the ChatGPT login without the opt-in, for an expired token, or for another auth source", async (t) => {
+    for (const scenario of ["no opt-in", "expired token", "environment auth"]) {
+      const now = 1_000_000_000;
+      const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+      writeFileSync(
+        join(agentDir, "auth.json"),
+        JSON.stringify({
+          "openai-codex": {
+            type: "oauth",
+            access: "tok",
+            refresh: "r",
+            expires: scenario === "expired token" ? now - 1 : now + 3_600_000,
+            accountId: "acct-1",
+          },
+        }),
+      );
+      let calls = 0;
+      const h = harness({
+        agentDir,
+        env: scenario === "no opt-in" ? {} : { PI_ROUTER_CODEX_USAGE: "1" },
+        ...(scenario === "environment auth" && { codexAuthSource: "environment" }),
+        now: () => now,
+        answers: IMPLEMENT,
+        config: { mode: "active" },
+        usageFetch: async () => (calls++, new Response("{}")),
+      });
+      t.after(() => h.fire("session_shutdown"));
+      await h.fire("session_start", { reason: "startup" });
+      await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(calls, 0, scenario);
+    }
   });
 
   it("lazily reuses a stored Go login and drops its sample on rotation and logout", async (t) => {
@@ -564,6 +755,251 @@ describe("router extension", () => {
     const route = await fallback.route({ reason: "direct", previous: { model: previous } });
     assert.equal(route.model, previous);
     assert.equal(route.thinkingLevel, "off");
+  });
+
+  it("clears a held quota group within one poll once the meter reports room, but not on an older reading", async () => {
+    const u = usageHarness();
+    const { h, requests } = u;
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(first.model.provider, "opencode-go");
+    await holdGoGroup(h, first);
+    // The poll in flight was sent before the hold began: its reading cannot show the hold was wrong.
+    requests[0]?.respond(roomyUsage());
+    await eventuallyStatus(h, (text) => assert.match(text, /OpenCode Go allowance \(API\): 10% used/));
+    assert.match(h.notes.at(-1), /cooldowns: group:opencode-go/);
+
+    u.advance();
+    const held = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(held.model.provider, "openai-codex");
+    assert.equal(requests.length, 2);
+    requests[1]?.respond(roomyUsage());
+    await eventuallyStatus(h, (text) => assert.doesNotMatch(text, /group:opencode-go/));
+    const next = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(next.model.provider, "opencode-go");
+    await h.fire("session_shutdown");
+    assert.ok(journaled(h.agentDir).some((e) => e.t === "cooldown" && e.key === "group:opencode-go" && !e.value));
+  });
+
+  it("clears a held openai-codex group within one poll once the Codex meter reports room", async (t) => {
+    let now = 1_000_000_000;
+    const agentDir = mkdtempSync(join(tmpdir(), "router-ext-"));
+    writeFileSync(
+      join(agentDir, "auth.json"),
+      JSON.stringify({
+        "openai-codex": {
+          type: "oauth",
+          access: "test-token",
+          refresh: "r",
+          expires: now + 86_400_000,
+          accountId: "a",
+        },
+      }),
+    );
+    /** @type {((response: Response) => void)[]} */
+    const pending = [];
+    const h = harness({
+      agentDir,
+      env: { PI_ROUTER_CODEX_USAGE: "1" },
+      now: () => now,
+      answers: { ...IMPLEMENT, risk: answer("high") },
+      config: { mode: "active", costExponent: 0 },
+      usageFetch: () => new Promise((respond) => pending.push(respond)),
+    });
+    t.after(() => h.fire("session_shutdown"));
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("rewrite the scheduler") });
+    assert.equal(first.model.provider, "openai-codex");
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": String(3 * 86_400) } });
+    await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "You have hit your ChatGPT usage limit", timestamp: 1 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /cooldowns: group:openai-codex/);
+
+    now += 60_000;
+    const room = () =>
+      Response.json({
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: { used_percent: 10, reset_at: Math.floor((now + 3_600_000) / 1_000) },
+          secondary_window: { used_percent: 20, reset_at: Math.floor((now + 86_400_000) / 1_000) },
+        },
+      });
+    // Some watch backends abort the first poll; answer every request and prompt until a reading lands.
+    await eventuallyStatus(h, (text) => {
+      for (const respond of pending.splice(0)) respond(room());
+      void h.fire("input", { text: "go ahead" });
+      assert.doesNotMatch(text, /group:openai-codex/);
+    });
+    assert.equal(h.credentialCalls, 0);
+  });
+
+  it("moves a held quota group's end to the reset the meter reports when it is exhausted", async () => {
+    const u = usageHarness();
+    const { h, requests } = u;
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    requests[0]?.respond(exhaustedUsage());
+    await eventuallyStatus(h, (text) => assert.match(text, /OpenCode Go allowance \(API\): 100% used/));
+    u.advance();
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(requests.length, 2);
+    // Resets 2 minutes after the first poll: far sooner than the three-day retry-after.
+    const reset = new Date(1_000_120_000).toISOString();
+    requests[1]?.respond(exhaustedUsage());
+    await eventuallyStatus(h, (text) => assert.ok(text.includes(`group:opencode-go until ${reset}`), text));
+    await h.fire("session_shutdown");
+    // Shortened with a clear and then the new hold, so the shared ledger does not keep the longer one.
+    const events = journaled(h.agentDir).filter((e) => e.t === "cooldown" && e.key === "group:opencode-go");
+    assert.deepEqual(
+      events.slice(-2).map((e) => e.value?.until ?? null),
+      [null, Date.parse(reset)],
+    );
+  });
+
+  it("probes a held quota group after the probe interval and clears the hold when the probe succeeds", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    await h.command().handler("status", h.ctx);
+    const since = "set 1970-01-12T13:46:40.000Z";
+    assert.match(h.notes.at(-1), /group:opencode-go until 1970-01-15T13:46:40\.000Z \(quota, streak 2, set /);
+    assert.ok(h.notes.at(-1).includes(`${since}, next probe 1970-01-12T14:16:40.000Z)`));
+
+    now += 29 * 60_000;
+    const early = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(early.model.provider, "openai-codex");
+    now += 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await eventuallyStatus(h, (text) => assert.match(text, /next probe 1970-01-12T15:16:40\.000Z/));
+    // The probe's own response is the success that clears the hold.
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /group:opencode-go/);
+    const next = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(next.model.provider, "opencode-go");
+    await h.fire("session_shutdown");
+    // The marker is journaled, so other instances hold off for the next interval too.
+    const markers = journaled(h.agentDir).filter((e) => e.key === "group:opencode-go" && e.value?.probes);
+    assert.deepEqual(
+      markers.map((e) => [e.value.probes, e.value.probeAt]),
+      [[1, 1_000_000_000 + 30 * 60_000]],
+    );
+  });
+
+  it("re-holds a quota group when its probe fails and waits twice as long for the next", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    const retry = await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 2 },
+      },
+    });
+    assert.equal(retry.model.provider, "openai-codex");
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /group:opencode-go until \S+ \(quota, streak 3, set 1970-01-12T13:46:40\.000Z/);
+
+    now += 31 * 60_000;
+    const held = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(held.model.provider, "openai-codex");
+    now += 30 * 60_000;
+    const next = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(next.model.provider, "opencode-go");
+    await h.fire("session_shutdown");
+  });
+
+  it("keeps a probe's history when its stream fails after a 2xx status", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "GoUsageLimitError: weekly limit reached", timestamp: 2 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    // The streak, start and probe count carry on: the next probe waits the doubled interval.
+    assert.ok(
+      h.notes.at(-1).includes("(quota, streak 3, set 1970-01-12T13:46:40.000Z, next probe 1970-01-12T15:16:40.000Z)"),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
+  it("starts a fresh hold when a later tool-call turn fails, not the hold a successful probe cleared", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    const turn = await h.route({ reason: "continuation", state: probe.state, previous: { model: probe.model } });
+    assert.equal(turn.model.provider, "opencode-go");
+    await h.fire("after_provider_response", { status: 429, headers: {} });
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "429", timestamp: 3 },
+      },
+    });
+    await h.command().handler("status", h.ctx);
+    // A one-minute rate-limit hold of its own, not the old three-day hold and its probe history.
+    assert.ok(
+      h.notes.at(-1).includes("group:opencode-go until 1970-01-12T14:17:40.000Z (rate_limit, streak 0"),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
+  it("never probes a held quota group from an out-of-loop request", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 60 * 60_000;
+    const direct = await h.route({ reason: "direct" });
+    assert.notEqual(direct.model.provider, "opencode-go");
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await h.fire("session_shutdown");
   });
 
   it("holds the whole quota group after a quota error and falls back across providers", async () => {
