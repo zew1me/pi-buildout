@@ -605,8 +605,11 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
   }
 });
 
-// Pi 1.9 can save project trust implicitly on reload. That decision outlives the reload, so it must never be
-// saved while a repository activation is, or could later become, checkout-relative.
+// Pi saves project trust implicitly on reload, and that decision outlives the reload. The Pi 1.9 integration must
+// never save it while a repository activation is, or could later become, checkout-relative. Pi 1.6.0's integration
+// does not wire that guard.
+const hasReloadTrustGuard = !version.startsWith("1.6.");
+
 test(`pi ${version}: reload never saves implicit trust that would cover repository-relative skills`, async (t) => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 
@@ -616,12 +619,17 @@ test(`pi ${version}: reload never saves implicit trust that would cover reposito
   const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
   try {
     const patchedPackage = join(temporaryRoot, "package");
-    await createPatchedPackage(patchedPackage);
-    const interactivePath = join(patchedPackage, "dist/modes/interactive/interactive-mode.js");
-    if (!(await readFile(interactivePath, "utf8")).includes("includePotential: true")) {
-      t.skip(`pi ${version} has no implicit reload trust to guard`);
+    if (!hasReloadTrustGuard) {
+      t.skip(`the pi ${version} integration does not guard implicit reload trust`);
       return;
     }
+    await createPatchedPackage(patchedPackage);
+    const interactivePath = join(patchedPackage, "dist/modes/interactive/interactive-mode.js");
+    assert.match(
+      await readFile(interactivePath, "utf8"),
+      /hasRepositoryRelativeSkills\(cwd, this\.runtimeHost\.services\.agentDir, \{ includePotential: true \}\)/u,
+      "the reload consults the repository-skill guard before saving trust",
+    );
 
     process.env.HOME = join(temporaryRoot, "home");
     for (const key of repositoryGitEnvironment) delete process.env[key];
