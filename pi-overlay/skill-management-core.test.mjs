@@ -1508,6 +1508,22 @@ test("/skills ignores a command result once its session has been replaced", asyn
   current = true;
   await handleSkillsInteractive(env, "/skills active", context);
   assert.equal(shown.length, 1);
+
+  // The session can also be replaced while the command waits for its reload.
+  shown.length = 0;
+  /** @type {() => void} */
+  let finishReload = () => assert.fail("reload was not started");
+  context.reload = () =>
+    new Promise((resolve) => {
+      finishReload = resolve;
+    });
+  const pending = handleSkillsInteractive(env, "/skills add alpha --session", context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(additionalSkillPaths, ["/pkg/alpha/SKILL.md"], "the command reached its reload");
+  current = false;
+  finishReload();
+  await pending;
+  assert.deepEqual(shown, [], "a replaced session never shows the old command's result");
 });
 
 test("an unreadable skill configuration is an error, not an empty configuration", async () => {
