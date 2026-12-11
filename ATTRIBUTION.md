@@ -316,6 +316,35 @@ TypeScript sources and skill documentation, including the changed model-resolver
 this repository's shared skill management and CLI/RPC wrappers. The generated patch contains edits to upstream runtime
 files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading policy, or rebuild its bundled chunks.
 
+## Pi 1.9.0 and 1.9.1 `/skills` runtime patches
+
+- Sources: `@earendil-works/pi-coding-agent@1.9.0` and `@earendil-works/pi-coding-agent@1.9.1` (MIT)
+- Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
+- Upstream revisions reviewed: `1a6ac0bd5f435e21e35f1f9314ac24765664820d` (`v1.9.0`) and
+  `85d8aa1104042064da11f68c1f77cbd931dbb769` (`v1.9.1`)
+- Inputs: each release's source archive verified against its published `SHA256SUMS`; npm tarballs pinned by SHA-256 and
+  registry integrity
+- Ported from: `nigel-upstart/pi-buildout`, <https://github.com/nigel-upstart/pi-buildout>, at
+  `2a2b37bfef84bf83a1d4db63cfcd435ded58598d` (PR #198, which builds on that fork's Pi 1.7.0 and 1.8.0 ports in #176 and
+  #192); MIT (Copyright 2026 Nigel Stuke)
+
+The 1.9.0 and 1.9.1 integration patches are modified code from the fork: their edits to Pi's loader, project trust
+resolver, command registration, CLI and TUI dispatch, and skills guide are copied unchanged, and those edits are in turn
+modified Pi 1.9.x source. They count checkout-relative repository activations as trust-requiring resources, keep
+implicitly granted trust from activating them, refuse to save implicit trust on reload when a repository activation is
+or could later become checkout-relative, and bind interactive `/skills` results to the issuing session. The CLI/RPC
+wrappers are the existing replacements from this repository.
+
+The fork applies its 1.7.0+ skill-management changes as a version-local diff to the copied overlay inside each
+integration patch. This port instead moves that logic into the shared `pi-overlay/skill-management-core.ts` and
+`skill-management.ts`, with the same behavior (literal saved paths, empty- and invalid-path diagnostics, exact-spelling
+removal of unresolvable entries, `hasRepositoryRelativeSkills`, `projectTrustIsImplicit`, and `isCurrentSession`),
+refactored to pass this repository's lint and complexity gates and covered by new unit tests. The 1.9-only inputs are
+optional, so Pi 1.6.0 builds from the same overlay and gains the saved-path handling through a `pre-literal-paths`
+upgrade migration. Not adopted from the fork: its Pi 1.7.0 and 1.8.0 patches, its narrower project-trust resolution for
+`pi skills add` (`commandNeedsProjectTrust`), its multi-version test harness and release packaging changes, and its
+other extensions. The repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
+
 ## Pi `/skills` TypeScript overlay
 
 - Source: `@earendil-works/pi-coding-agent@1.0.3`, `@earendil-works/pi-coding-agent@1.0.4`,
@@ -350,7 +379,8 @@ Pi's existing `proper-lockfile` dependency; no new upstream dependency is introd
 
 `pi-overlay/versions/<version>/integration.patch` is a modified-code patch against Pi's MIT-licensed TypeScript sources:
 `src/core/resource-loader.ts`, `src/core/slash-commands.ts`, `src/main.ts`, `src/modes/interactive/interactive-mode.ts`,
-and `docs/skills.md`. Its unchanged context and modified lines derive from the MIT-licensed Pi package.
+`docs/skills.md`, and, from Pi 1.9.0, `src/core/project-trust.ts`. Its unchanged context and modified lines derive from
+the MIT-licensed Pi package.
 
 `pi-overlay/versions/<version>/replacements/dist/bundle/cli-runtime.js` and `rpc-entry.js` are original hand-written
 wrappers, not derived from upstream's generated bundle output. They replace Pi's esbuild-produced bundled entrypoints so

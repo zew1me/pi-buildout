@@ -257,9 +257,12 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     }
     await createPatchedPackage(patchedPackage);
 
-    for (const state of ["pre-expansion", "pre-checkout-trust"]) {
+    // Every recognized earlier patch state for this version must migrate to the current patch.
+    const upgradeStates = (await readdir(patchDirectory))
+      .filter((name) => name.endsWith("-upgrade.patch"))
+      .map((name) => name.slice(0, -"-upgrade.patch".length));
+    for (const state of upgradeStates) {
       const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
-      if (state === "pre-expansion" && !(await exists(upgradePatch))) continue;
       const previousPackage = join(temporaryRoot, `${state}-package`);
       await createPatchedPackage(previousPackage);
       await applyPatch(previousPackage, upgradePatch, true);
@@ -595,6 +598,88 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     } else {
       process.env.HOME = previousHome;
     }
+    for (const [key, value] of previousGitEnvironment) {
+      if (value !== undefined) process.env[key] = value;
+    }
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+// Pi 1.9 can save project trust implicitly on reload. That decision outlives the reload, so it must never be
+// saved while a repository activation is, or could later become, checkout-relative.
+test(`pi ${version}: reload never saves implicit trust that would cover repository-relative skills`, async (t) => {
+  await assertCleanPackage(packageRoot, patchDirectory, version);
+
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-implicit-trust-"));
+  const previousHome = process.env.HOME;
+  const previousVariable = process.env.PI_REPO_SKILL_TRUST_FIXTURE;
+  const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
+  try {
+    const patchedPackage = join(temporaryRoot, "package");
+    await createPatchedPackage(patchedPackage);
+    const interactivePath = join(patchedPackage, "dist/modes/interactive/interactive-mode.js");
+    if (!(await readFile(interactivePath, "utf8")).includes("includePotential: true")) {
+      t.skip(`pi ${version} has no implicit reload trust to guard`);
+      return;
+    }
+
+    process.env.HOME = join(temporaryRoot, "home");
+    for (const key of repositoryGitEnvironment) delete process.env[key];
+    const agentDir = join(temporaryRoot, "agent");
+    const cwd = join(temporaryRoot, "project");
+    await mkdir(cwd, { recursive: true });
+    await runGit(cwd, ["init", "--quiet"]);
+    await runGit(cwd, ["remote", "add", "origin", "https://example.com/pi-skills/fixture.git"]);
+    // A project .agents/skills directory is a trust-requiring resource, so reload would otherwise save trust.
+    await writeSkill(join(cwd, ".agents", "skills", "project"), "project", "project resource");
+    await writeSkill(join(cwd, "tools", "repo"), "repo", "repository-relative activation");
+
+    const { InteractiveMode } = await import(pathToFileURL(interactivePath).href);
+    const { DefaultResourceLoader } = await import(
+      pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
+    );
+    const { SettingsManager } = await import(pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href);
+    const trustFile = join(agentDir, "trust.json");
+    const repoConfig = join(agentDir, "repo-skills.json");
+    const saveImplicitTrust = () =>
+      InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
+        sessionManager: { getCwd: () => cwd },
+        autoTrustOnReloadCwd: cwd,
+        settingsManager: { isProjectTrusted: () => true },
+        runtimeHost: { services: { agentDir } },
+        showWarning: (message) => assert.fail(message),
+      });
+
+    assert.equal(saveImplicitTrust(), true, "control: with no repository activation, reload saves trust");
+    assert.equal(await exists(trustFile), true);
+    await rm(trustFile);
+
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(repoConfig, "{");
+    assert.equal(saveImplicitTrust(), false, "a malformed repository configuration cannot authorize trust");
+    process.env.PI_REPO_SKILL_TRUST_FIXTURE = join(cwd, "tools");
+    for (const enabled of [["$PI_REPO_SKILL_TRUST_FIXTURE/repo"], ["./tools/repo"]]) {
+      await writeJson(repoConfig, { "example.com:pi-skills/fixture": { enabled } });
+      assert.equal(saveImplicitTrust(), false, `reload must not save trust covering ${enabled[0]}`);
+    }
+    assert.equal(await exists(trustFile), false);
+
+    // Trust granted only because startup saw no trust-requiring resources does not activate repository paths.
+    const loader = new DefaultResourceLoader({
+      cwd,
+      agentDir,
+      noExtensions: true,
+      projectTrustIsImplicit: true,
+      settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: true }),
+    });
+    await loader.reload();
+    assert.deepEqual(loader.getSkills().skills, []);
+    assert.ok(loader.getSkills().diagnostics.some(({ message }) => message.includes("use /trust and restart Pi")));
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousVariable === undefined) delete process.env.PI_REPO_SKILL_TRUST_FIXTURE;
+    else process.env.PI_REPO_SKILL_TRUST_FIXTURE = previousVariable;
     for (const [key, value] of previousGitEnvironment) {
       if (value !== undefined) process.env[key] = value;
     }

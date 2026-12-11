@@ -9,6 +9,15 @@ The builder compares the unmodified source build with the published runtime, enf
 and verifies the patched files against `patched.sha256`. The installer checks `baseline.sha256` and `baseline.absent`
 before applying the patch. Do not apply it to another Pi version.
 
+The shared overlay now also carries the saved-path handling introduced with the Pi 1.9 patches. A resolved path that
+contains a `$NAME` or `${NAME}` sequence is saved as `{ "source": ..., "literal": true }`, so it is never expanded,
+and empty or invalid saved paths are reported as warnings instead of stopping the reload. The 1.9-only trust guards
+are inert here, because Pi 1.6.0 never saves project trust implicitly.
+
+The installer upgrades three earlier patched states in place: `pre-literal-paths` (the patch shipped before that
+change), `pre-checkout-trust`, and `pre-error-cause`. The catalog test reconstructs each state and runs the installer
+against it.
+
 ```bash
 npm run patches:build -- --version 1.6.0
 npm run patches:check -- --version 1.6.0
