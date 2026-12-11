@@ -373,7 +373,9 @@ warnings separately until the next full reload, without changing Pi's skill disc
   copies of the same paths to identify their boundary without interpreting a later discovery. It does not copy the
   parser, infer Git metadata locations, or rely on the absence of any particular text from a path. The same source at
   [`v2.20.0`](https://github.com/git/git/blob/v2.20.0/builtin/rev-parse.c) shows that bare repositories omit the root
-  line; the overlay accepts this record shape without inventing a checkout root.
+  line; the overlay accepts this record shape without inventing a checkout root. When Git instead reports that a
+  worktree is required, the overlay uses the documented `--is-inside-git-dir` and `--is-inside-work-tree` flags to
+  confirm a rootless metadata context before pinning its Git directory for repository-scope writes.
 - Git's documented `--git-dir` option lets remote lookup open the captured checkout's `.git` directly, including a
   linked worktree's gitfile. The overlay uses that CLI contract instead of a path-list ceiling. Git's
   [`builtin/remote.c` at `v2.55.0`](https://github.com/git/git/blob/v2.55.0/builtin/remote.c) supplies the C-locale

@@ -2879,6 +2879,52 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
   assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
 });
 
+test("repo removal works inside Git metadata without treating it as a checkout root", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-skills-git-dir-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const childEnv = {
+    ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(root, "nonexistent-config"),
+  };
+  for (const args of [
+    ["init", "--template="],
+    ["remote", "add", "origin", "https://github.com/team/project.git"],
+  ]) {
+    execFileSync("git", ["-C", root, ...args], { env: childEnv, stdio: "ignore" });
+  }
+  const cwd = join(root, ".git", "objects");
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/project";
+  const anchored = "/skills/review";
+  const saved = "./skills/review";
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ [key]: { enabled: [anchored, saved] } }) },
+  });
+  env.path.isAbsolute = isAbsolute;
+  env.path.sep = sep;
+  /** @type {string[][]} */
+  const probes = [];
+  env.execFileSync = (file, args, { env: overrides, ...options }) => {
+    probes.push(args);
+    return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  };
+
+  const options = { cwd, agentDir: "/agent" };
+  const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], options);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[key].enabled, [saved]);
+  const remotes = probes.filter((args) => args.includes("remote"));
+  assert.ok(remotes.length > 0);
+  assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
+  const relative = await runSkillsCommand(env, ["remove", saved, "--repo"], options);
+  assert.equal(relative.exitCode, 1);
+  assert.match(relative.lines.join("\n"), /stored relative to a checkout/);
+  const directory = await runSkillsCommand(env, ["remove", saved, "--directory"], options);
+  assert.equal(directory.exitCode, 1);
+  assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
+});
+
 test("repo mutations consider origin when Git tracing precedes the missing-upstream diagnostic", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "pi-skills-traced-repo-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

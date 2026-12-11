@@ -384,14 +384,20 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boole
     if (strictDiscovery !== "repo" || !(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) {
       throw error;
     }
-    // Some Git versions stop at --show-toplevel in bare repositories. Confirm that discovery is still bare
-    // and capture its metadata together, so a newly visible worktree is not treated as rootless.
-    const prefix = "true\n";
-    const output = git(env, cwd, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"], "repo");
+    // Some Git versions stop at --show-toplevel in bare repositories and inside Git metadata. Confirm
+    // the current context is still inside Git metadata, not a newly visible worktree, and pin its Git dir.
+    const output = git(
+      env,
+      cwd,
+      ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"],
+      "repo",
+    );
     const record = output === undefined ? "" : stripGitTerminator(env, output);
-    const normalized = env.path.sep === "\\" ? record.replace(/^true\r\n/, prefix) : record;
-    const gitDir = normalized.slice(prefix.length);
-    if (!normalized.startsWith(prefix) || !env.path.isAbsolute(gitDir)) throw error;
+    const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
+    const prefix = flags.exec(record)?.[0];
+    if (prefix === undefined) throw error;
+    const gitDir = record.slice(prefix.length);
+    if (!env.path.isAbsolute(gitDir)) throw error;
     return { value: undefined, gitDir };
   }
 }
