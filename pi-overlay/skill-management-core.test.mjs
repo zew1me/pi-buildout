@@ -726,6 +726,28 @@ test("interactive repo active and literal -- removal support colliding paths con
   assert.deepEqual(readStored(store, config)[key].enabled, [relative]);
 });
 
+test("blank CLI operands cannot remove the directory base activation", async () => {
+  const config = "/agent/directory-skills.json";
+  const before = JSON.stringify({ "/work": { enabled: ["."] } });
+  const { env, store, writes } = createEnvironment({ files: { "/work": "", [config]: before } });
+  env.path.resolve = posix.resolve;
+  env.resolvePath = (path, cwd) => posix.resolve(cwd, path.trim());
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const args of [
+    ["remove", "--directory", "--", " "],
+    ["remove", "\t", "--directory"],
+  ]) {
+    const result = await runSkillsCommand(env, args, options);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.lines.join("\n"), /Usage:/);
+    assert.equal(store.get(config), before);
+    assert.deepEqual(writes, []);
+  }
+  const result = await runSkillsCommand(env, ["remove", "--directory", "--", "."], options);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, config), {});
+});
+
 test("directory add captures its target before catalog lookup even if a parent checkout appears", async () => {
   /** @type {Record<string, string>} */
   const git = {};

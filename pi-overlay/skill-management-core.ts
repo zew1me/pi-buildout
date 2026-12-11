@@ -1423,13 +1423,13 @@ function parseMutationArgs(
   if (separator !== -1) {
     const before = rest.slice(0, separator);
     const after = rest.slice(separator + 1);
-    if (after.length !== 1 || !after[0]) throw new Error(usage);
+    if (after.length !== 1 || !after[0]?.trim()) throw new Error(usage);
     const scope = scopeFromArgs(before, allowSession);
     if (before.length !== 1) throw new Error(usage);
     return { source: after[0], scope };
   }
   const source = rest.find((arg) => !arg.startsWith("--"));
-  if (!source) throw new Error(usage);
+  if (!source?.trim()) throw new Error(usage);
   const scope = scopeFromArgs(rest, allowSession);
   if (rest.length !== 2 || rest.some((arg) => ![source, `--${scope}`].includes(arg))) {
     throw new Error(usage);
