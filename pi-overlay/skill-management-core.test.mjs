@@ -629,10 +629,14 @@ test("repo active keeps the saved variable operand when a colliding relative pat
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
 
-  // From a subdirectory, $REL resolves against cwd (/work/sub/$LEAF/review), so active must not print $REL as an operand.
+  // From a subdirectory, active must rebase the saved spelling without expanding $LEAF again.
   reset();
-  const subActive = await runSkillsCommand(env, ["active"], { cwd: "/work/sub", agentDir: "/agent" });
-  assert.deepEqual(subActive.lines, ["Active skills:", "  repo: $REL (relative to /work)", `  repo: ${anchored}`]);
+  const subOptions = { cwd: "/work/sub", agentDir: "/agent" };
+  const subActive = await runSkillsCommand(env, ["active"], subOptions);
+  assert.deepEqual(subActive.lines, ["Active skills:", "  repo: ./../$REL", `  repo: ${anchored}`]);
+  const subRemoved = await runSkillsCommand(env, ["remove", "./../$REL", "--repo"], subOptions);
+  assert.equal(subRemoved.exitCode, 0, subRemoved.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
 });
 
 test("interactive repo active and removal support colliding paths with non-scope -- components", async () => {
@@ -724,6 +728,38 @@ test("interactive repo active and literal -- removal support colliding paths con
   await handleSkillsInteractive(env, `/skills remove ${anchored} --repo`, context);
   assert.deepEqual(calls.warnings, []);
   assert.deepEqual(readStored(store, config)[key].enabled, [relative]);
+});
+
+test("interactive repo active rebases variable operands before adding the literal separator", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const saved = "$REL --repo draft";
+  const anchored = "file:///work/%24LEAF/review%20--repo%20draft";
+  const { env, store } = createEnvironment({
+    files: {
+      "/work/$LEAF/review --repo draft": "",
+      "/work/other/review --repo draft": "",
+      [config]: JSON.stringify({ [key]: { enabled: [saved, anchored] } }),
+    },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+    variables: { REL: "./$LEAF/review", LEAF: "other" },
+  });
+  env.path.resolve = posix.resolve;
+  env.path.relative = posix.relative;
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
+  const { context, calls } = createInteractiveContext(env);
+  context.cwd = "/work/sub";
+  await handleSkillsInteractive(env, "/skills active", context);
+  const operand = "./../$REL --repo draft";
+  const command = `/skills remove --repo -- ${operand}`;
+  assert.deepEqual(calls.output[0]?.split("\n"), [
+    "Active skills:",
+    `  repo: ${operand} (remove with: ${command})`,
+    `  repo: ${anchored}`,
+  ]);
+  await handleSkillsInteractive(env, command, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
 });
 
 test("blank CLI operands cannot remove the directory base activation", async () => {

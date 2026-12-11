@@ -1344,6 +1344,26 @@ function runActiveCommand(
     return `${path} (remove with: ${surface} remove --repo -- ${path})`;
   };
 
+  const relativeCollisionFallback = (
+    source: string,
+    root: string,
+    absolute: string,
+    relative: string,
+  ): string | undefined => {
+    // An expanded path may contain literal variable references. Prefix the saved spelling instead so
+    // remove can expand it once, then check that it names the same checkout-relative entry from cwd.
+    const toRoot = env.path.relative(options.cwd, root).split(env.path.sep).join("/");
+    const rebased = toRoot === "" || env.path.isAbsolute(toRoot) ? undefined : `./${toRoot}/${source.trim()}`;
+    if (rebased !== undefined && usableOperand(rebased, absolute, true) && isCheckoutRelativeSkill(env, rebased)) {
+      return rebased;
+    }
+    const literal =
+      interactiveLiteralOperand(relative, absolute) ??
+      interactiveLiteralOperand(source, absolute) ??
+      (rebased === undefined ? undefined : interactiveLiteralOperand(rebased, absolute));
+    return literal;
+  };
+
   const operand = (entry: ActiveSkillEntry): string => {
     const { source, scope } = entry;
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source)) {
@@ -1375,10 +1395,10 @@ function runActiveCommand(
     ) {
       return source;
     }
-    if (anchoredCollision) {
-      const literal = interactiveLiteralOperand(relative, absolute) ?? interactiveLiteralOperand(source, absolute);
-      if (literal !== undefined) return literal;
-    }
+    const collisionFallback = anchoredCollision
+      ? relativeCollisionFallback(source, root, absolute, relative)
+      : undefined;
+    if (collisionFallback !== undefined) return collisionFallback;
     return `${source} (relative to ${root})`;
   };
   return {
