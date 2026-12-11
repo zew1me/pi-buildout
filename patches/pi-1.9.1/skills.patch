@@ -115,10 +115,10 @@ index 379db9e..0146422 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..a000a78
+index 0000000..862de91
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,861 @@
+@@ -0,0 +1,881 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -130,11 +130,26 @@ index 0000000..a000a78
 +function isObjectRecord(value) {
 +    return value !== null && typeof value === "object" && !Array.isArray(value);
 +}
++/**
++ * Reads a JSON object, treating only a missing file as empty.
++ *
++ * `existsSync` also reports `false` when a parent directory is unreadable, which would make an inaccessible
++ * configuration look absent. Reading directly keeps that distinction, so callers can refuse to act on it.
++ */
 +function readJson(env, path) {
-+    if (!env.fs.existsSync(path))
-+        return {};
++    let text;
 +    try {
-+        const value = JSON.parse(env.fs.readFileSync(path, "utf-8"));
++        text = env.fs.readFileSync(path, "utf-8");
++    }
++    catch (error) {
++        if (errorCode(error) === "ENOENT")
++            return {};
++        throw new Error(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`, {
++            cause: error,
++        });
++    }
++    try {
++        const value = JSON.parse(text);
 +        if (!isObjectRecord(value))
 +            throw new Error("Expected a JSON object");
 +        return value;
@@ -506,7 +521,11 @@ index 0000000..a000a78
 +    });
 +}
 +/**
-+ * Removes a persisted entry by exact literal spelling or normalized path, then tries repository and bare-name aliases.
++ * Removes a persisted entry by exact literal spelling or normalized path, then by each other reading of a bare name.
++ *
++ * A path-like operand resolves against the working directory only. It is never retried against the checkout root:
++ * from a subdirectory, `./skills/alpha` names `<cwd>/skills/alpha`, and silently removing the root's activation
++ * instead would disable a different skill than the one named.
 + *
 + * A bare name is stored as the catalog name, or as the path it named when that path existed at add time.
 + * Whether the path exists now says nothing about which form was stored: the path may have been deleted, or an
@@ -514,14 +533,14 @@ index 0000000..a000a78
 + * name also tries its literal catalog name and its resolved path, without requiring that path to exist.
 + */
 +function removePersistedSkill(env, source, target, scope, options) {
-+    const pathLike = looksLikePath(source);
-+    const candidates = pathLike ? [target] : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
-+    return ([...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
++    const candidates = looksLikePath(source)
++        ? [target]
++        : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
++    return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
 +        ...options,
 +        exactLiteralSource: source,
 +        ...resolvedPathOption(candidate),
-+    })) ||
-+        (scope === "repo" && pathLike && updatePersistedSkill(env, "remove", source, scope, options)));
++    }));
 +}
 +export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
 +    const entries = [];
@@ -557,20 +576,21 @@ index 0000000..a000a78
 +}
 +/** Check current entries, or also those that could become relative before a later launch. */
 +export function hasRepositoryRelativeSkills(env, cwd, agentDir, { includePotential = false } = {}) {
-+    const path = env.path.join(agentDir, "repo-skills.json");
-+    if (!env.fs.existsSync(path))
++    let config;
++    try {
++        config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
++    }
++    catch {
++        config = undefined;
++    }
++    if (config !== undefined && Object.keys(config).length === 0)
 +        return false;
 +    const key = resolveRepoKey(env, cwd);
 +    if (!key)
 +        return false;
-+    let config;
-+    try {
-+        config = readJson(env, path);
-+    }
-+    catch {
-+        // A saved trust decision would survive repair of the repository configuration.
++    // An unreadable configuration may hold relative entries, and a saved trust decision would outlive its repair.
++    if (config === undefined)
 +        return includePotential;
-+    }
 +    return enabledEntries(config[key]).some((entry) => {
 +        const source = sourceOf(entry);
 +        if (!source?.trim() || !looksLikePath(source))
@@ -1269,7 +1289,7 @@ index 1e50b39..60f58b6 100644
          if (this.session.isStreaming) {
              this.showWarning("Wait for the current response to finish before reloading.");
 diff --git a/docs/skills.md b/docs/skills.md
-index ab6f37e..9934606 100644
+index ab6f37e..0b5a18e 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -1277,7 +1297,7 @@ index ab6f37e..9934606 100644
  ## Understand how skills load
  
 -At startup, Pi scans configured skill locations and adds each skill’s name, description, and path to the system prompt. It does not add the full instructions.
-+Pi starts with no active skills. Configured skill locations form a catalog, but catalog entries are not added to the system prompt unless they are explicitly [activated](#activate-skills).
++Discovering a skill does not activate it. Configured skill locations form a catalog, and catalog entries are added to the system prompt only when they are explicitly [activated](#activate-skills).
  
 -When a task matches, the model reads `SKILL.md` and follows its instructions. This keeps detailed guidance out of context until it is needed. A model might fail to load a relevant skill, so use `/skill:name` when you need to force it.
 +At startup, Pi resolves the active skills and adds each active skill’s name, description, and path to the system prompt. It does not add the full instructions.
