@@ -74,8 +74,24 @@ baseline is unavailable.
 
 Cooldowns normally start at 60 s, but a first quota or client error starts at backoff step 2 (16 minutes). The backoff
 multiplies by four on each repeat failure. A longer provider `Retry-After` can extend the cooldown, but the wait is
-capped at one week. A successful response clears the responding model's cooldown and its quota group's cooldown, but not
-another model's cooldown.
+capped at one week; the streak stops growing at the step that reaches the cap. A successful response clears the
+responding model's cooldown and its quota group's cooldown, but not another model's cooldown.
+
+A quota group hold would otherwise only end by expiring: while it is in force nothing is sent to the group, so no
+success can arrive to clear it. Two signals lift it early:
+
+- **Native meter.** Each new Go or Codex meter reading reconciles the provider's group hold. A reading whose poll was
+  sent after the hold began and shows room (below 98 %) clears it. A reading at or past 98 % moves the hold's end to
+  when the exhausted windows reset (the latest of them, never more than a week away), shorter or longer. A shorter end
+  is journaled as a clear followed by the new hold, so other instances do not keep the longer one.
+- **Probe.** Once a group hold has lasted 30 minutes, the group's routes are eligible again for the next prompt or retry
+  the router decides, and the request sent there is the probe. The probe is journaled on the hold, so this and other
+  instances keep the group held for the next interval, which doubles with each probe up to four hours. Other instances
+  see the probe within one fold interval (about 15 s), so two instances can occasionally probe at once. A successful
+  response clears the hold through the usual path; a failure re-holds it. A probe lifts only the hold: while a fresh
+  meter, configured budget or rate-limit header puts the group at or past 98 %, its routes stay excluded and no probe is
+  sent. Out-of-loop (`direct`) requests never probe. A hold written before holds recorded their start is due a probe at
+  once, and any meter reading with room clears it.
 
 Pi's thinking level for `router/auto` is ignored. `/route effort` can prefer another eligible scored pair with that
 exact effort in the chosen tier. Terra `xhigh`, Astra `max`, and Fable `xhigh` are never routed, even with a pin or
@@ -170,15 +186,21 @@ in the status line. The default baseline is `openai-codex/gpt-6.2-sol` at medium
 the previously dispatched model when Pi supplies an allowed one, even after switching to shadow mode. Retries in shadow
 mode keep the failed model when Pi supplies an allowed one; otherwise they try the baseline.
 
-| Command                       | Effect                                                          |
-| ----------------------------- | --------------------------------------------------------------- |
-| `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes  |
-| `/route active`               | Apply decisions                                                 |
-| `/route shadow`               | Log decisions without applying them                             |
-| `/route reset`                | Clear pins and session mode; the next turn starts a new task    |
-| `/route pin <tier\|auto>`     | Force a tier                                                    |
-| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                 |
-| `/route fail`                 | Cool down the last dispatched model so the next turn falls back |
+| Command                       | Effect                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| `/route` or `/route status`   | Mode, pins, last decision, classifier attempts, dropped routes, quota and cooldowns |
+| `/route active`               | Apply decisions                                                                     |
+| `/route shadow`               | Log decisions without applying them                                                 |
+| `/route reset`                | Clear pins and session mode; the next turn starts a new task                        |
+| `/route pin <tier\|auto>`     | Force a tier                                                                        |
+| `/route effort <level\|auto>` | Prefer an available effort in the selected tier                                     |
+| `/route fail`                 | Cool down the last dispatched model so the next turn falls back                     |
+
+`/route status` lists each cooldown in force with its end, reason, backoff streak and start
+(`set before start times were kept` for an older hold), and for a group hold when its next probe is due. The
+`quota (Pi-sent requests vs budget, rate-limit headers)` line counts only requests Pi processes on this machine sent
+against the configured budgets, plus fresh rate-limit headers: it never sees usage from outside Pi. The native meter
+lines are the provider's own figures.
 
 An explicit `/route shadow` or `/route active` persists on the session branch. Sessions without a saved mode use the
 configured default, including on resume. `/route reset` clears the session override, so the configured mode applies

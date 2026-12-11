@@ -71,6 +71,8 @@ export function buildCandidates(
     needsImage: boolean;
     goFraction: number | undefined;
     codexFraction?: number | undefined;
+    /** Let routes in a group whose hold is due a probe through. */
+    allowProbe?: boolean;
   },
 ): Candidate[] {
   const candidates: Candidate[] = [];
@@ -84,7 +86,7 @@ export function buildCandidates(
         options.now,
         nativeFraction(model, options),
       );
-      const cooldown = activeCooldown(quota, config, route, options.now);
+      const cooldown = activeCooldown(quota, config, route, options.now, options.allowProbe);
       const exclusion = exclusionFor(route, model, registry, cooldown, fraction, options);
       candidates.push({
         route,

@@ -25,9 +25,12 @@ type Hold = { at: number; value: Cooldown };
 /**
  * `cleared`: the newest clear. `holds`: the holds set at or after it that no later hold outlasts, newest first.
  * Each is longer than the one before it, so the last is the hold in force. Keeping more than one hold means a
- * clear folded late still removes exactly the holds older than it.
+ * clear folded late still removes exactly the holds older than it. `failure` and `probe`: the holds set at or after
+ * the clear with the latest `failedAt` and the latest `probeAt`, which the longest hold need not carry: instances that
+ * had not seen each other's holds can write a longer hold with an older failure or probe, and meter freshness and the
+ * probe interval must still see the newest.
  */
-type CooldownRegister = { cleared?: number; holds: Hold[] };
+type CooldownRegister = { cleared?: number; holds: Hold[]; failure?: Hold; probe?: Hold };
 
 /**
  * `importedThrough` is the newest record imported. Records near it are tracked by id, so a record with the same
@@ -82,6 +85,10 @@ function cooldownValue(value: unknown): Cooldown | undefined {
     until: candidate.until,
     streak: candidate.streak,
     reason: typeof candidate.reason === "string" ? candidate.reason : "",
+    ...(timestamp(candidate.since) ? { since: candidate.since } : {}),
+    ...(timestamp(candidate.failedAt) ? { failedAt: candidate.failedAt } : {}),
+    ...(timestamp(candidate.probeAt) ? { probeAt: candidate.probeAt } : {}),
+    ...(finite(candidate.probes) && candidate.probes >= 0 ? { probes: candidate.probes } : {}),
   };
 }
 
@@ -158,7 +165,10 @@ function registerEvents(key: string, entry: Loose): CooldownEvent[] {
   };
   if ("value" in entry) add(entry.at, entry.value);
   if (entry.cleared !== undefined) add(entry.cleared, null);
-  for (const hold of Array.isArray(entry.holds) ? entry.holds : []) {
+  const stored: unknown[] = Array.isArray(entry.holds) ? [...(entry.holds as unknown[])] : [];
+  if (entry.failure !== undefined) stored.push(entry.failure);
+  if (entry.probe !== undefined) stored.push(entry.probe);
+  for (const hold of stored) {
     const candidate = object(hold);
     if (candidate?.value) add(candidate.at, candidate.value);
   }
@@ -216,11 +226,19 @@ export function normalizeAggregate(value: unknown): QuotaAggregate {
 
 type Folded = Pick<QuotaAggregate, "usage" | "cooldowns" | "observed">;
 
-/** Longer `until` first; equal holds are ordered by streak, then reason, so every fold picks the same one. */
+/**
+ * Longer `until` first; equal holds are ordered by streak, reason, then the later probe, so every fold picks the
+ * same one.
+ */
 function outlasts(a: Cooldown, b: Cooldown): boolean {
   if (a.until !== b.until) return a.until > b.until;
   if (a.streak !== b.streak) return a.streak > b.streak;
-  return a.reason > b.reason;
+  if (a.reason !== b.reason) return a.reason > b.reason;
+  if ((a.probeAt ?? -Infinity) !== (b.probeAt ?? -Infinity)) return (a.probeAt ?? -Infinity) > (b.probeAt ?? -Infinity);
+  if ((a.probes ?? 0) !== (b.probes ?? 0)) return (a.probes ?? 0) > (b.probes ?? 0);
+  if ((a.failedAt ?? -Infinity) !== (b.failedAt ?? -Infinity))
+    return (a.failedAt ?? -Infinity) > (b.failedAt ?? -Infinity);
+  return (a.since ?? -Infinity) > (b.since ?? -Infinity);
 }
 
 /**
@@ -242,12 +260,47 @@ function mergeCooldown(current: CooldownRegister | undefined, event: CooldownEve
     const longest = holds.at(-1);
     if (!longest || outlasts(hold.value, longest.value)) holds.push(hold);
   }
-  return Number.isFinite(cleared) ? { cleared, holds } : { holds };
+  const since = (hold: Hold | undefined): hold is Hold => hold !== undefined && hold.at >= cleared;
+  const incoming = event.value ? { at: event.at, value: event.value } : undefined;
+  const failure = latestBy([current?.failure, incoming].filter(since), (value) => value.failedAt);
+  const probe = latestBy([current?.probe, incoming].filter(since), (value) => value.probeAt);
+  return {
+    ...(Number.isFinite(cleared) ? { cleared } : {}),
+    holds,
+    ...(failure ? { failure } : {}),
+    ...(probe ? { probe } : {}),
+  };
 }
 
-/** The hold in force, if any. */
+/** The hold with the latest `field`; ties go to the newer, then the one that outlasts, so every fold agrees. */
+function latestBy(holds: readonly Hold[], field: (value: Cooldown) => number | undefined): Hold | undefined {
+  let latest: Hold | undefined;
+  for (const hold of holds) {
+    const time = field(hold.value);
+    if (time === undefined) continue;
+    const best = latest ? (field(latest.value) ?? -Infinity) : -Infinity;
+    const newer = latest && (hold.at > latest.at || (hold.at === latest.at && outlasts(hold.value, latest.value)));
+    if (!latest || time > best || (time === best && newer)) latest = hold;
+  }
+  return latest;
+}
+
+/**
+ * The hold in force, if any, carrying the latest failure of any hold since the last clear, and the latest probe made
+ * since the hold in force began.
+ */
 function heldCooldown(register: CooldownRegister): Cooldown | undefined {
-  return register.holds.at(-1)?.value;
+  let held = register.holds.at(-1)?.value;
+  if (!held) return undefined;
+  const failedAt = register.failure?.value.failedAt;
+  if (failedAt !== undefined && failedAt > (held.failedAt ?? -Infinity)) held = { ...held, failedAt };
+  const probe = register.probe?.value;
+  // A hold that expired leaves its probe behind; only a probe within the hold in force (since it began) carries over.
+  const current = probe?.probeAt !== undefined && probe.probeAt >= (held.since ?? -Infinity);
+  if (current && probe.probeAt !== undefined && probe.probeAt > (held.probeAt ?? -Infinity)) {
+    held = { ...held, probeAt: probe.probeAt, probes: Math.max(held.probes ?? 0, probe.probes ?? 0) };
+  }
+  return held;
 }
 
 function applyRegister(state: Folded, event: CooldownEvent | ObservedEvent): Folded {
@@ -291,7 +344,9 @@ export function pruneAggregate(aggregate: QuotaAggregate, now: number): QuotaAgg
       Object.entries(aggregate.cooldowns).flatMap(([key, register]) => {
         const holds = register.holds.filter((hold) => hold.value.until >= horizon);
         if (!holds.length && (register.cleared ?? -Infinity) < horizon) return [];
-        return [[key, { ...register, holds }]];
+        const { failure, probe, ...rest } = register;
+        const live = (hold: Hold | undefined): hold is Hold => hold !== undefined && hold.value.until >= horizon;
+        return [[key, { ...rest, holds, ...(live(failure) ? { failure } : {}), ...(live(probe) ? { probe } : {}) }]];
       }),
     ),
   };
@@ -309,7 +364,13 @@ export function quotaView(aggregate: QuotaAggregate, unfolded: readonly QuotaEve
 }
 
 const sameCooldown = (a: Cooldown | undefined, b: Cooldown | undefined): boolean =>
-  a?.until === b?.until && a?.streak === b?.streak && a?.reason === b?.reason;
+  a?.until === b?.until &&
+  a?.streak === b?.streak &&
+  a?.reason === b?.reason &&
+  a?.since === b?.since &&
+  a?.failedAt === b?.failedAt &&
+  a?.probeAt === b?.probeAt &&
+  a?.probes === b?.probes;
 
 /**
  * Cooldown and observation events for one local mutation. Diff only around a mutation, never across a

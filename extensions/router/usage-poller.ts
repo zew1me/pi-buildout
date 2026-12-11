@@ -2,12 +2,21 @@ import { createHash } from "node:crypto";
 
 const TIMEOUT_MS = 4_000;
 
-export type Snapshot = { fraction: number; resetAt: number };
+/**
+ * `resetAt` is the earliest reset of any window, so the sample is never kept past a change. `exhaustedUntil` is the
+ * latest reset among windows that are used up, when any is: the earliest instant the meter could show room again.
+ */
+export type Snapshot = { fraction: number; resetAt: number; exhaustedUntil?: number };
+
+/** A new reading, with the time its poll was sent: a reading can only describe usage up to then. */
+export type Sample = Snapshot & { requestedAt: number };
 
 export type UsagePollOptions<Credential> = {
   now: () => number;
   fetch: typeof fetch;
   onAuthRejected?: (credential: Credential) => void;
+  /** Called once per successful poll. Never called for a cached sample. */
+  onSample?: (sample: Sample) => void;
   /** Timeout for the background request, including the response body. */
   timeoutMs?: number;
 };
@@ -118,6 +127,7 @@ export abstract class UsagePoller<Credential> {
     }
     this.snapshot = { ...snapshot, validUntil: Math.min(snapshot.resetAt, sampledAt + 2 * intervalMs) };
     this.nextPollAt = Math.min(this.nextPollAt, snapshot.resetAt);
+    this.options.onSample?.({ ...snapshot, requestedAt: now });
   }
 
   async refresh(intervalMs: number, credential: Credential | undefined): Promise<void> {

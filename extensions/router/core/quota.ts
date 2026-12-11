@@ -33,7 +33,18 @@ export type UsageEvent = {
   tokens: number;
 };
 
-export type Cooldown = { until: number; streak: number; reason: string };
+export type Cooldown = {
+  until: number;
+  streak: number;
+  reason: string;
+  /** When the hold began; kept while it is extended. Holds written before this field existed have none. */
+  since?: number;
+  /** When the latest failure set or extended the hold. A meter reading sent before it cannot change the hold. */
+  failedAt?: number;
+  /** Group holds only: when the last probe request was let through, and how many have been. */
+  probeAt?: number;
+  probes?: number;
+};
 
 export type QuotaState = {
   version: 2;
@@ -195,22 +206,62 @@ export function groupCooldownKey(group: string): string {
   return `group:${group}`;
 }
 
+/** First wait before a held group is probed; it doubles with each probe, up to `PROBE_MAX_MS`. */
+export const PROBE_BASE_MS = 30 * MINUTE_MS;
+const PROBE_MAX_MS = 4 * HOUR_MS;
+
+/** When a group hold next lets one request through, or undefined if it has no start (so it is due now). */
+export function nextProbeAt(cooldown: Cooldown): number | undefined {
+  const from = cooldown.probeAt ?? cooldown.since;
+  if (from === undefined) return undefined;
+  return from + Math.min(PROBE_MAX_MS, PROBE_BASE_MS * 2 ** (cooldown.probes ?? 0));
+}
+
+/**
+ * A group hold can only end by expiring otherwise: while it is in force nothing is dispatched to the group, so no
+ * success can clear it. Once it has lasted a probe interval, one request may go through as a probe.
+ */
+export function probeDue(cooldown: Cooldown, now: number): boolean {
+  return cooldown.until > now && (nextProbeAt(cooldown) ?? -Infinity) <= now;
+}
+
+/** Records that a probe was let through, so this and other instances hold the group for the next interval. */
+export function markProbe(state: QuotaState, key: string, now: number): QuotaState {
+  const cooldown = state.cooldowns[key];
+  if (!cooldown) return state;
+  return {
+    ...state,
+    cooldowns: { ...state.cooldowns, [key]: { ...cooldown, probeAt: now, probes: (cooldown.probes ?? 0) + 1 } },
+  };
+}
+
+/**
+ * The hold excluding a route, if any. With `allowProbe`, a group hold whose probe is due does not exclude it: the
+ * caller must then `markProbe` if it dispatches there. A probe lifts only the hold, never the quota check that
+ * follows: a used fraction at or past the asymptote (a fresh meter, a configured budget or a rate-limit header) still
+ * excludes the route, since a request sent then is expected to fail. The meter moves such a hold to its reset, and a
+ * budget frees itself as its window rolls on.
+ */
 export function activeCooldown(
   state: QuotaState,
   config: RouterConfig,
   route: Pick<RouteRef, "provider" | "modelId">,
   now: number,
+  allowProbe = false,
 ): Cooldown | undefined {
-  for (const key of [routeKey(route), groupCooldownKey(quotaGroupFor(config, route.provider))]) {
-    const cooldown = state.cooldowns[key];
-    if (cooldown && cooldown.until > now) return cooldown;
-  }
+  const own = state.cooldowns[routeKey(route)];
+  if (own && own.until > now) return own;
+  const group = state.cooldowns[groupCooldownKey(quotaGroupFor(config, route.provider))];
+  if (group && group.until > now && !(allowProbe && probeDue(group, now))) return group;
   return undefined;
 }
 
 export function backoffMs(step: number): number {
   return Math.min(COOLDOWN_CAP_MS, COOLDOWN_BASE_MS * COOLDOWN_FACTOR ** Math.max(0, step));
 }
+
+/** The first backoff step that reaches the cap; a streak never grows past it. */
+const MAX_STREAK = Math.ceil(Math.log(COOLDOWN_CAP_MS / COOLDOWN_BASE_MS) / Math.log(COOLDOWN_FACTOR));
 
 /**
  * Starts or extends a cooldown. Each repeat failure multiplies the wait by four, capped at a week;
@@ -222,16 +273,52 @@ export function applyCooldown(
   options: { now: number; reason: string; initialStep?: number; retryAfterMs?: number },
 ): QuotaState {
   const previous = state.cooldowns[key];
-  const streak = previous ? previous.streak + 1 : (options.initialStep ?? 0);
+  const streak = previous ? Math.min(MAX_STREAK, previous.streak + 1) : (options.initialStep ?? 0);
   const wait = Math.min(COOLDOWN_CAP_MS, Math.max(backoffMs(streak), options.retryAfterMs ?? 0));
+  // A hold still in force keeps its start and probe count, so a failed probe doubles the next interval.
+  const live = previous && previous.until > options.now ? previous : undefined;
+  const since = live ? live.since : options.now;
   return {
     ...state,
     cooldowns: {
       ...state.cooldowns,
       // Never shorten a longer hold already in place (e.g. a retry-after or weekly limit).
-      [key]: { until: Math.max(previous?.until ?? 0, options.now + wait), streak, reason: options.reason },
+      [key]: {
+        until: Math.max(previous?.until ?? 0, options.now + wait),
+        streak,
+        reason: options.reason,
+        ...(since === undefined ? {} : { since }),
+        failedAt: options.now,
+        ...(live?.probeAt === undefined ? {} : { probeAt: live.probeAt }),
+        ...(live?.probes === undefined ? {} : { probes: live.probes }),
+      },
     },
   };
+}
+
+/** A native meter reading: its used fraction, when the poll was sent, and when its exhausted windows reset. */
+export type MeterSample = { fraction: number; requestedAt: number; exhaustedUntil?: number };
+
+/**
+ * Reconciles a group hold with a fresh meter reading. Only a reading whose poll was sent after the hold's latest
+ * failure counts. One that shows room clears the hold; one at or past the asymptote moves its end to when the
+ * exhausted windows reset. With no hold in force, or an older reading, nothing changes. Returns the steps to journal
+ * in order: shortening a hold takes a clear and then the new hold, because the shared ledger otherwise keeps the
+ * longer of two holds.
+ */
+export function reconcileGroupHold(state: QuotaState, key: string, sample: MeterSample, now: number): QuotaState[] {
+  const hold = state.cooldowns[key];
+  if (!hold || hold.until <= now) return [];
+  // A poll sent before the latest failure describes usage before it, whichever way it reads.
+  const failedAt = hold.failedAt ?? hold.since;
+  if (failedAt !== undefined && sample.requestedAt <= failedAt) return [];
+  if (sample.fraction < QUOTA_ASYMPTOTE) return [{ ...state, cooldowns: omitKeys(state.cooldowns, key) }];
+  if (sample.exhaustedUntil === undefined || sample.exhaustedUntil <= now) return [];
+  const until = Math.min(sample.exhaustedUntil, now + COOLDOWN_CAP_MS);
+  if (until === hold.until) return [];
+  const held = { ...state, cooldowns: { ...state.cooldowns, [key]: { ...hold, until } } };
+  if (until > hold.until) return [held];
+  return [{ ...state, cooldowns: omitKeys(state.cooldowns, key) }, held];
 }
 
 /** A successful response clears the model's cooldown and its group's. */
