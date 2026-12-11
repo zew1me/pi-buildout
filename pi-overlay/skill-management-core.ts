@@ -570,7 +570,11 @@ export function updatePersistedSkill(
 }
 
 /**
- * Removes a persisted entry by exact literal spelling or normalized path, then tries repository and bare-name aliases.
+ * Removes a persisted entry by exact literal spelling or normalized path, then by each other reading of a bare name.
+ *
+ * A path-like operand resolves against the working directory only. It is never retried against the checkout root:
+ * from a subdirectory, `./skills/alpha` names `<cwd>/skills/alpha`, and silently removing the root's activation
+ * instead would disable a different skill than the one named.
  *
  * A bare name is stored as the catalog name, or as the path it named when that path existed at add time.
  * Whether the path exists now says nothing about which form was stored: the path may have been deleted, or an
@@ -584,17 +588,15 @@ function removePersistedSkill(
   scope: SkillScope,
   options: { cwd: string; agentDir: string },
 ): boolean {
-  const pathLike = looksLikePath(source);
-  const candidates = pathLike ? [target] : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
-  return (
-    [...new Set(candidates)].some((candidate) =>
-      updatePersistedSkill(env, "remove", candidate, scope, {
-        ...options,
-        exactLiteralSource: source,
-        ...resolvedPathOption(candidate),
-      }),
-    ) ||
-    (scope === "repo" && pathLike && updatePersistedSkill(env, "remove", source, scope, options))
+  const candidates = looksLikePath(source)
+    ? [target]
+    : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
+  return [...new Set(candidates)].some((candidate) =>
+    updatePersistedSkill(env, "remove", candidate, scope, {
+      ...options,
+      exactLiteralSource: source,
+      ...resolvedPathOption(candidate),
+    }),
   );
 }
 

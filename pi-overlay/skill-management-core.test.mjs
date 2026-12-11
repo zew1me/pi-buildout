@@ -1544,3 +1544,24 @@ test("an unreadable skill configuration is an error, not an empty configuration"
   assert.match(firstLine(added), /Could not read \/agent\/skills\.json/u);
   assert.equal(store.has("/agent/skills.json"), false);
 });
+
+test("a relative repository removal from a subdirectory never falls back to the checkout root", async () => {
+  const { env, store } = createEnvironment({
+    files: {
+      "/agent/repo-skills.json": JSON.stringify({ "github.com:team/app": { enabled: ["skills/alpha"] } }),
+      "/repo/skills/alpha": "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/repo": "/repo", "/repo/src": "/repo" });
+  const options = { cwd: "/repo/src", agentDir: "/agent" };
+  for (const operand of ["./skills/alpha", "skills/alpha"]) {
+    const result = await runSkillsCommand(env, ["remove", operand, "--repo"], options);
+    assert.equal(result.exitCode, 1, `${operand} names /repo/src/skills/alpha, which is not enabled`);
+  }
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, ["skills/alpha"]);
+
+  const fromRoot = await runSkillsCommand(env, ["remove", "./skills/alpha", "--repo"], { ...options, cwd: "/repo" });
+  assert.equal(fromRoot.exitCode, 0, fromRoot.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, []);
+});
