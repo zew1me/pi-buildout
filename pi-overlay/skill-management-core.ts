@@ -130,10 +130,24 @@ function isObjectRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Reads a JSON object, treating only a missing file as empty.
+ *
+ * `existsSync` also reports `false` when a parent directory is unreadable, which would make an inaccessible
+ * configuration look absent. Reading directly keeps that distinction, so callers can refuse to act on it.
+ */
 function readJson(env: SkillEnvironment, path: string): JsonRecord {
-  if (!env.fs.existsSync(path)) return {};
+  let text: string;
   try {
-    const value: unknown = JSON.parse(env.fs.readFileSync(path, "utf-8"));
+    text = env.fs.readFileSync(path, "utf-8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return {};
+    throw new Error(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
+  try {
+    const value: unknown = JSON.parse(text);
     if (!isObjectRecord(value)) throw new Error("Expected a JSON object");
     return value;
   } catch (error) {
@@ -624,17 +638,17 @@ export function hasRepositoryRelativeSkills(
   agentDir: string,
   { includePotential = false }: { includePotential?: boolean } = {},
 ): boolean {
-  const path = env.path.join(agentDir, "repo-skills.json");
-  if (!env.fs.existsSync(path)) return false;
+  let config: JsonRecord | undefined;
+  try {
+    config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
+  } catch {
+    config = undefined;
+  }
+  if (config !== undefined && Object.keys(config).length === 0) return false;
   const key = resolveRepoKey(env, cwd);
   if (!key) return false;
-  let config: JsonRecord;
-  try {
-    config = readJson(env, path);
-  } catch {
-    // A saved trust decision would survive repair of the repository configuration.
-    return includePotential;
-  }
+  // An unreadable configuration may hold relative entries, and a saved trust decision would outlive its repair.
+  if (config === undefined) return includePotential;
   return enabledEntries(config[key]).some((entry) => {
     const source = sourceOf(entry);
     if (!source?.trim() || !looksLikePath(source)) return false;

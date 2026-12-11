@@ -49,7 +49,7 @@ function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} 
       mkdirSync: () => undefined,
       readFileSync: (path) => {
         const value = store.get(path);
-        if (value === undefined) throw new Error(`ENOENT: ${path}`);
+        if (value === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
         return value;
       },
       realpathSync: (path) => path,
@@ -1508,4 +1508,39 @@ test("/skills ignores a command result once its session has been replaced", asyn
   current = true;
   await handleSkillsInteractive(env, "/skills active", context);
   assert.equal(shown.length, 1);
+});
+
+test("an unreadable skill configuration is an error, not an empty configuration", async () => {
+  const { env, store } = createEnvironment();
+  withCheckouts(env, { "/work": "/work" });
+  const denied = new Set(["/agent/skills.json", "/agent/repo-skills.json"]);
+  const read = env.fs.readFileSync;
+  // An inaccessible parent directory makes existsSync report false, while a read fails with EACCES.
+  env.fs.existsSync = (path) => !denied.has(path) && store.has(path);
+  env.fs.readFileSync = (path, encoding) => {
+    if (denied.has(path)) throw Object.assign(new Error(`EACCES: ${path}`), { code: "EACCES" });
+    return read(path, encoding);
+  };
+
+  assert.equal(hasRepositoryRelativeSkills(env, "/work", "/agent"), false, "startup skips what it cannot read");
+  assert.equal(
+    hasRepositoryRelativeSkills(env, "/work", "/agent", { includePotential: true }),
+    true,
+    "reload must not save trust over a configuration it cannot read",
+  );
+
+  /** @type {string[]} */
+  const warnings = [];
+  assert.deepEqual(
+    getActiveSkillEntries(env, { cwd: "/work", agentDir: "/agent", onWarn: (m) => warnings.push(m) }),
+    [],
+  );
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0] ?? "", /^Ignoring skill configuration: Could not read \/agent\/skills\.json: EACCES/u);
+
+  store.set("/opt/alpha", "");
+  const added = await runSkillsCommand(env, ["add", "/opt/alpha", "--global"], { cwd: "/work", agentDir: "/agent" });
+  assert.equal(added.exitCode, 1, "an update never replaces a configuration it could not read");
+  assert.match(firstLine(added), /Could not read \/agent\/skills\.json/u);
+  assert.equal(store.has("/agent/skills.json"), false);
 });
