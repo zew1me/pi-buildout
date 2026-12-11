@@ -14,7 +14,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -104,13 +104,16 @@ async function runPatchedEntrypoint(
     const child = spawn(process.execPath, [join(target, "dist", "bundle", entrypoint), ...args], {
       cwd,
       timeout: 30_000,
-      env: testEnvironment({
-        ...(home === undefined ? {} : { HOME: home }),
-        PI_CODING_AGENT_DIR: agentDir,
-        PI_OFFLINE: "1",
-        PI_SKIP_VERSION_CHECK: "1",
+      env: {
+        ...testEnvironment({
+          ...(home === undefined ? {} : { HOME: home }),
+          PI_CODING_AGENT_DIR: agentDir,
+          PI_OFFLINE: "1",
+          PI_SKIP_VERSION_CHECK: "1",
+        }),
+        // Keep explicit overrides so tests can verify that Pi itself ignores repository-selection variables.
         ...env,
-      }),
+      },
       stdio: [request ? "pipe" : "ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -212,9 +215,50 @@ async function writeJson(path, value) {
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// Fixture repositories must not read the caller's Git configuration, which can register hooks or templates
+// that reject or alter fixture commits. Only fixture setup is isolated; the CLI under test keeps the caller's.
+function fixtureGitEnvironment(environment = process.env) {
+  const ignored = new Set([
+    ...repositoryGitEnvironment,
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_TEMPLATE_DIR",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+  ]);
+  // Windows looks up environment keys case-insensitively, including our explicit config overrides.
+  const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !ignored.has(key.toUpperCase())));
+  return { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+test("fixture Git ignores mixed-case repository, config, template, and identity overrides", () => {
+  assert.deepEqual(
+    fixtureGitEnvironment({
+      PATH: "fixture-path",
+      Git_Dir: "other-git-dir",
+      Git_Config: "other-config",
+      Git_Config_Count: "1",
+      Git_Config_Global: "other-global-config",
+      Git_Config_NoSystem: "0",
+      Git_Config_Parameters: "invalid",
+      Git_Template_Dir: "other-template",
+      Git_Author_Name: "",
+      Git_Author_Email: "outside@example.invalid",
+      Git_Committer_Name: "",
+      Git_Committer_Email: "outside@example.invalid",
+    }),
+    { PATH: "fixture-path", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
+  );
+});
+
 async function runGit(cwd, args) {
   await new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, { cwd, env: testEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn("git", args, { cwd, env: fixtureGitEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
@@ -257,7 +301,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     }
     await createPatchedPackage(patchedPackage);
 
-    for (const state of ["pre-expansion", "pre-checkout-trust"]) {
+    for (const state of ["pre-checkout-trust", "pre-error-cause", "pre-directory-scope"]) {
       const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
       if (state === "pre-expansion" && !(await exists(upgradePatch))) continue;
       const previousPackage = join(temporaryRoot, `${state}-package`);
@@ -544,6 +588,178 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       [["cloned-skill", join(await realpath(secondClone), ".agents", "skills", "cloned", "SKILL.md")]],
     );
 
+    // A directory entry is keyed by the worktree root rather than the remote, so a second worktree of the same
+    // repository does not see it, and outside a repository the working directory itself is the key.
+    const worktreeRoot = join(fixtureRoot, "worktrees");
+    const [mainCheckout, featureWorktree] = [join(worktreeRoot, "main"), join(worktreeRoot, "feature")];
+    const worktreeAgentDir = join(worktreeRoot, "agent");
+    await mkdir(mainCheckout, { recursive: true });
+    // Default templates can install a post-checkout hook that runs during worktree add.
+    await runGit(mainCheckout, ["init", "--quiet", "--template="]);
+    await runGit(mainCheckout, ["remote", "add", "origin", "https://example.com/org/worktrees.git"]);
+    const disabledHooks = join(mainCheckout, ".git", "disabled-hooks");
+    await mkdir(disabledHooks, { recursive: true });
+    await runGit(mainCheckout, [
+      "-c",
+      `core.hooksPath=${disabledHooks}`,
+      "-c",
+      "user.name=fixture",
+      "-c",
+      "user.email=fixture@example.com",
+      "commit",
+      "--quiet",
+      "--no-gpg-sign",
+      "--allow-empty",
+      "-m",
+      "init",
+    ]);
+    await runGit(mainCheckout, ["worktree", "add", "--quiet", "--detach", featureWorktree, "HEAD"]);
+    const plainDirectory = join(worktreeRoot, "plain");
+    for (const base of [mainCheckout, featureWorktree, plainDirectory]) {
+      await writeSkill(join(base, ".agents", "skills", "local"), "directory-skill", "directory fixture");
+    }
+    const reloadDirectory = async (base, extraOptions = {}) => {
+      const directoryLoader = new DefaultResourceLoader({
+        cwd: base,
+        agentDir: worktreeAgentDir,
+        settingsManager: SettingsManager.create(base, worktreeAgentDir, { projectTrusted: false }),
+        ...extraOptions,
+      });
+      await directoryLoader.reload();
+      return directoryLoader;
+    };
+    const directoryLoad = async (base, extraOptions = {}) => (await reloadDirectory(base, extraOptions)).getSkills();
+    const directoryPaths = async (base, options) =>
+      (await directoryLoad(base, options)).skills.map((skill) => skill.filePath);
+    for (const base of [mainCheckout, plainDirectory]) {
+      const directoryAdd = await runPatchedCli(
+        patchedPackage,
+        ["skills", "add", "./.agents/skills/local", "--directory"],
+        { agentDir: worktreeAgentDir, cwd: base },
+      );
+      assert.equal(directoryAdd.code, 0, directoryAdd.stderr);
+    }
+    const directoryConfig = JSON.parse(await readFile(join(worktreeAgentDir, "directory-skills.json"), "utf8"));
+    assert.deepEqual(directoryConfig, {
+      [await realpath(mainCheckout)]: { enabled: [".agents/skills/local"] },
+      [await realpath(plainDirectory)]: { enabled: [".agents/skills/local"] },
+    });
+    const mainSkill = join(await realpath(mainCheckout), ".agents", "skills", "local", "SKILL.md");
+    const plainSkill = join(await realpath(plainDirectory), ".agents", "skills", "local", "SKILL.md");
+    assert.deepEqual(await directoryPaths(mainCheckout), [mainSkill]);
+    assert.deepEqual(await directoryPaths(featureWorktree), [], "another worktree of the same remote is unaffected");
+    const inheritedGit = await runPatchedCli(patchedPackage, ["skills", "active"], {
+      agentDir: worktreeAgentDir,
+      cwd: featureWorktree,
+      env: { GIT_DIR: join(mainCheckout, ".git"), GIT_WORK_TREE: mainCheckout },
+    });
+    assert.equal(inheritedGit.code, 0, inheritedGit.stderr);
+    assert.equal(inheritedGit.stdout.trim(), "Skills: none", "inherited Git settings must not select another checkout");
+    assert.deepEqual(await directoryPaths(plainDirectory), [plainSkill]);
+
+    // Git exits 128 both outside a repository and for a malformed config, but only the former may use cwd.
+    const brokenCheckout = join(worktreeRoot, "broken");
+    const brokenSubdirectory = join(brokenCheckout, "sub");
+    await writeSkill(join(brokenSubdirectory, "local"), "broken-config-skill", "broken config fixture");
+    await runGit(brokenCheckout, ["init", "--quiet"]);
+    await writeFile(join(brokenCheckout, ".git", "config"), "[invalid\n");
+    const directoryConfigPath = join(worktreeAgentDir, "directory-skills.json");
+    const beforeBrokenAdd = await readFile(directoryConfigPath, "utf8");
+    const brokenAdd = await runPatchedCli(patchedPackage, ["skills", "add", "./local", "--directory"], {
+      agentDir: worktreeAgentDir,
+      cwd: brokenSubdirectory,
+    });
+    assert.equal(brokenAdd.code, 1);
+    assert.match(brokenAdd.stderr, /Git checkout discovery failed/);
+    assert.equal(await readFile(directoryConfigPath, "utf8"), beforeBrokenAdd);
+    assert.deepEqual(
+      await directoryPaths(mainCheckout, { noSkills: true }),
+      [],
+      "--no-skills suppresses directory scope",
+    );
+    // Pi's main() passes explicit `--skill` files as additionalSkillPaths, not cliEnabledSkills.
+    assert.deepEqual(
+      await directoryPaths(mainCheckout, { additionalSkillPaths: [plainSkill] }),
+      [mainSkill],
+      "a persisted skill wins over an explicit --skill file on a name collision",
+    );
+    assert.deepEqual(
+      await directoryPaths(mainCheckout, { additionalSkillPaths: [plainSkill], noSkills: true }),
+      [plainSkill],
+      "an explicit --skill file remains active when --no-skills suppresses persisted activation",
+    );
+
+    if (process.platform !== "win32") {
+      // Both target directories exist; selecting the trimmed neighbor would visibly load the wrong skill.
+      const [spaced, unspaced] = [join(plainDirectory, "review "), join(plainDirectory, "review")];
+      await writeSkill(spaced, "literal-space", "literal trailing space");
+      await writeSkill(unspaced, "trimmed-neighbor", "different target");
+      const url = pathToFileURL(spaced).href;
+      const cli = { agentDir: worktreeAgentDir, cwd: plainDirectory };
+      const saved = await readFile(directoryConfigPath, "utf8");
+      assert.equal(new URL(url).pathname.endsWith("%20"), true);
+      const added = await runPatchedCli(patchedPackage, ["skills", "add", url, "--directory"], cli);
+      assert.equal(added.code, 1, added.stdout);
+      assert.match(added.stderr, /whitespace.*trim/i);
+      assert.equal(await readFile(directoryConfigPath, "utf8"), saved);
+
+      const stored = JSON.parse(saved);
+      stored[await realpath(plainDirectory)].enabled.push(url);
+      await writeFile(directoryConfigPath, JSON.stringify(stored));
+      const warningLoader = await reloadDirectory(plainDirectory);
+      const loaded = warningLoader.getSkills();
+      assert.deepEqual(
+        loaded.skills.map((skill) => skill.filePath),
+        [plainSkill],
+      );
+      assert.ok(
+        loaded.diagnostics.some(
+          (diagnostic) => diagnostic.path === url && /whitespace.*trim/i.test(diagnostic.message),
+        ),
+      );
+      warningLoader.extendResources({
+        skillPaths: [
+          {
+            path: join(unspaced, "SKILL.md"),
+            metadata: { source: "local", scope: "temporary", origin: "extension" },
+          },
+        ],
+      });
+      const extended = warningLoader.getSkills();
+      assert.ok(extended.skills.some((skill) => skill.name === "trimmed-neighbor"));
+      assert.equal(extended.diagnostics.filter((diagnostic) => diagnostic.path === url).length, 1);
+
+      const usableAlias = join(plainDirectory, "review-link");
+      await symlink(spaced, usableAlias, "dir");
+      const aliasAdd = await runPatchedCli(patchedPackage, ["skills", "add", usableAlias, "--directory"], cli);
+      assert.equal(aliasAdd.code, 0, aliasAdd.stderr);
+      const aliasLoad = await directoryLoad(plainDirectory);
+      assert.deepEqual(aliasLoad.skills.map((skill) => skill.name).sort(), ["directory-skill", "literal-space"]);
+
+      const removed = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
+      assert.equal(removed.code, 0, removed.stderr);
+      assert.deepEqual(JSON.parse(await readFile(directoryConfigPath, "utf8")), JSON.parse(saved));
+      await warningLoader.reload();
+      assert.ok(!warningLoader.getSkills().diagnostics.some((diagnostic) => diagnostic.path === url));
+    }
+
+    const worktreeGlobalConfig = join(worktreeAgentDir, "skills.json");
+    await writeFile(worktreeGlobalConfig, JSON.stringify({ enabled: [plainSkill] }));
+    assert.deepEqual(
+      await directoryPaths(mainCheckout),
+      [plainSkill],
+      "global wins over directory on a name collision",
+    );
+    const alias = join(worktreeRoot, "main-alias");
+    await linkOnce(await realpath(mainCheckout), alias);
+    await writeFile(
+      worktreeGlobalConfig,
+      JSON.stringify({ enabled: [join(alias, ".agents", "skills", "local", "SKILL.md")] }),
+    );
+    const deduplicated = await directoryLoad(mainCheckout);
+    assert.equal(deduplicated.skills.length, 1, "the same file enabled in two scopes loads only once");
+    assert.ok(!deduplicated.diagnostics.some((diagnostic) => diagnostic.type === "collision"));
+
     // Entry resolution lives in the skill-management module, so DefaultResourceLoader keeps no skill API.
     const entryContext = { cwd, agentDir, settingsManager, resolveResourcePath: (path) => path };
     for (const name of ["package-manifest", "setting-project"]) {
@@ -603,6 +819,128 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
 });
 
 // A clean package must take its version's patch exactly once, and a rerun must recognise the applied result.
+test(
+  `pi ${version}: persisted Markdown aliases stay loadable and dedupe by target`,
+  { skip: process.platform === "win32" },
+  async () => {
+    await assertCleanPackage(packageRoot, patchDirectory, version);
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-alias-"));
+    try {
+      const patchedPackage = join(temporaryRoot, "package");
+      await createPatchedPackage(patchedPackage);
+      const { DefaultResourceLoader } = await import(
+        pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
+      );
+      const { SettingsManager } = await import(
+        pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href
+      );
+      const cwd = join(await realpath(temporaryRoot), "checkout");
+      await mkdir(cwd);
+      await runGit(cwd, ["init", "--quiet", "--template="]);
+      await runGit(cwd, ["remote", "add", "origin", "https://example.com/org/aliases.git"]);
+      const target = join(cwd, "review.txt");
+      await writeFile(target, "---\nname: review\ndescription: Markdown alias fixture\n---\nReview the code.\n");
+      await symlink(target, join(cwd, "review.md"));
+      await symlink(target, join(cwd, "other.md"));
+
+      for (const scope of ["directory", "repo"]) {
+        const agentDir = join(cwd, `agent-${scope}`);
+        const run = async (action, source) => {
+          const result = await runPatchedCli(patchedPackage, ["skills", action, source, `--${scope}`], {
+            cwd,
+            agentDir,
+          });
+          assert.equal(result.code, 0, result.stderr);
+        };
+        const configPath = join(agentDir, scope === "directory" ? "directory-skills.json" : "repo-skills.json");
+        const config = async () => JSON.parse(await readFile(configPath, "utf8"));
+        const reload = async (projectTrusted, checkout = cwd) => {
+          const loader = new DefaultResourceLoader({
+            cwd: checkout,
+            agentDir,
+            settingsManager: SettingsManager.create(checkout, agentDir, { projectTrusted }),
+          });
+          await loader.reload();
+          return loader.getSkills();
+        };
+
+        await run("add", "./review.md");
+        const first = await config();
+        const [key] = Object.keys(first);
+        assert.deepEqual(first[key].enabled, ["./review.md"]);
+        assert.deepEqual(
+          (await reload(true)).skills.map(({ filePath }) => filePath),
+          [join(cwd, "review.md")],
+        );
+        const untrusted = await reload(false);
+        assert.equal(untrusted.skills.length, scope === "repo" ? 0 : 1);
+        if (scope === "repo") {
+          assert.ok(untrusted.diagnostics.some(({ message }) => message.includes("requires project trust")));
+        }
+        await run("add", "./other.md");
+        assert.deepEqual((await config())[key].enabled, ["./review.md"]);
+
+        // Another checkout can use the original spelling even when it is not a loadable file here.
+        const otherCheckout = join(dirname(cwd), "other-checkout");
+        const otherSkill = join(otherCheckout, "review.txt", "SKILL.md");
+        const skillFiles = async (checkout) => (await reload(true, checkout)).skills.map(({ filePath }) => filePath);
+        await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
+        assert.deepEqual(await skillFiles(cwd), []);
+        if (scope === "repo") {
+          await mkdir(dirname(otherSkill), { recursive: true });
+          await runGit(otherCheckout, ["init", "--quiet", "--template="]);
+          await runGit(otherCheckout, ["remote", "add", "origin", "https://example.com/org/aliases.git"]);
+          await copyFile(target, otherSkill);
+          assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
+        }
+        await run("add", "./review.md");
+        const expected = scope === "repo" ? ["./review.txt", "./review.md"] : ["./review.md"];
+        assert.deepEqual((await config())[key].enabled, expected);
+        assert.deepEqual(await skillFiles(cwd), [join(cwd, "review.md")]);
+        if (scope === "repo") assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
+        await run("remove", "./review.txt");
+        assert.deepEqual((await config())[key]?.enabled ?? [], []);
+        assert.deepEqual((await reload(true)).skills, []);
+
+        // A spelling inside the checkout must stay anchored when its target is outside it.
+        const external = join(cwd, "external.md");
+        const externalTarget = join(dirname(cwd), `external-${scope}.txt`);
+        await copyFile(target, externalTarget);
+        await symlink(externalTarget, external);
+        await run("add", "./external.md");
+        assert.deepEqual((await config())[key].enabled, [external]);
+        assert.deepEqual(
+          (await reload(false)).skills.map(({ filePath }) => filePath),
+          [external],
+        );
+        await rm(external);
+
+        if (scope === "repo") {
+          // Keep both trust classes, but do not let the earlier, unloadable relative spelling shadow the alias.
+          const anchored = join(dirname(cwd), "anchored.md");
+          await symlink(target, anchored);
+          await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
+          await run("add", anchored);
+          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
+          const untrustedAlias = await reload(false);
+          assert.deepEqual(
+            untrustedAlias.skills.map(({ filePath }) => filePath),
+            [anchored],
+          );
+          assert.ok(untrustedAlias.diagnostics.some(({ message }) => message.includes("requires project trust")));
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ filePath }) => filePath),
+            [anchored],
+          );
+          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
+        }
+      }
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  },
+);
+
 test(`pi ${version}: the installer applies the patch to a clean package once and then reports it applied`, async () => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 
