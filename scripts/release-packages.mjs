@@ -220,6 +220,7 @@ async function main() {
   const entries = planReleases(values.base);
   if (command === "plan") {
     console.log(JSON.stringify(entries, null, 2));
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `has-releases=${entries.length > 0}\n`);
     return;
   }
   await publishPackages(entries, resolve(values.artifacts), {
