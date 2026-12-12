@@ -1250,7 +1250,7 @@ index b27805a..2e69c6a 100644
                  additionalThemePaths: resolvedThemePaths,
                  noExtensions: parsed.noExtensions,
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 1e50b39..b1244cf 100644
+index 1e50b39..eb8b350 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -31,6 +31,7 @@ import { RADIUS_PROVIDER_ID } from "../../core/radius.js";
@@ -1273,14 +1273,15 @@ index 1e50b39..b1244cf 100644
              if (text === "/debug") {
                  this.handleDebugCommand();
                  this.editor.setText("");
-@@ -4649,10 +4655,12 @@ export class InteractiveMode {
+@@ -4649,10 +4655,13 @@ export class InteractiveMode {
          if (this.autoTrustOnReloadCwd !== cwd) {
              return false;
          }
 -        if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +        const agentDir = this.runtimeHost.services.agentDir;
++        const skillsEnabled = !this.session.resourceLoader.noSkills;
 +        if (!this.settingsManager.isProjectTrusted() ||
-+            !(hasRepositoryRelativeSkills(cwd, agentDir) || hasTrustRequiringProjectResources(cwd))) {
++            !((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))) {
              return false;
          }
 -        const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
@@ -1288,7 +1289,7 @@ index 1e50b39..b1244cf 100644
          try {
              if (trustStore.get(cwd) !== null) {
                  this.autoTrustOnReloadCwd = undefined;
-@@ -5619,6 +5627,28 @@ export class InteractiveMode {
+@@ -5619,6 +5628,28 @@ export class InteractiveMode {
      // =========================================================================
      // Command handlers
      // =========================================================================

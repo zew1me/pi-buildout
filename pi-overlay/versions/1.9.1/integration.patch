@@ -266,7 +266,7 @@ index dbd72f5..68df590 100644
  				additionalThemePaths: resolvedThemePaths,
  				noExtensions: parsed.noExtensions,
 diff --git a/src/modes/interactive/interactive-mode.ts b/src/modes/interactive/interactive-mode.ts
-index 69f1f71..fc9b2f3 100644
+index 69f1f71..d931664 100644
 --- a/src/modes/interactive/interactive-mode.ts
 +++ b/src/modes/interactive/interactive-mode.ts
 @@ -129,6 +129,7 @@ import {
@@ -289,15 +289,16 @@ index 69f1f71..fc9b2f3 100644
  			if (text === "/debug") {
  				this.handleDebugCommand();
  				this.editor.setText("");
-@@ -5628,11 +5634,15 @@ export class InteractiveMode {
+@@ -5628,11 +5634,16 @@ export class InteractiveMode {
  		if (this.autoTrustOnReloadCwd !== cwd) {
  			return false;
  		}
 -		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +		const agentDir = this.runtimeHost.services.agentDir;
++		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
 +		if (
 +			!this.settingsManager.isProjectTrusted() ||
-+			!(hasRepositoryRelativeSkills(cwd, agentDir) || hasTrustRequiringProjectResources(cwd))
++			!((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))
 +		) {
  			return false;
  		}
@@ -307,7 +308,7 @@ index 69f1f71..fc9b2f3 100644
  		try {
  			if (trustStore.get(cwd) !== null) {
  				this.autoTrustOnReloadCwd = undefined;
-@@ -6783,6 +6793,29 @@ export class InteractiveMode {
+@@ -6783,6 +6794,29 @@ export class InteractiveMode {
  	// Command handlers
  	// =========================================================================
  

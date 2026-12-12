@@ -665,13 +665,19 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
       pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
     );
     const host = {
+      session: { resourceLoader: { noSkills: true } },
       sessionManager: { getCwd: () => cwd },
       autoTrustOnReloadCwd: cwd,
       settingsManager: { isProjectTrusted: () => true },
       runtimeHost: { services: { agentDir } },
       showWarning: (/** @type {string} */ message) => assert.fail(message),
     };
-    assert.equal(InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call(host), true);
+    const maybeSave = () => InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call(host);
+    // With --no-skills the activation never loads, so it cannot be the reason to save trust.
+    assert.equal(maybeSave(), false);
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    host.session.resourceLoader.noSkills = false;
+    assert.equal(maybeSave(), true);
     assert.equal(host.autoTrustOnReloadCwd, undefined);
     const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
     assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);

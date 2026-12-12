@@ -12,10 +12,11 @@ changes no other trust behavior. The integration patch:
   activation only while the checkout is trusted;
 - counts it when a reload saves the implicit trust of a session that started without project resources, as upstream
   does for other project resources;
+- ignores such an activation for trust under `--no-skills`, which keeps it from loading;
 - copies the CLI `--skill` list per session and ignores `/skills` results that settle after `/new` replaces the session.
 
 The [upstream manifest](../../pi-overlay/versions/1.9.0/upstream.json) pins the source release and npm package. The
-builder compares the unmodified source build with the published runtime, enforces the 72-line integration budget, and
+builder compares the unmodified source build with the published runtime, enforces the 73-line integration budget, and
 verifies the patched files against `patched.sha256`. The installer checks `baseline.sha256` and `baseline.absent`
 before applying the patch, and upgrades the previously shipped `pre-anchored-paths` state in place. Do not apply it to
 another Pi version.
