@@ -1661,3 +1661,31 @@ test("/skills remove <name> --session removes one skill from a directory activat
   await handleSkillsInteractive(env, "/skills remove ./toolbox --session", context);
   assert.deepEqual(paths, []);
 });
+
+test("a relative literal repository entry is removed by spelling only where it names the same path", async () => {
+  const { env, store } = createEnvironment({
+    files: {
+      "/agent/repo-skills.json": JSON.stringify({
+        "github.com:team/app": { enabled: [{ source: "./$dir/alpha", literal: true }] },
+      }),
+      "/repo/$dir/alpha": "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/repo": "/repo", "/repo/src": "/repo" });
+  const stored = () => readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled;
+
+  const fromSubdirectory = await runSkillsCommand(env, ["remove", "./$dir/alpha", "--repo"], {
+    cwd: "/repo/src",
+    agentDir: "/agent",
+  });
+  assert.equal(fromSubdirectory.exitCode, 1, "from /repo/src the spelling names /repo/src/$dir/alpha");
+  assert.deepEqual(stored(), [{ source: "./$dir/alpha", literal: true }]);
+
+  const fromRoot = await runSkillsCommand(env, ["remove", "./$dir/alpha", "--repo"], {
+    cwd: "/repo",
+    agentDir: "/agent",
+  });
+  assert.equal(fromRoot.exitCode, 0, fromRoot.lines.join("\n"));
+  assert.deepEqual(stored(), []);
+});

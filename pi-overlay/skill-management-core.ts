@@ -554,7 +554,12 @@ export function updatePersistedSkill(
 
     const enabled = enabledEntries(target);
     const exactSource = options.exactLiteralSource;
-    const matchesLiteral = (entry: unknown): boolean => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
+    // A relative literal names a different path from another directory, so its spelling alone is not enough there.
+    const matchesLiteral = (entry: unknown): boolean => {
+      const stored = sourceOf(entry);
+      if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource) return false;
+      return key === undefined || isAnchoredPath(env, expandSavedPath(env, stored, true)) || matchesPath(entry);
+    };
     // Prefer the exact literal entry over another entry whose path matches only after expansion.
     const matches =
       action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;

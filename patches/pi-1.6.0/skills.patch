@@ -68,10 +68,10 @@ index 379db9e..7fb431e 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..35b8929
+index 0000000..fb1c580
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,901 @@
+@@ -0,0 +1,907 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -460,7 +460,13 @@ index 0000000..35b8929
 +        const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
 +        const enabled = enabledEntries(target);
 +        const exactSource = options.exactLiteralSource;
-+        const matchesLiteral = (entry) => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
++        // A relative literal names a different path from another directory, so its spelling alone is not enough there.
++        const matchesLiteral = (entry) => {
++            const stored = sourceOf(entry);
++            if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource)
++                return false;
++            return key === undefined || isAnchoredPath(env, expandSavedPath(env, stored, true)) || matchesPath(entry);
++        };
 +        // Prefer the exact literal entry over another entry whose path matches only after expansion.
 +        const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;
 +        const matched = enabled.some(matches);

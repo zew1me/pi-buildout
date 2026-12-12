@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 862de91..35b8929 100644
+index 862de91..fb1c580 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -245,7 +245,7 @@ function pathInside(env, root, path) {
@@ -21,7 +21,22 @@ index 862de91..35b8929 100644
      }
      const typed = source.trim();
      if (isPortableSpelling(env, typed))
-@@ -453,35 +454,30 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -385,7 +386,13 @@ export function updatePersistedSkill(env, action, source, scope, options) {
+         const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
+         const enabled = enabledEntries(target);
+         const exactSource = options.exactLiteralSource;
+-        const matchesLiteral = (entry) => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
++        // A relative literal names a different path from another directory, so its spelling alone is not enough there.
++        const matchesLiteral = (entry) => {
++            const stored = sourceOf(entry);
++            if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource)
++                return false;
++            return key === undefined || isAnchoredPath(env, expandSavedPath(env, stored, true)) || matchesPath(entry);
++        };
+         // Prefer the exact literal entry over another entry whose path matches only after expansion.
+         const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;
+         const matched = enabled.some(matches);
+@@ -453,35 +460,30 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
      }
      return entries;
  }
@@ -67,7 +82,7 @@ index 862de91..35b8929 100644
          return expanded !== "" && !isAnchoredPath(env, expanded);
      });
  }
-@@ -540,7 +536,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -540,7 +542,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -81,7 +96,7 @@ index 862de91..35b8929 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -790,7 +791,7 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -790,7 +797,7 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -90,7 +105,7 @@ index 862de91..35b8929 100644
      if (!additionalSkillPaths) {
          context.showError("Session skill activation is unavailable for this resource loader.");
          return undefined;
-@@ -806,26 +807,45 @@ function applySessionSkillChange(env, session, context) {
+@@ -806,26 +813,45 @@ function applySessionSkillChange(env, session, context) {
          return `Enabled ${resolved} for this session.`;
      }
      // Removal must not resolve packages or re-expand the already-normalized path.
