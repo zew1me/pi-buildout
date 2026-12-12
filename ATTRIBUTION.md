@@ -316,6 +316,11 @@ individual files, even after following a symlink for `stat`. The overlay keeps t
 would lose the suffix, and prevents an unusable persisted spelling from shadowing it in Pi's canonical path merge. It
 does not copy the skill-loading or path-merge code.
 
+[CodeRabbit's review of `0e2e02d`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6312751971)
+identified two metadata-discovery cases: legacy trace lines before the worktree-required error, and a working directory
+replaced between discovery probes. The overlay reuses its own diagnostic parser and compares directory identities before
+remote lookup. No review code, scripts, or automated fixes were adopted; no license was declared in the review.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

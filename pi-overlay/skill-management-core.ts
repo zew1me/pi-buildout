@@ -34,6 +34,7 @@ type SkillCatalogOptions = {
 };
 
 type FileSystemSeam = {
+  directoryIdentity: (path: string) => string | undefined;
   existsSync: (path: string) => boolean;
   isDirectory: (path: string) => boolean;
   mkdirSync: (path: string, options: { recursive: true }) => void;
@@ -268,13 +269,17 @@ function gitTimedOut(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
 }
 
+/** Get the exact diagnostic, allowing only recognized legacy GIT_TRACE lines before it. */
+function gitDiagnostic(stderr: unknown): string | undefined {
+  if (typeof stderr !== "string") return undefined;
+  const lines = stderr.replace(/\r?\n$/, "").split(/\r?\n/);
+  const message = lines.pop();
+  return lines.every((line) => /^\d{2}:\d{2}:\d{2}\.\d{6} \S+:\d+ +trace: /.test(line)) ? message : undefined;
+}
+
 function gitReportedNoRemote(error: unknown, name: string | undefined): boolean {
   if (name === undefined || !(error instanceof Error) || !("status" in error) || !("stderr" in error)) return false;
-  if (typeof error.stderr !== "string") return false;
-  const lines = error.stderr.replace(/\r?\n$/, "").split(/\r?\n/);
-  const message = lines.pop();
-  // Accept only legacy GIT_TRACE prefixes before the exact diagnostic. Any other stderr is still a failure.
-  if (!lines.every((line) => /^\d{2}:\d{2}:\d{2}\.\d{6} \S+:\d+ +trace: /.test(line))) return false;
+  const message = gitDiagnostic(error.stderr);
   const missing = `No such remote '${name}'`;
   return (
     (error.status === 2 && message === `error: ${missing}`) || (error.status === 128 && message === `fatal: ${missing}`)
@@ -297,8 +302,7 @@ function gitReportedWorktreeRequired(error: unknown): boolean {
     "status" in error &&
     error.status === 128 &&
     "stderr" in error &&
-    typeof error.stderr === "string" &&
-    error.stderr.trimEnd() === "fatal: this operation must be run in a work tree"
+    gitDiagnostic(error.stderr) === "fatal: this operation must be run in a work tree"
   );
 }
 
@@ -378,6 +382,8 @@ function findRepoRoot(env: SkillEnvironment, cwd: string, strictDiscovery = fals
 
 /** Capture both paths in one Git discovery; `core.worktree` can put the worktree outside the Git directory. */
 function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo" = false): Checkout {
+  // The metadata fallback spans two processes. A path can name a different directory by the second probe.
+  const identity = strictDiscovery === "repo" ? env.fs.directoryIdentity(cwd) : undefined;
   try {
     return readCheckoutRecord(env, cwd, strictDiscovery);
   } catch (error) {
@@ -392,6 +398,11 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boole
       ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"],
       "repo",
     );
+    if (identity === undefined || env.fs.directoryIdentity(cwd) !== identity) {
+      throw new Error("Git checkout discovery failed: working directory changed or could not be verified.", {
+        cause: error,
+      });
+    }
     const record = output === undefined ? "" : stripGitTerminator(env, output);
     const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
     const prefix = flags.exec(record)?.[0];

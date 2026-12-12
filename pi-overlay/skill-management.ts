@@ -53,6 +53,14 @@ const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
 const env: SkillEnvironment = {
   fs: {
+    directoryIdentity: (path) => {
+      try {
+        const stat = statSync(path, { bigint: true });
+        return stat.isDirectory() && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     existsSync,
     isDirectory: (path) => {
       try {

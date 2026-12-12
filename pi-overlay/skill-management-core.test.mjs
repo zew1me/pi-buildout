@@ -78,6 +78,7 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
   /** @type {import("./skill-management-core.ts").SkillEnvironment} */
   const env = {
     fs: {
+      directoryIdentity: (path) => path,
       existsSync: (path) => store.has(path),
       isDirectory: (path) => env.fs.existsSync(path),
       mkdirSync: () => undefined,
@@ -2922,6 +2923,7 @@ test("repo removal works inside Git metadata without treating it as a checkout r
     ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "nonexistent-config"),
+    GIT_TRACE: "1",
   };
   for (const args of [
     ["init", "--template="],
@@ -2959,6 +2961,58 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   const directory = await runSkillsCommand(env, ["remove", saved, "--directory"], options);
   assert.equal(directory.exitCode, 1);
   assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
+});
+
+test("repo removal rejects a replacement between Git metadata probes", async (t) => {
+  const area = realpathSync(mkdtempSync(join(tmpdir(), "pi-skills-git-replacement-")));
+  t.after(() => rmSync(area, { recursive: true, force: true }));
+  const childEnv = {
+    ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
+  };
+  const original = join(area, "original");
+  const replacement = join(area, "replacement");
+  for (const name of ["original", "replacement"]) {
+    const root = join(area, name);
+    execFileSync("git", ["init", "--template=", root], { env: childEnv, stdio: "ignore" });
+    execFileSync("git", ["-C", root, "remote", "add", "origin", `https://github.com/team/${name}.git`], {
+      env: childEnv,
+      stdio: "ignore",
+    });
+  }
+  const cwd = join(original, ".git", "objects");
+  const config = "/agent/repo-skills.json";
+  const anchored = "/skills/review";
+  const entries = {
+    "github.com:team/original": { enabled: [anchored] },
+    "github.com:team/replacement": { enabled: [anchored] },
+  };
+  const { env, store, writes } = createEnvironment({ files: { [config]: JSON.stringify(entries) } });
+  env.path.isAbsolute = isAbsolute;
+  env.path.sep = sep;
+  env.fs.directoryIdentity = (path) => {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  };
+  let swapped = false;
+  let remoteProbes = 0;
+  env.execFileSync = (file, args, { env: overrides, ...options }) => {
+    if (args.includes("--is-inside-git-dir")) {
+      renameSync(original, join(area, "moved"));
+      renameSync(replacement, original);
+      swapped = true;
+    }
+    if (args.includes("remote")) remoteProbes += 1;
+    return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  };
+  const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(swapped, true);
+  assert.equal(result.exitCode, 1, result.lines.join("\n"));
+  assert.match(result.lines.join("\n"), /working directory changed/);
+  assert.equal(remoteProbes, 0);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(readStored(store, config), entries);
 });
 
 test("repo mutations consider origin when Git tracing precedes the missing-upstream diagnostic", (t) => {
