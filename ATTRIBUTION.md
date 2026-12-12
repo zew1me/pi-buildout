@@ -332,8 +332,10 @@ The 1.9.0 and 1.9.1 integration patches are modified code from the fork: their e
 resolver, command registration, CLI and TUI dispatch, and skills guide are copied unchanged, and those edits are in turn
 modified Pi 1.9.x source. They count checkout-relative repository activations as trust-requiring resources, keep
 implicitly granted trust from activating them, refuse to save implicit trust on reload when a repository activation is
-or could later become checkout-relative, and bind interactive `/skills` results to the issuing session. The CLI/RPC
-wrappers are the existing replacements from this repository.
+or could later become checkout-relative, and bind interactive `/skills` results to the issuing session. This repository
+later replaced that reload check: its integrations never save implicit trust on reload and treat a resource loader's
+trust as implicit unless the host says otherwise, and the shared overlay dropped the fork's `includePotential` option.
+The CLI/RPC wrappers are the existing replacements from this repository.
 
 The fork applies its 1.7.0+ skill-management changes as a version-local diff to the copied overlay inside each
 integration patch. This port instead moves that logic into the shared `pi-overlay/skill-management-core.ts` and
@@ -344,7 +346,7 @@ optional, so Pi 1.6.0 builds from the same overlay and gains the saved-path hand
 upgrade migration. Not adopted from the fork: its Pi 1.7.0 and 1.8.0 patches, its narrower project-trust resolution for
 `pi skills add` (`commandNeedsProjectTrust`), its retry of a relative repository removal against the checkout root (this
 repository resolves relative operands against the working directory), its multi-version test harness and release
-packaging changes, and its other extensions. The reload trust guard is wired only into the 1.9.x integrations. The
+packaging changes, and its other extensions. The implicit-trust changes are wired only into the 1.9+ integrations. The
 repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
 
 ## Pi 1.10.0 `/skills` runtime patch
@@ -359,7 +361,7 @@ The 1.10.0 integration patch is the 1.9.1 integration patch rebased onto Pi 1.10
 are unchanged, so it is likewise modified fork code (see the 1.9.x section above) and modified Pi source; only hunk
 offsets moved, around upstream's context-file deduplication change in `resource-loader.ts` and its disabled Radius intro
 in `interactive-mode.ts`. The fork has no Pi 1.10.0 patch. The CLI/RPC wrappers are the existing replacements from this
-repository, and the shared overlay is unchanged.
+repository.
 
 ## Pi `/skills` TypeScript overlay
 

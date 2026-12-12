@@ -17,14 +17,19 @@ without `literal`, and its variables are expanded each time skills load. Empty o
 configuration that exists but cannot be read, are reported as warnings instead of stopping the reload.
 
 Pi 1.6.0 itself saves project trust implicitly: when a session starts with no trust-requiring project resources, a
-later reload that finds some can persist trust for the checkout. The Pi 1.9 integration guards that save against
-repository-relative skill activations, but the 1.6.0 integration does not wire the guard
-(`hasRepositoryRelativeSkills`) or the implicit-trust input (`projectTrustIsImplicit`), so on 1.6.0 a reload can
-still save trust that later activates a checkout-relative repository entry. Review repository-relative activations
+later reload that finds some can persist trust for the checkout. The Pi 1.9+ integrations never save that trust and
+keep implicit trust from activating repository-relative skills, but the 1.6.0 integration does not wire either change
+(`hasRepositoryRelativeSkills` or `projectTrustIsImplicit`), so on 1.6.0 a reload can still save trust that later
+activates a checkout-relative repository entry. Review repository-relative activations
 before reloading in a checkout you have not explicitly trusted.
 
-The installer upgrades three earlier patched states in place: `pre-literal-paths` (the patch shipped before that
-change), `pre-checkout-trust`, and `pre-error-cause`. The catalog test reconstructs each state and runs the installer
+Repository paths inside the checkout are stored with a leading `./`, so a directory literally named `~` stays
+checkout-relative; an explicit path must contain at least one loadable skill to be added; and `/skills remove <name>
+--session` removes one skill from a directory activation while keeping the directory's other skills enabled.
+
+The installer upgrades four earlier patched states in place: `pre-anchored-paths` (the patch shipped before those
+changes), `pre-literal-paths` (the patch shipped before the saved-path handling), `pre-checkout-trust`, and
+`pre-error-cause`. The catalog test reconstructs each state and runs the installer
 against it.
 
 ```bash

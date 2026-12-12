@@ -68,10 +68,10 @@ index 379db9e..7fb431e 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..862de91
+index 0000000..35b8929
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,881 @@
+@@ -0,0 +1,901 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -319,7 +319,7 @@ index 0000000..862de91
 + * Chooses how an added path is written to configuration.
 + *
 + * Repository entries are shared by every checkout with the same remote, so a path inside the current checkout
-+ * is stored relative to its root. Otherwise a `~` or `$NAME` spelling that resolves now is kept as typed, so it
++ * is stored relative to its root, always with a leading `./` (or as `.` for the root itself). Otherwise a `~` or `$NAME` spelling that resolves now is kept as typed, so it
 + * is expanded each time skills load rather than frozen at add time, and any other path is stored absolute,
 + * under `~` when it is in the home directory.
 + */
@@ -328,7 +328,8 @@ index 0000000..862de91
 +        ? pathInside(env, context.repoRoot, resolvedPath)
 +        : undefined;
 +    if (repoRelative !== undefined) {
-+        return literalPath(repoRelative === "" ? "." : looksLikePath(repoRelative) ? repoRelative : `./${repoRelative}`);
++        // Always anchor to the checkout: a directory literally named `~` must not become a home-relative spelling.
++        return literalPath(repoRelative === "" ? "." : `./${repoRelative}`);
 +    }
 +    const typed = source.trim();
 +    if (isPortableSpelling(env, typed))
@@ -527,35 +528,30 @@ index 0000000..862de91
 +    }
 +    return entries;
 +}
-+/** Check current entries, or also those that could become relative before a later launch. */
-+export function hasRepositoryRelativeSkills(env, cwd, agentDir, { includePotential = false } = {}) {
++/**
++ * True when the repository configuration for `cwd` has an enabled entry that resolves inside the checkout.
++ *
++ * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
++ * An unreadable configuration counts as none here: loading reports it and skips its entries.
++ */
++export function hasRepositoryRelativeSkills(env, cwd, agentDir) {
 +    let config;
 +    try {
 +        config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
 +    }
 +    catch {
-+        config = undefined;
++        return false;
 +    }
-+    if (config !== undefined && Object.keys(config).length === 0)
++    if (Object.keys(config).length === 0)
 +        return false;
 +    const key = resolveRepoKey(env, cwd);
 +    if (!key)
 +        return false;
-+    // An unreadable configuration may hold relative entries, and a saved trust decision would outlive its repair.
-+    if (config === undefined)
-+        return includePotential;
 +    return enabledEntries(config[key]).some((entry) => {
 +        const source = sourceOf(entry);
 +        if (!source?.trim() || !looksLikePath(source))
 +            return false;
-+        const literal = isLiteralEntry(entry);
-+        // A saved trust decision outlives the environment used for this reload.
-+        if (includePotential &&
-+            !literal &&
-+            source.search(environmentVariableReference) >= 0 &&
-+            !isAnchoredPath(env, source.trim()))
-+            return true;
-+        const expanded = expandSavedPath(env, source, literal);
++        const expanded = expandSavedPath(env, source, isLiteralEntry(entry));
 +        return expanded !== "" && !isAnchoredPath(env, expanded);
 +    });
 +}
@@ -614,7 +610,12 @@ index 0000000..862de91
 +async function resolveSkillSource(env, source, options) {
 +    if (looksLikePath(source)) {
 +        const resolvedPath = resolveSkillPath(env, source, options.cwd);
-+        return { normalized: resolvedPath, resolved: env.fs.existsSync(resolvedPath) ? resolvedPath : undefined };
++        if (!env.fs.existsSync(resolvedPath))
++            return { normalized: resolvedPath, resolved: undefined };
++        // An activation that loads nothing would report success while leaving the skill inactive.
++        if (!containsSkills(env, resolvedPath, options))
++            throw new Error(`No loadable skill found at ${source}.`);
++        return { normalized: resolvedPath, resolved: resolvedPath };
 +    }
 +    const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
 +    // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
@@ -864,7 +865,7 @@ index 0000000..862de91
 + * place because the loader holds the same array.
 + */
 +function applySessionSkillChange(env, session, context) {
-+    const { cwd, agentDir, additionalSkillPaths } = context;
++    const { additionalSkillPaths } = context;
 +    if (!additionalSkillPaths) {
 +        context.showError("Session skill activation is unavailable for this resource loader.");
 +        return undefined;
@@ -880,25 +881,44 @@ index 0000000..862de91
 +        return `Enabled ${resolved} for this session.`;
 +    }
 +    // Removal must not resolve packages or re-expand the already-normalized path.
-+    // Recover bare names from the already-enabled paths instead.
-+    const skillPaths = looksLikePath(session.source)
-+        ? []
-+        : env
-+            .loadSkills({ cwd, agentDir, skillPaths: additionalSkillPaths, includeDefaults: false })
-+            .skills.filter((skill) => skill.name === session.source)
-+            .map((skill) => skill.filePath);
-+    const direct = (path) => path === session.source || skillPaths.includes(path);
-+    // A bare name added as a local path stays removable by that name after the path is deleted, but only when
-+    // nothing matches it directly.
-+    const localPath = looksLikePath(session.source) ? undefined : env.resolvePath(session.source, cwd, { trim: true });
-+    const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
-+    if (!additionalSkillPaths.some(matches)) {
++    const retained = looksLikePath(session.source)
++        ? withoutEntry(additionalSkillPaths, session.source)
++        : withoutNamedSkill(env, session.source, context);
++    if (retained === undefined) {
 +        context.showError(`Skill is not enabled for this session: ${session.source}`);
 +        return undefined;
 +    }
-+    const retained = additionalSkillPaths.filter((path) => !matches(path));
 +    additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
 +    return `Disabled ${session.source} for this session.`;
++}
++/**
++ * The session list without the skill called `name`, recovered from the paths already enabled.
++ *
++ * An entry that provides the skill is replaced by the other skills it provides, so removing one skill from a
++ * directory activation leaves that directory's other skills enabled. A bare name added as a local path stays
++ * removable by that name after the path is deleted, but only when no enabled entry provides the skill.
++ * Returns `undefined` when nothing matches.
++ */
++function withoutNamedSkill(env, name, context) {
++    const { cwd, agentDir } = context;
++    const entries = context.additionalSkillPaths ?? [];
++    // What each entry provides other than `name`, or `undefined` when it does not provide `name`.
++    const others = entries.map((entry) => {
++        if (entry === name)
++            return [];
++        const skills = env.loadSkills({ cwd, agentDir, skillPaths: [entry], includeDefaults: false }).skills;
++        if (!skills.some((skill) => skill.name === name))
++            return undefined;
++        return skills.filter((skill) => skill.name !== name).map((skill) => skill.filePath);
++    });
++    if (others.every((replacement) => replacement === undefined)) {
++        return withoutEntry(entries, env.resolvePath(name, cwd, { trim: true }));
++    }
++    return [...new Set(entries.flatMap((entry, index) => others[index] ?? [entry]))];
++}
++/** `entries` without `path`, or `undefined` when it is not there. */
++function withoutEntry(entries, path) {
++    return entries.includes(path) ? entries.filter((entry) => entry !== path) : undefined;
 +}
 +/** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */
 +function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
@@ -956,7 +976,7 @@ index 0000000..862de91
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..9eeb0fa
+index 0000000..ce9c6af
 --- /dev/null
 +++ b/dist/core/skill-management.js
 @@ -0,0 +1,135 @@
@@ -1020,8 +1040,8 @@ index 0000000..9eeb0fa
 +export function getActiveSkillEntries(options) {
 +    return core.getActiveSkillEntries(env, options);
 +}
-+export function hasRepositoryRelativeSkills(cwd, agentDir, options) {
-+    return core.hasRepositoryRelativeSkills(env, cwd, agentDir, options);
++export function hasRepositoryRelativeSkills(cwd, agentDir) {
++    return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
 +}
 +export async function getSkillCatalog(options) {
 +    return core.getSkillCatalog(env, options);
@@ -1191,7 +1211,7 @@ index cbd9365..6291a2b 100644
          if (this.session.isStreaming) {
              this.showWarning("Wait for the current response to finish before reloading.");
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..0412a13 100644
+index 19d2bf2..23786e4 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -1262,7 +1282,7 @@ index 19d2bf2..0412a13 100644
 +}
 +```
 +
-+Repository keys are resolved from git remotes in this order: `upstream`, then `origin`, then the first configured remote. Remote URLs are normalized so `git@github.com:earendil-works/pi.git`, `https://github.com/earendil-works/pi`, and `ssh://git@github.com/earendil-works/pi.git` all become `github.com:earendil-works/pi`. Non-default ports stay part of the key. If no remote exists, Pi falls back to `local:<repo-root-relative-to-$HOME>`, such as `local:~/Documents/repos/private-tool`.
++Repository keys are resolved from git remotes in this order: `upstream`, then `origin`, then the first configured remote. Remote URLs are normalized so `git@github.com:earendil-works/pi.git`, `https://github.com/earendil-works/pi`, and `ssh://git@github.com/earendil-works/pi.git` all become `github.com:earendil-works/pi`. Non-default ports stay part of the key. If no remote exists, Pi falls back to the repository root: `local:~/<path>` under your home directory, such as `local:~/Documents/repos/private-tool`, and `local:<absolute-path>` elsewhere.
 +
 +Manage activation with either the interactive `/skills` command or the one-shot CLI:
 +
@@ -1283,9 +1303,9 @@ index 19d2bf2..0412a13 100644
 +pi skills remove browser-testing-with-devtools --repo
 +```
 +
-+`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries.
++`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
 +
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry follows every clone and worktree with the same remote, but loads only when the current checkout is trusted. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry follows every clone and worktree with the same remote, but loads only when the current checkout is trusted. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +
 +Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
 +
