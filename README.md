@@ -10,7 +10,7 @@ Local pi customizations and supporting notes used to make pi the desired coding-
 | `extensions/router`                    | `router/auto` virtual model: picks model and effort per task across OpenCode Go and OpenAI  | [`extensions/router/README.md`](extensions/router/README.md)                         |
 | `extensions/subagents`                 | Natural-language creation and control of isolated, recursively nestable Pi subagents        | [`extensions/subagents/README.md`](extensions/subagents/README.md)                   |
 | `.agents/skills/installed-pi-patching` | Notes for patching the installed pi skill-loading behavior                                  | [skill README](.agents/skills/installed-pi-patching/README.md)                       |
-| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.9.1/README.md`](patches/pi-1.9.1/README.md)                           |
+| `patches/pi-<version>`                 | Versioned runtime snapshots for the opt-in `/skills` behavior, one per supported pi version | [`patches/pi-1.10.0/README.md`](patches/pi-1.10.0/README.md)                         |
 | `pi-overlay`                           | Authored TypeScript the newest `/skills` patch is generated from                            | [`pi-overlay/README.md`](pi-overlay/README.md)                                       |
 
 ## Installation
@@ -68,18 +68,18 @@ The patch is **generated, not hand-authored**. Reviewed TypeScript in [`pi-overl
 each `patches/pi-<version>/*` is produced from it.
 
 The repository retains the latest patched Pi release and up to four previous releases, none older than the supported
-floor, Pi 1.6.0. The retained patches are 1.6.0, 1.9.0, and 1.9.1. When the window advances, retire the oldest patch
+floor, Pi 1.9.0. The retained patches are 1.9.0, 1.9.1, and 1.10.0. When the window advances, retire the oldest patch
 directory and its `pi-overlay/versions/<version>` inputs. The installer refuses to patch any pi release without a patch
 directory; use `--skip-skill-loading-patch` to install only the extensions for those releases.
 
 Regenerate or check a patch with:
 
 ```bash
-npm run patches:build                                   # regenerate every versioned patch and its checksum manifests
-npm run patches:check                                   # check every versioned patch in pi-overlay/versions
-node scripts/build-pi-patch.mjs --version 1.6.0 --check # check only the 1.6.0 patch
-node scripts/build-pi-patch.mjs --version 1.9.0 --check # check only the 1.9.0 patch
-node scripts/build-pi-patch.mjs --version 1.9.1 --check # check only the 1.9.1 patch
+npm run patches:build                                    # regenerate every versioned patch and its checksum manifests
+npm run patches:check                                    # check every versioned patch in pi-overlay/versions
+node scripts/build-pi-patch.mjs --version 1.9.0 --check  # check only the 1.9.0 patch
+node scripts/build-pi-patch.mjs --version 1.9.1 --check  # check only the 1.9.1 patch
+node scripts/build-pi-patch.mjs --version 1.10.0 --check # check only the 1.10.0 patch
 ```
 
 The pipeline fetches the pinned upstream release source archive and npm tarball, verifies both against checksums
@@ -90,12 +90,12 @@ workspace packages, so it runs in its own scheduled CI job rather than on every 
 
 ## Development and quality checks
 
-Use Node.js 22.19 or newer and Pi 1.6.0 or newer. The authored extensions, overlay, and scripts are developed and tested
-against the minimum supported release, Pi `1.6.0`, with every `@earendil-works/*` package held at `1.6.0`. Do not use Pi
-APIs introduced after 1.6.0. The installed-baseline patch tests use that same development dependency; no separate
-baseline alias is needed. Releases before 1.6.0 are unsupported and have no retained patch artifacts. Install
-[ShellCheck](https://www.shellcheck.net/) and the pinned npm dependencies, which also installs the repository's Git
-hooks:
+Use Node.js 22.19 or newer and Pi 1.9.0 or newer. The authored extensions, overlay, and scripts are developed and tested
+against the minimum supported release, Pi `1.9.0`, with every `@earendil-works/*` package held at `1.9.0`, and each
+published extension package declares `>=1.9.0` for the Pi packages it uses. Do not use Pi APIs introduced after 1.9.0.
+The installed-baseline patch tests use that same development dependency; no separate baseline alias is needed. Releases
+before 1.9.0 are unsupported and have no retained patch artifacts. Install [ShellCheck](https://www.shellcheck.net/) and
+the pinned npm dependencies, which also installs the repository's Git hooks:
 
 ```bash
 brew install shellcheck # macOS; use the equivalent package on other platforms

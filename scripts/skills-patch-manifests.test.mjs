@@ -49,7 +49,7 @@ function checksum(text, path) {
   return line.split(/\s+/u)[0];
 }
 
-test("retained patches and overlays agree and support only Pi 1.6.0 or newer", async () => {
+test("retained patches and overlays agree and support only Pi 1.9.0 or newer", async () => {
   const versions = overlayVersions();
   assert.ok(versions.length > 0);
   assert.ok(versions.length <= 5, "retain at most five versions");
@@ -57,7 +57,7 @@ test("retained patches and overlays agree and support only Pi 1.6.0 or newer", a
   assert.deepEqual(new Set(patches), new Set(versions.map((version) => `pi-${version}`)));
   for (const version of versions) {
     const [major, minor] = version.split(".").map(Number);
-    assert.ok(major > 1 || (major === 1 && minor >= 6), `unsupported Pi ${version}`);
+    assert.ok(major > 1 || (major === 1 && minor >= 9), `unsupported Pi ${version}`);
   }
   const { devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   assert.equal(devDependencies["@earendil-works/pi-coding-agent"], versions[0]);

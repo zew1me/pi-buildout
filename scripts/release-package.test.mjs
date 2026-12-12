@@ -161,13 +161,13 @@ function assertRuntimeImportClosure(packageRoot, extension, manifest) {
 
 test("release package manifests target supported public npm releases", () => {
   const expectedPeers = {
-    clear: { "@earendil-works/pi-coding-agent": "*" },
-    effort: { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" },
-    "markdown-backlinks": { "@earendil-works/pi-coding-agent": "*" },
+    clear: { "@earendil-works/pi-coding-agent": ">=1.9.0" },
+    effort: { "@earendil-works/pi-coding-agent": ">=1.9.0", "@earendil-works/pi-tui": ">=1.9.0" },
+    "markdown-backlinks": { "@earendil-works/pi-coding-agent": ">=1.9.0" },
     subagents: {
-      "@earendil-works/pi-ai": "*",
-      "@earendil-works/pi-coding-agent": "*",
-      "@earendil-works/pi-tui": "*",
+      "@earendil-works/pi-ai": ">=1.9.0",
+      "@earendil-works/pi-coding-agent": ">=1.9.0",
+      "@earendil-works/pi-tui": ">=1.9.0",
       typebox: "*",
     },
   };

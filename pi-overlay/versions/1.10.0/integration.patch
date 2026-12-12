@@ -1,5 +1,5 @@
 diff --git a/docs/skills.md b/docs/skills.md
-index 19d2bf2..2a17b24 100644
+index ab6f37e..ff7b29a 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -40,9 +40,11 @@ Use relative paths from the skill directory when referring to bundled files. Pi
@@ -16,7 +16,7 @@ index 19d2bf2..2a17b24 100644
  
  Arguments after `/skill:name` are appended to the loaded instructions as a user request:
  
-@@ -56,14 +58,82 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
+@@ -56,14 +58,84 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
  
  ## Add it to Pi
  
@@ -30,7 +30,7 @@ index 19d2bf2..2a17b24 100644
 +Catalog sources are considered in this order; name collisions keep the first skill found:
 +
 +- Global directories: `~/.pi/agent/skills/` and `~/.agents/skills/`
-+- Project directories, only after the project is trusted: `.pi/skills/` and `.agents/skills/` in the working directory and its ancestors
++- Trusted project directories: `.pi/skills/` in the working directory, and `.agents/skills/` in the working directory and its ancestors (up to the repository root when there is one)
 +- Packages: `skills/` directories or `pi.skills` entries in `package.json`; project packages require trust
 +- Settings: the global `skills` array and, when trusted, the project `skills` array; entries may be files or directories and use package-manager precedence within this group
 +
@@ -70,7 +70,7 @@ index 19d2bf2..2a17b24 100644
 +}
 +```
 +
-+Repository keys are resolved from git remotes in this order: `upstream`, then `origin`, then the first configured remote. Remote URLs are normalized so `git@github.com:earendil-works/pi.git`, `https://github.com/earendil-works/pi`, and `ssh://git@github.com/earendil-works/pi.git` all become `github.com:earendil-works/pi`. Non-default ports stay part of the key. If no remote exists, Pi falls back to `local:<repo-root-relative-to-$HOME>`, such as `local:~/Documents/repos/private-tool`.
++Repository keys are resolved from git remotes in this order: `upstream`, then `origin`, then the first configured remote. Remote URLs are normalized so `git@github.com:earendil-works/pi.git`, `https://github.com/earendil-works/pi`, and `ssh://git@github.com/earendil-works/pi.git` all become `github.com:earendil-works/pi`. Non-default ports stay part of the key. If no remote exists, Pi falls back to the repository root: `local:~/<path>` under your home directory, such as `local:~/Documents/repos/private-tool`, and `local:<absolute-path>` elsewhere.
 +
 +Manage activation with either the interactive `/skills` command or the one-shot CLI:
 +
@@ -91,16 +91,18 @@ index 19d2bf2..2a17b24 100644
 +pi skills remove browser-testing-with-devtools --repo
 +```
 +
-+`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries.
++`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
 +
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry follows every clone and worktree with the same remote, but loads only when the current checkout is trusted. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++
++A repository-relative entry is a project resource and follows Pi's project trust like the others: Pi asks for trust at startup when a checkout has one, and the entry loads only while the checkout is trusted. In an untrusted checkout the entry is saved but stays inactive; use `/trust` and restart Pi. Adding the first one to a session that started without project resources keeps that session's implicit trust, and Pi saves the trust after the reload, as it does for other project resources. Each checkout needs its own trust decision.
 +
 +Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
 +
  ## Write portable frontmatter
  
  The Agent Skills specification defines these fields:
-@@ -86,7 +156,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
+@@ -86,7 +158,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
  
  ## Validate and share a skill
  
@@ -109,8 +111,29 @@ index 19d2bf2..2a17b24 100644
  
  Use a [Pi package](packages.md) to distribute one or more skills through npm or git. Keep environment setup inside the skill and declare any required runtime dependencies in the package.
  
+diff --git a/src/core/project-trust.ts b/src/core/project-trust.ts
+index b6f571a..b4109d7 100644
+--- a/src/core/project-trust.ts
++++ b/src/core/project-trust.ts
+@@ -17,6 +17,7 @@ export interface ResolveProjectTrustedOptions {
+ 	trustStore: ProjectTrustStore;
+ 	trustOverride?: boolean;
+ 	defaultProjectTrust?: DefaultProjectTrust;
++	additionalTrustRequiringResources?: boolean;
+ 	extensionsResult?: LoadExtensionsResult;
+ 	projectTrustContext: ProjectTrustContext;
+ 	onExtensionError?: (message: string) => void;
+@@ -49,7 +50,7 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
+ 	if (options.trustOverride !== undefined) {
+ 		return options.trustOverride;
+ 	}
+-	if (!hasTrustRequiringProjectResources(options.cwd)) {
++	if (!(options.additionalTrustRequiringResources || hasTrustRequiringProjectResources(options.cwd))) {
+ 		return options.trustStore.get(options.cwd) ?? true;
+ 	}
+ 
 diff --git a/src/core/resource-loader.ts b/src/core/resource-loader.ts
-index 632ceee..6588682 100644
+index 38b6ce9..410ba6d 100644
 --- a/src/core/resource-loader.ts
 +++ b/src/core/resource-loader.ts
 @@ -37,6 +37,7 @@ import type { PromptTemplate } from "./prompt-templates.ts";
@@ -121,7 +144,24 @@ index 632ceee..6588682 100644
  import { loadSkills } from "./skills.ts";
  import {
  	BUILTIN_PATH_PREFIX,
-@@ -636,12 +637,24 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -394,6 +395,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	private extensionsResult: LoadExtensionsResult;
+ 	private skills: Skill[];
+ 	private skillDiagnostics: ResourceDiagnostic[];
++	private activeSkillDiagnostics: ResourceDiagnostic[] = [];
+ 	private prompts: PromptTemplate[];
+ 	private promptDiagnostics: ResourceDiagnostic[];
+ 	private themes: Theme[];
+@@ -473,7 +475,7 @@ export class DefaultResourceLoader implements ResourceLoader {
+ 	}
+ 
+ 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
+-		return { skills: this.skills, diagnostics: this.skillDiagnostics };
++		return { skills: this.skills, diagnostics: [...this.skillDiagnostics, ...this.activeSkillDiagnostics] };
+ 	}
+ 
+ 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
+@@ -642,12 +644,24 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
@@ -145,7 +185,7 @@ index 632ceee..6588682 100644
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
-+		this.skillDiagnostics.push(...activeSkills.diagnostics);
++		this.activeSkillDiagnostics = activeSkills.diagnostics;
  		for (const p of this.additionalSkillPaths) {
  			if (isLocalPath(p)) {
  				const resolved = this.resolveResourcePath(p);
@@ -161,18 +201,18 @@ index 97b2caa..595b12d 100644
  	{ name: "quit", description: `Quit ${APP_NAME}` },
  ];
 diff --git a/src/main.ts b/src/main.ts
-index bdbe86f..0ffbc2a 100644
+index dbd72f5..68df590 100644
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -49,6 +49,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
+@@ -50,6 +50,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
  import type { InlineExtension } from "./core/extensions/types.ts";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
  import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
-+import { handleSkillsCli } from "./core/skill-management.ts";
++import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
  import { ModelRuntime } from "./core/model-runtime.ts";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
  import type { ProgressEvent } from "./core/package-manager.ts";
-@@ -662,6 +663,11 @@ export async function main(args: string[], options?: MainOptions) {
+@@ -675,6 +676,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
  		return;
  	}
  
@@ -184,28 +224,60 @@ index bdbe86f..0ffbc2a 100644
  	const parsed = parseArgs(args);
  	if (parsed.diagnostics.length > 0) {
  		for (const d of parsed.diagnostics) {
+@@ -785,9 +791,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 	time("createSessionManager");
+ 
+ 	const trustStore = new ProjectTrustStore(agentDir);
++	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
+ 	const sessionCwd = sessionManager.getCwd();
+ 	const autoTrustOnReloadCwd =
+-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
++		parsed.projectTrustOverride === undefined &&
++		!hasRepositorySkillResources(sessionCwd) &&
++		!hasTrustRequiringProjectResources(sessionCwd)
+ 			? sessionCwd
+ 			: undefined;
+ 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
+@@ -817,7 +826,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 		const isInitialRuntime = sessionStartEvent === undefined;
+ 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
+ 		const cachedProjectTrust = projectTrustByCwd.get(cwd);
+-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
++		const repositorySkillResources = hasRepositorySkillResources(cwd);
++		const hasTrustRequiringResources = repositorySkillResources || hasTrustRequiringProjectResources(cwd);
+ 		const shouldResolveProjectTrust =
+ 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
+ 		const projectTrusted = shouldResolveProjectTrust
+@@ -838,6 +848,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 								trustStore,
+ 								trustOverride: parsed.projectTrustOverride,
+ 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
++								additionalTrustRequiringResources: repositorySkillResources,
+ 								extensionsResult,
+ 								projectTrustContext:
+ 									projectTrustContext ??
+@@ -858,7 +869,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 				packageCommandOutput,
+ 				onPackageProgress,
+ 				additionalExtensionPaths: resolvedExtensionPaths,
+-				additionalSkillPaths: resolvedSkillPaths,
++				additionalSkillPaths: resolvedSkillPaths?.slice(),
+ 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+ 				additionalThemePaths: resolvedThemePaths,
+ 				noExtensions: parsed.noExtensions,
 diff --git a/src/modes/interactive/interactive-mode.ts b/src/modes/interactive/interactive-mode.ts
-index e8b8552..20b009e 100644
+index e41f847..6e2d0a0 100644
 --- a/src/modes/interactive/interactive-mode.ts
 +++ b/src/modes/interactive/interactive-mode.ts
-@@ -122,6 +122,7 @@ import {
+@@ -129,6 +129,7 @@ import {
  	type UsageEntry,
  } from "../../core/session-manager.ts";
  import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
-+import { handleSkillsInteractive } from "../../core/skill-management.ts";
++import { handleSkillsInteractive, hasRepositoryRelativeSkills } from "../../core/skill-management.ts";
  import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
  import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
- import { isInstallTelemetryEnabled } from "../../core/telemetry.ts";
-@@ -136,7 +137,7 @@ import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipb
- import { flushStdout } from "../../utils/flush-stdout.ts";
- import { parseGitUrl } from "../../utils/git.ts";
- import { ensurePngTranscoder } from "../../utils/image-convert.ts";
--import { getCwdRelativePath, shortenHomePath } from "../../utils/paths.ts";
-+import { getCwdRelativePath, resolvePath, shortenHomePath } from "../../utils/paths.ts";
- import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
- import { killTrackedDetachedChildren } from "../../utils/shell.ts";
- import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
-@@ -3502,6 +3503,11 @@ export class InteractiveMode {
+ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+@@ -3562,6 +3563,11 @@ export class InteractiveMode {
  				await this.handleReloadCommand();
  				return;
  			}
@@ -217,18 +289,41 @@ index e8b8552..20b009e 100644
  			if (text === "/debug") {
  				this.handleDebugCommand();
  				this.editor.setText("");
-@@ -6664,6 +6670,25 @@ export class InteractiveMode {
+@@ -5632,11 +5638,16 @@ export class InteractiveMode {
+ 		if (this.autoTrustOnReloadCwd !== cwd) {
+ 			return false;
+ 		}
+-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
++		const agentDir = this.runtimeHost.services.agentDir;
++		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
++		if (
++			!this.settingsManager.isProjectTrusted() ||
++			!((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))
++		) {
+ 			return false;
+ 		}
+ 
+-		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
++		const trustStore = new ProjectTrustStore(agentDir);
+ 		try {
+ 			if (trustStore.get(cwd) !== null) {
+ 				this.autoTrustOnReloadCwd = undefined;
+@@ -6787,6 +6798,29 @@ export class InteractiveMode {
  	// Command handlers
  	// =========================================================================
  
 +	private async handleSkillsCommand(text: string): Promise<void> {
++		const session = this.session;
++		const sessionId = session.sessionManager.getSessionId();
++		const cwd = session.sessionManager.getCwd();
 +		await handleSkillsInteractive(text, {
-+			cwd: this.sessionManager.getCwd(),
++			cwd,
 +			agentDir: getAgentDir(),
 +			settingsManager: this.settingsManager,
-+			additionalSkillPaths: (this.session.resourceLoader as { additionalSkillPaths?: string[] }).additionalSkillPaths,
-+			resolveResourcePath: (p) => resolvePath(p, this.sessionManager.getCwd()),
-+			isBusy: () => this.session.isStreaming || this.session.isCompacting,
++			additionalSkillPaths: (session.resourceLoader as { additionalSkillPaths?: string[] }).additionalSkillPaths,
++			resolveResourcePath: (p) => resolvePath(p, cwd),
++			isBusy: () => session.isStreaming || session.isCompacting,
++			isCurrentSession: () => this.session === session && this.sessionManager.getSessionId() === sessionId,
 +			reload: () => this.handleReloadCommand(),
 +			showWarning: (message) => this.showWarning(message),
 +			showError: (message) => this.showError(message),

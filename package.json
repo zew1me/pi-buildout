@@ -23,11 +23,10 @@
       "undici": "8.12.2",
       "minimatch": "11.0.10"
     },
-    "@earendil-works/chord@>=1.6.0": "1.6.0",
-    "@earendil-works/pi-agent-core@>=1.6.0": "1.6.0",
-    "@earendil-works/pi-codemode@>=1.6.0": "1.6.0",
-    "@earendil-works/pi-mcp@>=1.6.0": "1.6.0",
-    "@earendil-works/pi-telemetry@>=1.6.0": "1.6.0",
+    "@earendil-works/pi-agent-core@>=1.9.0": "1.9.0",
+    "@earendil-works/pi-codemode@>=1.9.0": "1.9.0",
+    "@earendil-works/pi-mcp@>=1.9.0": "1.9.0",
+    "@earendil-works/pi-telemetry@>=1.9.0": "1.9.0",
     "cross-spawn@>=7.0.0 <7.1.0": "7.1.2",
     "katex": "0.18.11"
   },
@@ -50,9 +49,9 @@
     "release:packages": "node scripts/release-packages.mjs"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@eslint/js": "^10.0.1",
     "@secretlint/secretlint-rule-preset-recommend": "^13.0.2",
     "@types/node": "^24.0.0",
