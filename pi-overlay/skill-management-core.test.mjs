@@ -2961,6 +2961,7 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     GIT_TRACE2: "1",
     GIT_TRACE2_EVENT: "1",
     GIT_TRACE2_PERF: "1",
+    GIT_TRACE_SETUP: "1",
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
   };
   for (const args of [
@@ -4558,14 +4559,14 @@ test("ambiguous literal and expanding directory entries have distinct listed rem
   assert.equal(stored(), undefined);
 });
 
-test("active prints an exact checkout-root removal command for a colliding literal repository entry", async () => {
+test("active prints a stored-entry selector when literal, expanding, and anchored repo paths overlap", async () => {
   const source = "./$TAG/review";
   const anchored = "file:///work/%24TAG/review";
   const config = "/agent/repo-skills.json";
   const key = "github.com:team/app";
   const literal = { source, literal: true };
   const { env, store } = createEnvironment({
-    files: { [config]: JSON.stringify({ [key]: { enabled: [literal, anchored] } }), "/work/$TAG/review": "" },
+    files: { [config]: JSON.stringify({ [key]: { enabled: [literal, anchored, source] } }), "/work/$TAG/review": "" },
     variables: { TAG: "blue" },
   });
   env.path = posix;
@@ -4575,12 +4576,63 @@ test("active prints an exact checkout-root removal command for a colliding liter
   const listed = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
   assert.deepEqual(listed.lines, [
     "Active skills:",
-    `  repo: ${source} (from checkout root /work, remove with: /skills remove --repo -- ${source})`,
+    `  repo: ${source} (remove with: /skills remove --repo --stored-literal -- ${source})`,
     `  repo: ${anchored}`,
+    "  repo: /work/blue/review",
   ]);
   assert.equal((await runSkillsCommand(env, ["remove", "--repo", "--", source], options)).exitCode, 1);
+  const root = await runSkillsCommand(env, ["remove", "--repo", "--", source], { ...options, cwd: "/work" });
+  assert.equal(root.exitCode, 1);
+  assert.match(root.lines[0] ?? "", /both a literal and an expanded skill path/);
   const { context, calls } = createInteractiveContext(env);
-  await handleSkillsInteractive(env, `/skills remove --repo -- ${source}`, context);
+  context.cwd = options.cwd;
+  await handleSkillsInteractive(env, `/skills remove --repo --stored-literal -- ${source}`, context);
   assert.deepEqual(calls.errors, []);
-  assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
+  assert.deepEqual(readStored(store, config)[key].enabled, [anchored, source]);
+});
+
+test("explicit stored selectors can remove the unresolved expanding entry without removing its literal twin", async () => {
+  const config = "/agent/directory-skills.json";
+  const source = "$TAG";
+  const literal = { source, literal: true };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ "/work": { enabled: [literal, source] } }), "/work": "", "/work/$TAG": "" },
+    variables: { TAG: "" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
+  const { context, calls } = createInteractiveContext(env);
+  const options = { cwd: "/work", agentDir: "/agent", allowSession: true };
+  const stored = () => readStored(store, config)["/work"]?.enabled;
+  const removed = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  assert.equal(removed.exitCode, 1);
+  assert.deepEqual(stored(), [literal, source]);
+  const active = await runSkillsCommand(env, ["active"], options);
+  const command = `/skills remove --directory --stored-expanding -- ${source}`;
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    "  directory: file:///work/%24TAG",
+    `  directory: ${source} (remove with: ${command})`,
+  ]);
+  await handleSkillsInteractive(env, command, context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(stored(), [literal]);
+  assert.equal((await runSkillsCommand(env, ["remove", "file:///work/%24TAG", "--directory"], options)).exitCode, 0);
+});
+
+test("exact literal removal does not canonicalize the literal spelling", async () => {
+  const source = "/work/$TAG/review";
+  const config = "/agent/skills.json";
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: [{ source, literal: true }] }), [source]: "" },
+    variables: { TAG: "blue" },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => {
+    if (path === source) throw Object.assign(new Error("literal path just vanished"), { code: "ENOENT" });
+    return path;
+  };
+  const removed = await runSkillsCommand(env, ["remove", source, "--global"], { cwd: "/work", agentDir: "/agent" });
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, []);
 });

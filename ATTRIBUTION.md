@@ -431,6 +431,13 @@ identified alias reload behavior, ambiguity in literal removal, a saved path dis
 inherited Git trace and fixture date interference. The implementation preserves Markdown alias spellings, distinguishes
 removal operands, and isolates strict Git probes and fixture commits. No review code or scripts were copied.
 
+[CodeRabbit's review of `9e0e0db8`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6316175301)
+identified remaining setup tracing, a redundant filesystem lookup, and ambiguous exact-spelling removal. It also
+identified that Pi 1.10.0's MIT-licensed `package-manager.ts` admits explicitly listed manifest files before
+`resource-loader.ts` deduplicates them. The overlay preserves loadable order and applies its existing Markdown alias
+preference to the combined CLI and persisted list. The implementation did not copy the review's code or Pi's package or
+merge machinery.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

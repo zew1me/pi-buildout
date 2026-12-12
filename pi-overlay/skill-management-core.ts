@@ -263,7 +263,16 @@ function git(
       timeout: 2000,
       // Strict calls match Git's C-locale diagnostics without trace output on either side.
       ...(strict
-        ? { env: { LC_ALL: "C", GIT_TRACE: "0", GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0" } }
+        ? {
+            env: {
+              LC_ALL: "C",
+              GIT_TRACE: "0",
+              GIT_TRACE_SETUP: "0",
+              GIT_TRACE2: "0",
+              GIT_TRACE2_EVENT: "0",
+              GIT_TRACE2_PERF: "0",
+            },
+          }
         : {}),
     });
   } catch (error) {
@@ -922,18 +931,20 @@ function containsSkills(env: SkillEnvironment, path: string, options: { cwd: str
 const exactStoredSpelling = Symbol("exact stored spelling");
 type PersistedKey = string | typeof exactStoredSpelling | undefined;
 type PersistedIdentity = PersistedKey | { path: string; canonical: string };
+type PersistedKind = "stored" | "dedupe" | "candidate" | "insertion";
+type StoredSelector = "--stored-literal" | "--stored-expanding";
 
 function persistedKey(identity: PersistedIdentity): PersistedKey {
   return typeof identity === "object" ? identity.canonical : identity;
 }
 
-function persistedIdentity(
+function persistedSpelling(
   env: SkillEnvironment,
   source: string | undefined,
   context: EntryContext,
-  kind: "stored" | "dedupe" | "candidate" | "insertion",
-  literal = false,
-): PersistedIdentity {
+  kind: PersistedKind,
+  literal: boolean,
+): PersistedKey | { path: string } {
   if (!source) return undefined;
   const unresolvedKey = kind === "candidate" ? exactStoredSpelling : undefined;
   if (scopedDriveRelativeIssue(env, context.scope, source, literal)) return unresolvedKey;
@@ -953,7 +964,20 @@ function persistedIdentity(
   const reason = skillLoadPathIssue(path);
   if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
   if (reason && kind === "dedupe") return undefined;
-  return { path, canonical: persistedCanonicalPath(env, path, fromConfig) };
+  return { path };
+}
+
+function persistedIdentity(
+  env: SkillEnvironment,
+  source: string | undefined,
+  context: EntryContext,
+  kind: PersistedKind,
+  literal = false,
+): PersistedIdentity {
+  const spelling = persistedSpelling(env, source, context, kind, literal);
+  if (typeof spelling !== "object") return spelling;
+  const { path } = spelling;
+  return { path, canonical: persistedCanonicalPath(env, path, kind === "stored" || kind === "dedupe") };
 }
 
 function persistedCanonicalPath(env: SkillEnvironment, path: string, fromConfig: boolean): string {
@@ -1015,7 +1039,9 @@ export function updatePersistedSkill(
   const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
   const needsMarkdownSpelling =
     action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
-  return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, needsMarkdownSpelling);
+  return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, {
+    needsMarkdownSpelling,
+  });
 }
 
 type PersistedMatch = "same" | "non-markdown" | undefined;
@@ -1077,18 +1103,18 @@ function withoutExactLiteralMatches(
   matchesExpanded: (entry: unknown) => boolean,
 ): unknown[] | undefined {
   if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source)) return undefined;
-  const candidate = persistedIdentity(env, source, { ...context, root: undefined }, "candidate", true);
+  const candidate = persistedSpelling(env, source, { ...context, root: undefined }, "candidate", true);
   if (!isAnchoredPath(env, source)) {
-    const stored = persistedIdentity(env, source, context, "stored", true);
+    const stored = persistedSpelling(env, source, context, "stored", true);
     if (typeof stored !== "object" || typeof candidate !== "object" || stored.path !== candidate.path) return undefined;
   }
-  if (
-    typeof operand === "object" &&
-    typeof candidate === "object" &&
-    candidate.path !== operand.path &&
-    enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry))
-  ) {
-    throw new Error(`${source} matches both a literal and an expanded skill path. Use the paths from skills active.`);
+  const differentInterpretation =
+    operand === exactStoredSpelling ||
+    (typeof operand === "object" && typeof candidate === "object" && candidate.path !== operand.path);
+  if (differentInterpretation && enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry))) {
+    throw new Error(
+      `${source} matches both a literal and an expanded skill path. Use the operands from skills active.`,
+    );
   }
   return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
 }
@@ -1100,7 +1126,7 @@ function updatePersistedSkillByIdentity(
   scope: SkillScope,
   { location, context }: MutationTarget,
   operand: PersistedIdentity,
-  needsMarkdownSpelling = false,
+  { needsMarkdownSpelling = false, selector }: { needsMarkdownSpelling?: boolean; selector?: StoredSelector } = {},
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
@@ -1139,12 +1165,28 @@ function updatePersistedSkillByIdentity(
       return undefined;
     return "non-markdown";
   };
-  const withoutMatches = (enabled: unknown[]): unknown[] =>
-    typeof operand === "object" && scope === "repo"
+  const withoutMatches = (enabled: unknown[]): unknown[] => {
+    if (selector) {
+      const literal = selector === "--stored-literal";
+      if (scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, source, literal))
+        return enabled;
+      return enabled.filter((entry) => sourceOf(entry) !== source || isLiteralEntry(entry) !== literal);
+    }
+    const exact = withoutExactLiteralMatches(
+      env,
+      enabled,
+      source,
+      context,
+      operand,
+      (entry) => matchingIdentity(entry) !== undefined,
+    );
+    if (exact) return exact;
+    return typeof operand === "object" && scope === "repo"
       ? removeRepoPathMatches(enabled, source, operand.path, matchingIdentity, (stored, literal) =>
           isCheckoutRelativeSkill(env, stored, literal),
         )
       : enabled.filter((entry) => !matchingIdentity(entry));
+  };
 
   return withSkillConfigLock(env, path, () => {
     rejectRedirectedRemovalBase(env, action, scope, location.key);
@@ -1156,15 +1198,7 @@ function updatePersistedSkillByIdentity(
     if (action === "add") {
       target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
     } else {
-      const retained =
-        withoutExactLiteralMatches(
-          env,
-          enabled,
-          source,
-          context,
-          operand,
-          (entry) => matchingIdentity(entry) !== undefined,
-        ) ?? withoutMatches(enabled);
+      const retained = withoutMatches(enabled);
       if (retained.length === enabled.length) return false;
       target.enabled = retained;
     }
@@ -1202,7 +1236,10 @@ function removePersistedSkill(
   source: string,
   scope: SkillScope,
   resolvedTarget: MutationTarget,
+  selector?: StoredSelector,
 ): boolean {
+  if (selector)
+    return updatePersistedSkillByIdentity(env, "remove", source, scope, resolvedTarget, undefined, { selector });
   const { context } = resolvedTarget;
   const operand = persistedIdentity(env, source, { ...context, root: undefined }, "candidate");
   const remove = (identity: PersistedIdentity): boolean =>
@@ -1430,6 +1467,7 @@ export function usage(allowSession = false): string[] {
     `  ${command} search <query>`,
     `  ${command} add <skill-or-path> ${scopes}`,
     `  ${command} remove <skill-or-path> ${scopes}`,
+    `  ${command} remove <--global|--repo|--directory> <--stored-literal|--stored-expanding> -- <saved-spelling>`,
     ...(allowSession ? [`  ${command} reload`] : []),
   ];
 }
@@ -1460,16 +1498,17 @@ function anchoredRepoEntryPaths(
   return paths;
 }
 
-function literalCheckoutRemovalCommand(
-  { literal, source }: ActiveSkillEntry,
-  root: string,
+function storedRemovalCommand(
+  { literal, scope, source }: ActiveSkillEntry,
   surface: string,
   interactive: boolean | undefined,
-): string | undefined {
-  if (!literal || source.search(environmentVariableReference) === -1 || /[\r\n]/.test(source)) return undefined;
-  // An anchored URL would select the other entry. At the checkout root the raw spelling selects the literal.
+): string {
+  if (interactive && (source.trim() !== source || /[\r\n]/.test(source))) {
+    return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
+  }
+  const selector: StoredSelector = literal ? "--stored-literal" : "--stored-expanding";
   const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
-  return `${source} (from checkout root ${root}, remove with: ${surface} remove --repo -- ${operand})`;
+  return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 }
 
 function runActiveCommand(
@@ -1522,10 +1561,12 @@ function runActiveCommand(
     spellings.add(source);
     literalSpellings.set(scope, spellings);
   }
-  const stored = (entry: ActiveSkillEntry): string =>
-    entry.literal || splitsInSession(entry.source) || literalSpellings.get(entry.scope)?.has(entry.source)
-      ? (fileUrlOperand(entry) ?? entry.source)
-      : entry.source;
+  const stored = (entry: ActiveSkillEntry): string => {
+    if (literalSpellings.get(entry.scope)?.has(entry.source)) {
+      return fileUrlOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
+    }
+    return splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
+  };
   const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
   const usableOperand = (path: string, absolute: string, allowInteractiveSpaces = false): boolean => {
     if (options.allowSession) {
@@ -1564,6 +1605,11 @@ function runActiveCommand(
     return literal;
   };
 
+  const collisionOperand = (entry: ActiveSkillEntry, root: string, absolute: string, relative: string) =>
+    entry.literal
+      ? storedRemovalCommand(entry, surface, options.allowSession)
+      : relativeCollisionFallback(entry.source, root, absolute, relative);
+
   const operand = (entry: ActiveSkillEntry): string => {
     const { source, scope, literal } = entry;
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
@@ -1595,10 +1641,7 @@ function runActiveCommand(
     ) {
       return source;
     }
-    const collisionFallback = anchoredCollision
-      ? (literalCheckoutRemovalCommand(entry, root, surface, options.allowSession) ??
-        relativeCollisionFallback(source, root, absolute, relative))
-      : undefined;
+    const collisionFallback = anchoredCollision ? collisionOperand(entry, root, absolute, relative) : undefined;
     if (collisionFallback !== undefined) return collisionFallback;
     return `${source} (relative to ${root})`;
   };
@@ -1644,12 +1687,16 @@ function persistedAddForm(
   return persistedForm(env, source, target, context);
 }
 
+function isStoredSelector(flag: string | undefined): flag is StoredSelector {
+  return flag === "--stored-literal" || flag === "--stored-expanding";
+}
+
 function parseMutationArgs(
   rest: string[],
   surface: string,
   command: "add" | "remove",
   allowSession: boolean,
-): { source: string; scope: SkillScope } {
+): { source: string; scope: SkillScope; selector?: StoredSelector } {
   const usage = `Usage: ${surface} ${command} <skill-or-path> ${scopeList(allowSession)}`;
   const separator = rest.indexOf("--");
   if (separator !== -1) {
@@ -1657,8 +1704,18 @@ function parseMutationArgs(
     const after = rest.slice(separator + 1);
     if (after.length !== 1 || !after[0]?.trim()) throw new Error(usage);
     const scope = scopeFromArgs(before, allowSession);
-    if (before.length !== 1) throw new Error(usage);
-    return { source: after[0], scope };
+    if (before.length === 1) return { source: after[0], scope };
+    const selector = before[1];
+    if (
+      command !== "remove" ||
+      scope === "session" ||
+      before.length !== 2 ||
+      before[0] !== `--${scope}` ||
+      !isStoredSelector(selector)
+    ) {
+      throw new Error(usage);
+    }
+    return { source: after[0], scope, selector };
   }
   const source = rest.find((arg) => !arg.startsWith("--"));
   if (!source?.trim()) throw new Error(usage);
@@ -1676,7 +1733,7 @@ async function runMutationCommand(
   surface: string,
   options: SkillCommandOptions,
 ): Promise<SkillCommandResult> {
-  const { source, scope } = parseMutationArgs(rest, surface, command, options.allowSession ?? false);
+  const { source, scope, selector } = parseMutationArgs(rest, surface, command, options.allowSession ?? false);
 
   // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
   // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
@@ -1704,7 +1761,7 @@ async function runMutationCommand(
         options,
         resolvedTarget,
       )
-    : removePersistedSkill(env, source, scope, resolvedTarget);
+    : removePersistedSkill(env, source, scope, resolvedTarget, selector);
   if (!updated) throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
   return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
 }
@@ -1786,6 +1843,8 @@ export type ActiveSkillPathsContext = {
   cwd: string;
   agentDir: string;
   settingsManager?: SettingsManagerLike;
+  /** CLI-enabled package paths retain precedence over loadable persisted entries. */
+  cliEnabledSkills?: readonly string[];
   /** Package resources already resolved by the resource loader for its current reload. */
   resolvedSkillResources?: readonly ResolvedSkillResource[];
   resolveResourcePath: (path: string) => string;
@@ -1808,7 +1867,7 @@ export async function resolveActiveSkillPaths(
   context: ActiveSkillPathsContext,
 ): Promise<{ paths: string[]; diagnostics: SkillDiagnostic[] }> {
   const { cwd, agentDir } = context;
-  const paths: string[] = [];
+  const paths = [...(context.cliEnabledSkills ?? [])];
   const diagnostics: SkillDiagnostic[] = [];
 
   // The checkout root comes from the same lookup that selected the repository bucket, before the catalog wait
@@ -2110,6 +2169,10 @@ function parseInteractiveMutationArgs(command: string, rest: string): string[] |
   if (prefix && interactiveScopeFlags.has(prefix[0])) {
     const literal = splitFirstToken(prefix[1]);
     if (literal?.[0] === "--") return [command, prefix[0], "--", literal[1]];
+    if (literal && command === "remove" && isStoredSelector(literal[0])) {
+      const operand = splitFirstToken(literal[1]);
+      if (operand?.[0] === "--") return [command, prefix[0], literal[0], "--", operand[1]];
+    }
     if (!hasDisallowedInteractiveFlag(prefix[1])) return [command, prefix[0], prefix[1]];
   }
   const suffix = splitLastToken(rest);

@@ -943,8 +943,9 @@ test(
         };
         const configPath = join(agentDir, scope === "directory" ? "directory-skills.json" : "repo-skills.json");
         const config = async () => JSON.parse(await readFile(configPath, "utf8"));
-        const reload = async (projectTrusted, checkout = cwd) => {
+        const reload = async (projectTrusted, checkout = cwd, loaderOptions = {}) => {
           const loader = new DefaultResourceLoader({
+            ...loaderOptions,
             cwd: checkout,
             agentDir,
             settingsManager: SettingsManager.create(checkout, agentDir, { projectTrusted }),
@@ -965,6 +966,33 @@ test(
         assert.equal(untrusted.skills.length, scope === "repo" ? 0 : 1);
         if (scope === "repo") {
           assert.ok(untrusted.diagnostics.some(({ message }) => message.includes("requires project trust")));
+        }
+        if (scope === "directory") {
+          // Like `-e`, explicitly loading a local package contributes its manifest skill files before the overlay.
+          const cliPackage = join(cwd, "cli-package");
+          const cliAlias = join(cwd, "cli-review.md");
+          await mkdir(cliPackage);
+          const cliTarget = join(cliPackage, "review.txt");
+          await copyFile(target, cliTarget);
+          await symlink(cliTarget, cliAlias);
+          await writeFile(join(cliPackage, "cli.md"), "---\nname: cli\ndescription: CLI package skill\n---\nCLI.\n");
+          await writeJson(join(cliPackage, "package.json"), {
+            name: "skills-cli-fixture",
+            pi: { skills: ["review.txt", "cli.md"] },
+          });
+          const loaderOptions = { additionalExtensionPaths: [cliPackage] };
+          await run("remove", "./review.md");
+          await run("add", "./cli-review.md");
+          assert.deepEqual(
+            (await reload(true, cwd, loaderOptions)).skills.map(({ filePath }) => filePath),
+            [join(cliPackage, "cli.md"), cliAlias],
+          );
+          assert.deepEqual(
+            (await reload(true, cwd, { ...loaderOptions, noSkills: true })).skills.map(({ filePath }) => filePath),
+            [join(cliPackage, "cli.md")],
+          );
+          await run("remove", "./cli-review.md");
+          await run("add", "./review.md");
         }
         await run("add", "./other.md");
         assert.deepEqual((await config())[key].enabled, ["./review.md"]);

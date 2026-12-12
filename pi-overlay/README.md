@@ -11,6 +11,12 @@ Repository and directory scopes require Git 2.20 or newer; older Git is unsuppor
 `git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
 output.
 
+Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
+selected safely by path, `active` prints an exact stored-entry removal command. For example,
+`/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record. Use `--stored-expanding` to
+select the same saved spelling as an expanding record. These selectors are only for persisted scopes and do not resolve
+or expand the operand. For `pi skills` in a shell, quote the saved spelling to prevent shell expansion.
+
 ## Layout
 
 | Path                                   | What it is                                                                                                                                                                       |

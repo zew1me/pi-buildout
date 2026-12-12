@@ -166,27 +166,24 @@ index 38b6ce9..410ba6d 100644
  	}
  
  	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
-@@ -642,12 +644,24 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -642,12 +644,21 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
 -		const skillPaths = this.noSkills
 -			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
 -			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
-+		// Discovered skills are catalog entries, not active until explicitly enabled.
 +		const activeSkills = this.noSkills
-+			? { paths: [], diagnostics: [] }
++			? { paths: cliEnabledSkills, diagnostics: [] }
 +			: await resolveActiveSkillPaths({
 +					cwd: this.cwd,
 +					agentDir: this.agentDir,
 +					settingsManager: this.settingsManager,
++					cliEnabledSkills,
 +					resolvedSkillResources: resolvedPaths.skills,
 +					resolveResourcePath: (p) => this.resolveResourcePath(p),
 +				});
-+		const skillPaths = this.mergePaths(
-+			[...cliEnabledSkills, ...activeSkills.paths],
-+			this.additionalSkillPaths,
-+		);
++		const skillPaths = this.mergePaths(activeSkills.paths, this.additionalSkillPaths);
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
