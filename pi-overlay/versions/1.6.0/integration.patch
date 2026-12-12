@@ -7,7 +7,7 @@ index 19d2bf2..2a17b24 100644
  ## Understand how skills load
  
 -At startup, Pi scans configured skill locations and adds each skill’s name, description, and path to the system prompt. It does not add the full instructions.
-+Pi starts with no active skills. Configured skill locations form a catalog, but catalog entries are not added to the system prompt unless they are explicitly [activated](#activate-skills).
++Discovering a skill does not activate it. Configured skill locations form a catalog, and catalog entries are added to the system prompt only when they are explicitly [activated](#activate-skills).
  
 -When a task matches, the model reads `SKILL.md` and follows its instructions. This keeps detailed guidance out of context until it is needed. A model might fail to load a relevant skill, so use `/skill:name` when you need to force it.
 +At startup, Pi resolves the active skills and adds each active skill’s name, description, and path to the system prompt. It does not add the full instructions.

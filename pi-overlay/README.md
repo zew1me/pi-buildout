@@ -43,19 +43,30 @@ New logic goes in `skill-management*.ts`. Upstream files get imports and a call 
 
 Measured against each clean package, edits to pre-existing upstream files:
 
-| Pre-existing upstream file                   | All retained versions |
-| -------------------------------------------- | --------------------- |
-| `dist/core/resource-loader.js`               | 16                    |
-| `dist/core/slash-commands.js`                | 1                     |
-| `dist/main.js`                               | 5                     |
-| `dist/modes/interactive/interactive-mode.js` | 26                    |
-| **Total**                                    | **48**                |
+| Pre-existing upstream file                   | 1.6.0  | 1.9.0, 1.9.1 |
+| -------------------------------------------- | ------ | ------------ |
+| `dist/core/project-trust.js`                 | 0      | 2            |
+| `dist/core/resource-loader.js`               | 16     | 22           |
+| `dist/core/slash-commands.js`                | 1      | 1            |
+| `dist/main.js`                               | 5      | 22           |
+| `dist/modes/interactive/interactive-mode.js` | 26     | 31           |
+| **Total**                                    | **48** | **78**       |
 
-The seams make the same calls across these releases. Each one extends the existing `getCwdRelativePath` import from
-`utils/paths.ts` with `resolvePath` in `interactive-mode.ts`, rather than adding a second import from the same module.
-The shared `skill-management*.ts` needed no change for these releases and compiles to byte-identical
-`dist/core/skill-management*.js` across the retained versions. Pi 1.6.0 has its own integration patch because upstream
-changed the model-resolver import next to the CLI seam.
+Every retained version builds the same shared `skill-management*.ts`, so `dist/core/skill-management*.js` are
+byte-identical across them; integration patches touch only upstream files. Pi 1.6.0 extends the existing
+`getCwdRelativePath` import from `utils/paths.ts` with `resolvePath` in `interactive-mode.ts`, rather than adding a
+second import from the same module, and has its own patch because upstream changed the model-resolver import next to the
+CLI seam.
+
+Pi saves project trust implicitly when a reload finds trust-requiring project resources that the session started
+without. The Pi 1.9 seams guard that save against repository skill activations, so they make more calls: `main.ts` and
+`project-trust.ts` count configured checkout-relative repository activations as trust-requiring resources and tell the
+loader when trust was only implicit, the reload in `interactive-mode.ts` asks
+`hasRepositoryRelativeSkills(..., { includePotential: true })` before saving trust, and the interactive `/skills`
+handler is bound to the session that issued it. The logic behind those calls lives in the shared core. Its 1.9-only
+inputs (`projectTrustIsImplicit`, `isCurrentSession`) are optional, so Pi 1.6.0's seams are unchanged; Pi 1.6.0 also
+saves implicit trust on reload, but its integration does not wire the guard. Pi 1.9.1's integration patch differs from
+1.9.0's only in `interactive-mode.ts` hunk offsets.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -82,8 +93,9 @@ state, and upgrade migrations. A second copy mechanism would duplicate that mach
 
 Repository-relative activations follow a repository's remote identity across clones and worktrees, but loading them
 requires trust in the current checkout. Trust is not inherited from the checkout that enabled the skill. An untrusted
-checkout leaves the entry in place and reports why it was skipped. The `pre-checkout-trust` migrations recognize the
-exact previously shipped patched state for each retained Pi version.
+checkout leaves the entry in place and reports why it was skipped. Pi 1.6.0's upgrade migrations recognize its exact
+previously shipped patched states: `pre-error-cause`, `pre-checkout-trust`, and `pre-literal-paths`, the patch it
+shipped before the overlay absorbed the Pi 1.9 saved-path changes. Pi 1.9.0 and 1.9.1 have no earlier states.
 
 Registering `/skills` from a Pi **extension** was evaluated and rejected. The extension API does offer
 `registerCommand()` and `ctx.reload()`, but `ExtensionContext` exposes no resource loader, no `getSkills`, and no
@@ -96,7 +108,8 @@ Pi ever exposes the resource loader to extensions.
 Per version, `versions/<version>/upstream.json` pins the inputs. Two properties make this reproducible:
 
 - **The exact upstream commit is published.** Each pinned revision matches `ATTRIBUTION.md` exactly. Pi 1.6.0 pins
-  release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`.
+  release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`, Pi 1.9.0 pins `1a6ac0bd5f435e21e35f1f9314ac24765664820d`,
+  and Pi 1.9.1 pins `85d8aa1104042064da11f68c1f77cbd931dbb769`.
 - **Upstream ships a deterministic source archive.** Each GitHub release carries `pi-<version>-source.tar.gz` (built by
   upstream's `scripts/create-source-archive.sh`) alongside a `SHA256SUMS`. GitHub's _auto-generated_ tag tarballs are
   not byte-stable and are deliberately not used.
@@ -123,12 +136,12 @@ Two caveats the pipeline must respect:
 - The pipeline builds each release's workspace chain explicitly and gates on the artifact comparison, never on the root
   build's exit status. A workspace can report a type error while still emitting output the comparison accepts, so the
   exit status alone is not evidence. `workspaceBuildOrder` follows each release's root `build` script; Pi 1.6.0 builds
-  `packages/telemetry` first and `packages/schema` before `packages/chord`.
+  `packages/telemetry` first and `packages/schema` before `packages/chord`; Pi 1.9.0 and 1.9.1 keep that order.
 
 All retained releases build with the released `typescript` `7.0.2` (`tsc`). If a pinned compiler is withdrawn or its
 emit changes, reproducibility breaks; the scheduled drift job is the detector.
 
-The Pi 1.6.0 drift job also applies the patch to an isolated npm install. It checks dispatch wiring in the resulting
-files, runs `pi skills list` through the published CLI loader, and sends an RPC `get_commands` request to verify that
-only enabled skills are exposed. Missing fixture files or baseline manifests fail the smoke tests rather than skipping
-them.
+For each retained version, the drift job also applies the patch to an isolated npm install. It checks dispatch wiring in
+the resulting files, runs `pi skills list` through the published CLI loader, and sends an RPC `get_commands` request to
+verify that only enabled skills are exposed. Missing fixture files or baseline manifests fail the smoke tests rather
+than skipping them.
