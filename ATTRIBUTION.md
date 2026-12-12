@@ -347,6 +347,20 @@ repository resolves relative operands against the working directory), its multi-
 packaging changes, and its other extensions. The reload trust guard is wired only into the 1.9.x integrations. The
 repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
 
+## Pi 1.10.0 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.10.0` (MIT)
+- Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
+- Upstream revision reviewed: `23b38e60d3506a7fefc2b31db65e680f4d7a8350` (`v1.10.0`)
+- Inputs: the release source archive verified against its published `SHA256SUMS`; the npm tarball pinned by SHA-256 and
+  registry integrity
+
+The 1.10.0 integration patch is the 1.9.1 integration patch rebased onto Pi 1.10.0 source. Its added and removed lines
+are unchanged, so it is likewise modified fork code (see the 1.9.x section above) and modified Pi source; only hunk
+offsets moved, around upstream's context-file deduplication change in `resource-loader.ts` and its disabled Radius intro
+in `interactive-mode.ts`. The fork has no Pi 1.10.0 patch. The CLI/RPC wrappers are the existing replacements from this
+repository, and the shared overlay is unchanged.
+
 ## Pi `/skills` TypeScript overlay
 
 - Source: `@earendil-works/pi-coding-agent@1.0.3`, `@earendil-works/pi-coding-agent@1.0.4`,

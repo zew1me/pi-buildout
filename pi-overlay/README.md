@@ -43,14 +43,14 @@ New logic goes in `skill-management*.ts`. Upstream files get imports and a call 
 
 Measured against each clean package, edits to pre-existing upstream files:
 
-| Pre-existing upstream file                   | 1.6.0  | 1.9.0, 1.9.1 |
-| -------------------------------------------- | ------ | ------------ |
-| `dist/core/project-trust.js`                 | 0      | 2            |
-| `dist/core/resource-loader.js`               | 16     | 22           |
-| `dist/core/slash-commands.js`                | 1      | 1            |
-| `dist/main.js`                               | 5      | 22           |
-| `dist/modes/interactive/interactive-mode.js` | 26     | 31           |
-| **Total**                                    | **48** | **78**       |
+| Pre-existing upstream file                   | 1.6.0  | 1.9.0, 1.9.1, 1.10.0 |
+| -------------------------------------------- | ------ | -------------------- |
+| `dist/core/project-trust.js`                 | 0      | 2                    |
+| `dist/core/resource-loader.js`               | 16     | 22                   |
+| `dist/core/slash-commands.js`                | 1      | 1                    |
+| `dist/main.js`                               | 5      | 22                   |
+| `dist/modes/interactive/interactive-mode.js` | 26     | 31                   |
+| **Total**                                    | **48** | **78**               |
 
 Every retained version builds the same shared `skill-management*.ts`, so `dist/core/skill-management*.js` are
 byte-identical across them; integration patches touch only upstream files. Pi 1.6.0 extends the existing
@@ -66,7 +66,8 @@ loader when trust was only implicit, the reload in `interactive-mode.ts` asks
 handler is bound to the session that issued it. The logic behind those calls lives in the shared core. Its 1.9-only
 inputs (`projectTrustIsImplicit`, `isCurrentSession`) are optional, so Pi 1.6.0's seams are unchanged; Pi 1.6.0 also
 saves implicit trust on reload, but its integration does not wire the guard. Pi 1.9.1's integration patch differs from
-1.9.0's only in `interactive-mode.ts` hunk offsets.
+1.9.0's only in `interactive-mode.ts` hunk offsets, and Pi 1.10.0's differs from 1.9.1's only in `resource-loader.ts`
+and `interactive-mode.ts` hunk offsets. "Pi 1.9 seams" below covers all three.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number
@@ -95,7 +96,7 @@ Repository-relative activations follow a repository's remote identity across clo
 requires trust in the current checkout. Trust is not inherited from the checkout that enabled the skill. An untrusted
 checkout leaves the entry in place and reports why it was skipped. Pi 1.6.0's upgrade migrations recognize its exact
 previously shipped patched states: `pre-error-cause`, `pre-checkout-trust`, and `pre-literal-paths`, the patch it
-shipped before the overlay absorbed the Pi 1.9 saved-path changes. Pi 1.9.0 and 1.9.1 have no earlier states.
+shipped before the overlay absorbed the Pi 1.9 saved-path changes. Pi 1.9.0, 1.9.1, and 1.10.0 have no earlier states.
 
 Registering `/skills` from a Pi **extension** was evaluated and rejected. The extension API does offer
 `registerCommand()` and `ctx.reload()`, but `ExtensionContext` exposes no resource loader, no `getSkills`, and no
@@ -109,7 +110,8 @@ Per version, `versions/<version>/upstream.json` pins the inputs. Two properties 
 
 - **The exact upstream commit is published.** Each pinned revision matches `ATTRIBUTION.md` exactly. Pi 1.6.0 pins
   release revision `faac585884ae2c013a6b1400f3e9e77f10b34bac`, Pi 1.9.0 pins `1a6ac0bd5f435e21e35f1f9314ac24765664820d`,
-  and Pi 1.9.1 pins `85d8aa1104042064da11f68c1f77cbd931dbb769`.
+  Pi 1.9.1 pins `85d8aa1104042064da11f68c1f77cbd931dbb769`, and Pi 1.10.0 pins
+  `23b38e60d3506a7fefc2b31db65e680f4d7a8350`.
 - **Upstream ships a deterministic source archive.** Each GitHub release carries `pi-<version>-source.tar.gz` (built by
   upstream's `scripts/create-source-archive.sh`) alongside a `SHA256SUMS`. GitHub's _auto-generated_ tag tarballs are
   not byte-stable and are deliberately not used.
@@ -136,7 +138,7 @@ Two caveats the pipeline must respect:
 - The pipeline builds each release's workspace chain explicitly and gates on the artifact comparison, never on the root
   build's exit status. A workspace can report a type error while still emitting output the comparison accepts, so the
   exit status alone is not evidence. `workspaceBuildOrder` follows each release's root `build` script; Pi 1.6.0 builds
-  `packages/telemetry` first and `packages/schema` before `packages/chord`; Pi 1.9.0 and 1.9.1 keep that order.
+  `packages/telemetry` first and `packages/schema` before `packages/chord`; Pi 1.9.0, 1.9.1, and 1.10.0 keep that order.
 
 All retained releases build with the released `typescript` `7.0.2` (`tsc`). If a pinned compiler is withdrawn or its
 emit changes, reproducibility breaks; the scheduled drift job is the detector.
