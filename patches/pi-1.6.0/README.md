@@ -5,7 +5,7 @@ This patch makes skill activation opt-in for `@earendil-works/pi-coding-agent@1.
 This is the minimum supported Pi release.
 
 The [upstream manifest](../../pi-overlay/versions/1.6.0/upstream.json) pins the source release and npm package.
-The builder compares the unmodified source build with the published runtime, enforces the 50-line integration budget,
+The builder compares the unmodified source build with the published runtime, enforces the 52-line integration budget,
 and verifies the patched files against `patched.sha256`. The installer checks `baseline.sha256` and `baseline.absent`
 before applying the patch. Do not apply it to another Pi version.
 
@@ -27,7 +27,7 @@ Repository paths inside the checkout are stored with a leading `./`, so a direct
 checkout-relative; an explicit path must contain at least one loadable skill to be added; and `/skills remove <name>
 --session` removes one skill from a directory activation while keeping the directory's other skills enabled. Each runtime
 gets its own copy of the CLI `--skill` list, so a session-scope removal never changes the list a later `/new` starts
-from.
+from, and a `/skills` result that settles after `/new` is not shown in the new session.
 
 The installer upgrades four earlier patched states in place: `pre-anchored-paths` (the patch shipped before those
 changes), `pre-literal-paths` (the patch shipped before the saved-path handling), `pre-checkout-trust`, and

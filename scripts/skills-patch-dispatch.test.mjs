@@ -63,6 +63,8 @@ for (const version of overlayVersions()) {
     // Pi 1.9 captures the issuing session so a result that settles after `/new` cannot mutate its successor.
     assert.match(added, /additionalSkillPaths: (?:this\.)?session\.resourceLoader\.additionalSkillPaths/u);
     assert.match(added, /reload: \(\) => this\.handleReloadCommand\(\)/u);
+    // Each runtime copies the CLI skill list, so a result that settles after `/new` must not be shown there.
+    assert.match(added, /isCurrentSession: \(\) => this\.session === session/u);
   });
 
   test(`pi ${version}: the one-shot CLI delegates pi skills to the shared module`, () => {

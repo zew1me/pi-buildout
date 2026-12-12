@@ -40,7 +40,7 @@ index 0146422..74b623c 100644
          this.additionalThemePaths = options.additionalThemePaths ?? [];
          this.noExtensions = options.noExtensions ?? false;
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 862de91..77290bc 100644
+index 862de91..f8376af 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -245,7 +245,7 @@ function pathInside(env, root, path) {
@@ -62,22 +62,28 @@ index 862de91..77290bc 100644
      }
      const typed = source.trim();
      if (isPortableSpelling(env, typed))
-@@ -385,7 +386,13 @@ export function updatePersistedSkill(env, action, source, scope, options) {
+@@ -385,7 +386,19 @@ export function updatePersistedSkill(env, action, source, scope, options) {
          const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
          const enabled = enabledEntries(target);
          const exactSource = options.exactLiteralSource;
 -        const matchesLiteral = (entry) => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
-+        // A relative literal names a different path from another directory, so its spelling alone is not enough there.
++        // A relative literal names a different path from another directory, so its spelling alone is not enough there:
++        // read literally from the working directory, the operand must name the stored entry's path.
++        const literalFromCwd = (value) => {
++            const path = env.path.resolve(options.cwd, value);
++            return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
++        };
 +        const matchesLiteral = (entry) => {
 +            const stored = sourceOf(entry);
 +            if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource)
 +                return false;
-+            return key === undefined || isAnchoredPath(env, expandSavedPath(env, stored, true)) || matchesPath(entry);
++            return (isAnchoredPath(env, expandSavedPath(env, stored, true)) ||
++                normalizePersistedSource(env, stored, context, true) === literalFromCwd(stored));
 +        };
          // Prefer the exact literal entry over another entry whose path matches only after expansion.
          const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;
          const matched = enabled.some(matches);
-@@ -453,35 +460,30 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -453,35 +466,30 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
      }
      return entries;
  }
@@ -123,7 +129,7 @@ index 862de91..77290bc 100644
          return expanded !== "" && !isAnchoredPath(env, expanded);
      });
  }
-@@ -540,7 +542,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -540,7 +548,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -137,7 +143,7 @@ index 862de91..77290bc 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -790,7 +797,7 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -790,7 +803,7 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -146,7 +152,7 @@ index 862de91..77290bc 100644
      if (!additionalSkillPaths) {
          context.showError("Session skill activation is unavailable for this resource loader.");
          return undefined;
-@@ -806,26 +813,50 @@ function applySessionSkillChange(env, session, context) {
+@@ -806,26 +819,59 @@ function applySessionSkillChange(env, session, context) {
          return `Enabled ${resolved} for this session.`;
      }
      // Removal must not resolve packages or re-expand the already-normalized path.
@@ -180,8 +186,8 @@ index 862de91..77290bc 100644
 + * An entry that provides the skill is replaced by the other skills it contributes when the whole list loads, so
 + * removing one skill from a directory activation leaves that directory's other skills enabled, and the candidates
 + * that won Pi's precedence still win after the split. A bare name added as a local path stays removable by that
-+ * name after the path is deleted, but only when no enabled entry provides the skill. Returns `undefined` when
-+ * nothing matches.
++ * name after the path is deleted, but only when no enabled entry provides the skill, and only that exact entry.
++ * Returns `undefined` when nothing matches.
 + */
 +function withoutNamedSkill(env, name, context) {
 +    const { cwd, agentDir } = context;
@@ -189,10 +195,19 @@ index 862de91..77290bc 100644
 +    const load = (skillPaths) => env.loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills;
 +    const provides = entries.map((entry) => entry === name || load([entry]).some((skill) => skill.name === name));
 +    if (!provides.includes(true))
-+        return withoutPath(env, entries, env.resolvePath(name, cwd, { trim: true }));
++        return withoutEntry(entries, env.resolvePath(name, cwd, { trim: true }));
 +    const kept = load(entries).filter((skill) => skill.name !== name);
-+    const replacement = (entry) => kept.filter((skill) => isLexicallyInside(env, entry, skill.filePath)).map((skill) => skill.filePath);
++    // Compare against the entry as Pi reads it, so spelling differences such as surrounding whitespace do not
++    // drop the entry's other skills.
++    const replacement = (entry) => {
++        const root = env.resolvePath(entry, cwd, { trim: true });
++        return kept.filter((skill) => isLexicallyInside(env, root, skill.filePath)).map((skill) => skill.filePath);
++    };
 +    return [...new Set(entries.flatMap((entry, index) => (provides[index] ? replacement(entry) : [entry])))];
++}
++/** `entries` without exactly `path`, or `undefined` when it is not there. */
++function withoutEntry(entries, path) {
++    return entries.includes(path) ? entries.filter((entry) => entry !== path) : undefined;
 +}
 +/**
 + * `entries` without `path` and anything enabled beneath it, or `undefined` when none is there.

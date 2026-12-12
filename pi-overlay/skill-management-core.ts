@@ -554,11 +554,19 @@ export function updatePersistedSkill(
 
     const enabled = enabledEntries(target);
     const exactSource = options.exactLiteralSource;
-    // A relative literal names a different path from another directory, so its spelling alone is not enough there.
+    // A relative literal names a different path from another directory, so its spelling alone is not enough there:
+    // read literally from the working directory, the operand must name the stored entry's path.
+    const literalFromCwd = (value: string): string => {
+      const path = env.path.resolve(options.cwd, value);
+      return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
+    };
     const matchesLiteral = (entry: unknown): boolean => {
       const stored = sourceOf(entry);
       if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource) return false;
-      return key === undefined || isAnchoredPath(env, expandSavedPath(env, stored, true)) || matchesPath(entry);
+      return (
+        isAnchoredPath(env, expandSavedPath(env, stored, true)) ||
+        normalizePersistedSource(env, stored, context, true) === literalFromCwd(stored)
+      );
     };
     // Prefer the exact literal entry over another entry whose path matches only after expansion.
     const matches =
@@ -1121,8 +1129,8 @@ function applySessionSkillChange(
  * An entry that provides the skill is replaced by the other skills it contributes when the whole list loads, so
  * removing one skill from a directory activation leaves that directory's other skills enabled, and the candidates
  * that won Pi's precedence still win after the split. A bare name added as a local path stays removable by that
- * name after the path is deleted, but only when no enabled entry provides the skill. Returns `undefined` when
- * nothing matches.
+ * name after the path is deleted, but only when no enabled entry provides the skill, and only that exact entry.
+ * Returns `undefined` when nothing matches.
  */
 function withoutNamedSkill(
   env: SkillEnvironment,
@@ -1134,11 +1142,20 @@ function withoutNamedSkill(
   const load = (skillPaths: string[]): CatalogSkill[] =>
     env.loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills;
   const provides = entries.map((entry) => entry === name || load([entry]).some((skill) => skill.name === name));
-  if (!provides.includes(true)) return withoutPath(env, entries, env.resolvePath(name, cwd, { trim: true }));
+  if (!provides.includes(true)) return withoutEntry(entries, env.resolvePath(name, cwd, { trim: true }));
   const kept = load(entries).filter((skill) => skill.name !== name);
-  const replacement = (entry: string): string[] =>
-    kept.filter((skill) => isLexicallyInside(env, entry, skill.filePath)).map((skill) => skill.filePath);
+  // Compare against the entry as Pi reads it, so spelling differences such as surrounding whitespace do not
+  // drop the entry's other skills.
+  const replacement = (entry: string): string[] => {
+    const root = env.resolvePath(entry, cwd, { trim: true });
+    return kept.filter((skill) => isLexicallyInside(env, root, skill.filePath)).map((skill) => skill.filePath);
+  };
   return [...new Set(entries.flatMap((entry, index) => (provides[index] ? replacement(entry) : [entry])))];
+}
+
+/** `entries` without exactly `path`, or `undefined` when it is not there. */
+function withoutEntry(entries: string[], path: string): string[] | undefined {
+  return entries.includes(path) ? entries.filter((entry) => entry !== path) : undefined;
 }
 
 /**

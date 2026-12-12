@@ -96,9 +96,9 @@ function createEnvironment({ files = {}, git = {}, catalog = [], variables = {} 
     sleepSync: (milliseconds) => sleeps.push(milliseconds),
     reportError: (message) => reported.push(message),
     configDirName: ".pi",
-    // Mirrors Pi's `resolvePath`: `~` expands to the home directory, and only that.
-    resolvePath: (input, baseDir) => {
-      const expanded = input.replace(/^~(?=\/|$)/, "/home/dev");
+    // Mirrors Pi's `resolvePath`: `~` expands to the home directory, and only that, after an optional trim.
+    resolvePath: (input, baseDir, { trim }) => {
+      const expanded = (trim ? input.trim() : input).replace(/^~(?=\/|$)/, "/home/dev");
       return expanded.startsWith("/") ? expanded : `${baseDir}/${expanded.replace(/^\.\//, "")}`;
     },
     loadSkillsFromDir: () => ({ skills: [] }),
@@ -1717,4 +1717,56 @@ test("a relative literal repository entry is removed by spelling only where it n
   });
   assert.equal(fromRoot.exitCode, 0, fromRoot.lines.join("\n"));
   assert.deepEqual(stored(), []);
+});
+
+test("a relative literal repository entry is removable from the checkout root whatever its variable now holds", async () => {
+  const { env, store } = createEnvironment({
+    variables: { dir: "elsewhere" },
+    files: {
+      "/agent/repo-skills.json": JSON.stringify({
+        "github.com:team/app": { enabled: [{ source: "./$dir/alpha", literal: true }] },
+      }),
+      "/repo/$dir/alpha": "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/repo": "/repo", "/repo/src": "/repo" });
+  const fromSubdirectory = await runSkillsCommand(env, ["remove", "./$dir/alpha", "--repo"], {
+    cwd: "/repo/src",
+    agentDir: "/agent",
+  });
+  assert.equal(fromSubdirectory.exitCode, 1);
+  const fromRoot = await runSkillsCommand(env, ["remove", "./$dir/alpha", "--repo"], {
+    cwd: "/repo",
+    agentDir: "/agent",
+  });
+  assert.equal(fromRoot.exitCode, 0, fromRoot.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, []);
+});
+
+test("/skills remove <name> --session falls back only to the exact deleted local entry", async () => {
+  const { env } = createEnvironment();
+  // `/work/toolbox` is gone, so nothing loads; a child of it was enabled separately.
+  env.loadSkills = () => ({ skills: [] });
+  const paths = ["/work/toolbox", "/work/toolbox/beta/SKILL.md"];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+  await handleSkillsInteractive(env, "/skills remove toolbox --session", context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(paths, ["/work/toolbox/beta/SKILL.md"], "the separately enabled child stays enabled");
+});
+
+test("/skills remove <name> --session splits an entry Pi reads with surrounding whitespace", async () => {
+  const { env } = createEnvironment({ files: { "/work/toolbox": "" } });
+  const toolbox = [
+    { name: "alpha", description: "", filePath: "/work/toolbox/alpha/SKILL.md" },
+    { name: "beta", description: "", filePath: "/work/toolbox/beta/SKILL.md" },
+  ];
+  env.loadSkills = ({ skillPaths }) => ({
+    skills: skillPaths.flatMap((path) => (path.trim() === "/work/toolbox" ? toolbox : [])),
+  });
+  const paths = ["/work/toolbox "];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+  await handleSkillsInteractive(env, "/skills remove alpha --session", context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(paths, ["/work/toolbox/beta/SKILL.md"]);
 });
