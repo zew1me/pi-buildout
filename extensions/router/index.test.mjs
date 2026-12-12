@@ -133,6 +133,8 @@ function harness(options = {}) {
   const status = {};
   /** @type {string[]} */
   const notes = [];
+  /** @type {{ message: string, level: string }[]} */
+  const notifications = [];
   let classifyCalls = 0;
   let credentialCalls = 0;
   function forbiddenCredentialLookup() {
@@ -161,7 +163,10 @@ function harness(options = {}) {
       setStatus: (/** @type {string} */ key, /** @type {string | undefined} */ text) => {
         status[key] = text;
       },
-      notify: (/** @type {string} */ message) => notes.push(message),
+      notify: (/** @type {string} */ message, /** @type {string} */ level = "info") => {
+        notes.push(message);
+        notifications.push({ message, level });
+      },
     },
     sessionManager: { getBranch: () => entries },
     modelRegistry: {
@@ -210,6 +215,7 @@ function harness(options = {}) {
     entries,
     status,
     notes,
+    notifications,
     fire,
     get classifyCalls() {
       return classifyCalls;
@@ -1328,6 +1334,430 @@ describe("router extension", () => {
     await h.fire("session_start", { reason: "startup" });
     const route = await h.route({ reason: "direct" });
     assert.equal(route.model.id, "deepseek-v4.1-flash");
+  });
+
+  it("handles /route escalate errors before any route or while a tier is pinned", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("new"),
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+
+    await h.route({ reason: "user", messages: h.user("what is this?") });
+    await h.command().handler("pin low", h.ctx);
+    await h.command().handler("escalate", h.ctx);
+    assert.equal(h.notifications.at(-1)?.level, "error");
+    assert.match(h.notifications.at(-1)?.message ?? "", /pinned.*unpin first/i);
+
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /pin: low\/auto/);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /floor:/);
+
+    await h.command().handler("pin auto", h.ctx);
+    await h.command().handler("effort medium", h.ctx);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
+  });
+
+  it("escalates one tier at a time for the current task without pinning and errors at high", async () => {
+    const trivial = {
+      intent: answer("answer"),
+      horizon: answer("one_reply"),
+      risk: answer("low"),
+      continuity: answer("same"),
+    };
+    const h = harness({ answers: trivial });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what does foo return?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from low to medium", level: "info" });
+    assert.match(h.status.router ?? "", /floor:medium/);
+
+    // /route status reports the floor without pinning; follow-up routes at medium.
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /pin: auto\/auto {2}floor: medium/);
+
+    const followUp = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(followUp.state.lease.tier, "medium");
+    assert.equal(followUp.state.lease.taskId, first.state.lease.taskId);
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from medium to high", level: "info" });
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Already at the maximum tier (high)", level: "error" });
+
+    // Classified same-task follow-up also honors the escalated tier.
+    const escalated = await h.route({
+      reason: "user",
+      state: followUp.state,
+      messages: h.user("explain the edge cases too"),
+    });
+    assert.equal(escalated.state.lease.tier, "high");
+    assert.equal(escalated.state.lease.taskId, first.state.lease.taskId);
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Already at the maximum tier (high)", level: "error" });
+
+    // A new task drops the manual escalation rather than pinning across tasks.
+    const nextTask = await h.route({
+      reason: "user",
+      state: escalated.state,
+      messages: h.user("new task: what does bar return?"),
+    });
+    assert.equal(nextTask.state.lease.manualFloor, undefined);
+    assert.notEqual(nextTask.state.lease.taskId, first.state.lease.taskId);
+
+    // /route reset clears pending boundaries/escalations and starts the next turn at micro.
+    await h.command().handler("reset", h.ctx);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+    const afterReset = await h.route({
+      reason: "user",
+      state: nextTask.state,
+      messages: h.user("what does baz return?"),
+    });
+    assert.equal(afterReset.state.lease.tier, "micro");
+    assert.equal(afterReset.state.lease.manualFloor, undefined);
+
+    // /route reset also clears a pending escalation before the next turn runs.
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
+    await h.command().handler("reset", h.ctx);
+    const afterSecondReset = await h.route({
+      reason: "user",
+      state: afterReset.state,
+      messages: h.user("what does qux return?"),
+    });
+    assert.equal(afterSecondReset.state.lease.tier, "micro");
+    assert.equal(afterSecondReset.state.lease.manualFloor, undefined);
+  });
+
+  it("escalates a resumed branch lease and clears pending escalation on /tree", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("new"),
+      },
+    });
+    const lease = {
+      version: 1,
+      taskId: "resumed-task",
+      startedAt: 1,
+      archetype: "quick",
+      intent: "research",
+      tier: "low",
+      route: { provider: "openai-codex", modelId: "gpt-6.1-terra", effort: "medium" },
+      lowerStreak: 0,
+      failureSignatures: [],
+      lastMessageAt: 1,
+    };
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: { version: 1, lease } },
+    });
+    await h.fire("session_start", { reason: "resume" });
+
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from low to medium", level: "info" });
+    assert.match(h.status.router ?? "", /floor:medium/);
+
+    h.entries.length = 0;
+    await h.fire("session_tree", {});
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+  });
+
+  it("advances /route escalate above a pending failure floor", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    // stopReason === "length" queues pendingFloor = "low"; escalating should advance to "medium".
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: first.model.provider,
+          model: first.model.id,
+          stopReason: "length",
+          content: [],
+          timestamp: 1,
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20 },
+        },
+      ],
+    });
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from low to medium", level: "info" });
+
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(next.state.lease.tier, "medium");
+  });
+
+  it("clears floor status on compaction, /route pin, and /tree after reset, and logs escalate telemetry", async () => {
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    assert.ok(
+      h
+        .command()
+        .getArgumentCompletions("esc")
+        .some((/** @type {any} */ c) => c.value === "escalate"),
+    );
+
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: first.state },
+    });
+
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Telemetry records the manual escalation event.
+    const telemetryPath = join(h.agentDir, "router", "events.jsonl");
+    await eventually(() => {
+      const log = readFileSync(telemetryPath, "utf8");
+      assert.match(log, /"escalate":\{"from":"micro","to":"low","taskId":"/);
+    });
+
+    // Setting a tier pin clears pendingManualFloor and suppresses floor display.
+    await h.command().handler("pin medium", h.ctx);
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+    assert.doesNotMatch(h.notes.at(-1) ?? "", /floor:/);
+    await h.command().handler("pin auto", h.ctx);
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Compaction clears pendingManualFloor and refreshes the status line.
+    await h.fire("session_compact", {});
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+
+    // /tree clears pendingBoundary from reset/compaction so a branch lease can be escalated again.
+    await h.fire("session_tree", {});
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Escalated task tier from micro to low", level: "info" });
+  });
+
+  it("preserves pending manual escalation if routing fails before resolving a model", async () => {
+    const authed = new Set(["openai-codex", "opencode-go", "opencode"]);
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    h.ctx.modelRegistry.hasConfiguredAuth = (/** @type {any} */ m) => authed.has(m.provider);
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    await h.command().handler("escalate", h.ctx);
+    authed.clear();
+    await assert.rejects(() => h.route({ reason: "user", state: first.state, messages: h.user("go ahead") }));
+
+    authed.add("openai-codex");
+    const recovered = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(recovered.state.lease.tier, "low");
+    assert.equal(recovered.state.lease.manualFloor, "low");
+  });
+
+  it("keeps /route reset boundary active if routing fails before resolving a model", async () => {
+    const authed = new Set(["openai-codex", "opencode-go", "opencode"]);
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    h.ctx.modelRegistry.hasConfiguredAuth = (/** @type {any} */ m) => authed.has(m.provider);
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    await h.command().handler("escalate", h.ctx);
+    const escalated = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(escalated.state.lease.manualFloor, "low");
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: escalated.state },
+    });
+
+    await h.command().handler("reset", h.ctx);
+    authed.clear();
+    await assert.rejects(() => h.route({ reason: "user", state: escalated.state, messages: h.user("start fresh") }));
+
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notifications.at(-1)?.message ?? "", /floor:/);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+
+    authed.add("openai-codex");
+    const afterReset = await h.route({ reason: "user", state: escalated.state, messages: h.user("go ahead") });
+    assert.equal(afterReset.state.lease.tier, "micro");
+    assert.equal(afterReset.state.lease.manualFloor, undefined);
+    assert.notEqual(afterReset.state.lease.taskId, escalated.state.lease.taskId);
+  });
+
+  it("drops an in-flight /route escalate if the concurrent classification starts a new task", async () => {
+    const h = harness();
+    /** @type {((value: any) => void) | undefined} */
+    let resolveClassify;
+    let mode = "first";
+    h.ctx.modelRegistry.classify = async () => {
+      if (mode === "first") {
+        return {
+          stopReason: "stop",
+          answers: {
+            intent: answer("answer"),
+            horizon: answer("one_reply"),
+            risk: answer("low"),
+            continuity: answer("same"),
+          },
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveClassify = resolve;
+      });
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    // Start routing a turn that awaits classification; /route escalate runs concurrently for task 1.
+    mode = "deferred";
+    const pendingRoute = h.route({ reason: "user", state: first.state, messages: h.user("unrelated new question") });
+    await eventually(() => assert.ok(resolveClassify));
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Classification starts a new task: task 1's in-flight manual escalation must not carry over.
+    resolveClassify?.({
+      stopReason: "stop",
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("new"),
+      },
+    });
+    const nextTask = await pendingRoute;
+    assert.notEqual(nextTask.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(nextTask.state.lease.manualFloor, undefined);
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+
+    const continued = await h.route({ reason: "user", state: nextTask.state, messages: h.user("go ahead") });
+    assert.equal(continued.state.lease.tier, "micro");
+    assert.equal(continued.state.lease.manualFloor, undefined);
+  });
+
+  it("excludes a pending /route escalate canceled while classification waits", async () => {
+    const h = harness();
+    /** @type {((value: any) => void) | undefined} */
+    let resolveClassify;
+    let mode = "first";
+    h.ctx.modelRegistry.classify = async () => {
+      if (mode === "first") {
+        return {
+          stopReason: "stop",
+          answers: {
+            intent: answer("answer"),
+            horizon: answer("one_reply"),
+            risk: answer("low"),
+            continuity: answer("same"),
+          },
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveClassify = resolve;
+      });
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    await h.command().handler("escalate", h.ctx);
+
+    mode = "deferred";
+    const pendingRoute = h.route({ reason: "user", state: first.state, messages: h.user("tell me more") });
+    await eventually(() => assert.ok(resolveClassify));
+
+    // Pinning then unpinning during classification clears the pending manual floor.
+    await h.command().handler("pin medium", h.ctx);
+    await h.command().handler("pin auto", h.ctx);
+    resolveClassify?.({
+      stopReason: "stop",
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    const routed = await pendingRoute;
+    assert.equal(routed.state.lease.tier, "micro");
+    assert.equal(routed.state.lease.manualFloor, undefined);
+  });
+
+  it("preserves manualFloor through normalizeRouterState and restores the floor tier after a medium fallback", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    const state = {
+      version: 1,
+      lease: {
+        version: 1,
+        taskId: "manual-high-fallback",
+        startedAt: 1,
+        archetype: "deep",
+        intent: "implement",
+        tier: "high",
+        manualFloor: "high",
+        route: { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "medium" },
+        lowerStreak: 0,
+        failureSignatures: [],
+        lastMessageAt: 1,
+      },
+    };
+    const recovered = await h.route({ reason: "user", state, messages: h.user("go ahead") });
+    assert.equal(recovered.state.lease.taskId, "manual-high-fallback");
+    assert.equal(recovered.state.lease.tier, "high");
+    assert.equal(recovered.state.lease.manualFloor, "high");
+    assert.equal(recovered.model.id, "gpt-6.2-sol");
+    assert.equal(recovered.thinkingLevel, "max");
   });
 });
 

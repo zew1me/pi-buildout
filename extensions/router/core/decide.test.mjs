@@ -373,6 +373,148 @@ describe("decide", () => {
     assert.equal(d.lease.failureFloor, undefined);
   });
 
+  it("escalates to a manual floor without features, bypasses the switch gate, and drops it on a new task", () => {
+    const warm = {
+      gate: { action: "classify", reason: "x" },
+      features: features("implement", "short", { distributions: { horizon: { short: 0.6, multi_step: 0.4 } } }),
+      context: { tokens: 400_000, cachedShare: 0.99 },
+    };
+    const held = run({ ...warm, lease: lease("low") });
+    assert.equal(held.reason, "hold");
+
+    const manual = run({ ...warm, lease: lease("low", { manualFloor: "medium" }) });
+    assert.equal(manual.reason, "escalate");
+    assert.equal(manual.tier, "medium");
+    assert.equal(manual.lease.manualFloor, "medium");
+    assert.ok(manual.notes.some((note) => note.includes("manual escalation raised the floor to medium")));
+
+    const continued = run({ lease: manual.lease, gate: { action: "continue", reason: "x" } });
+    assert.equal(continued.reason, "hold");
+    assert.equal(continued.tier, "medium");
+
+    const unclassified = run({
+      lease: lease("low", { manualFloor: "medium" }),
+      gate: { action: "continue", reason: "x" },
+    });
+    assert.equal(unclassified.reason, "escalate");
+    assert.equal(unclassified.tier, "medium");
+    assert.ok(unclassified.notes.some((note) => note.includes("manual escalation raised the floor to medium")));
+
+    const fresh = run({
+      lease: manual.lease,
+      gate: { action: "new_task", reason: "x", hardBoundary: "manual_reset" },
+      features: features("answer", "one_reply"),
+    });
+    assert.equal(fresh.tier, "micro");
+    assert.equal(fresh.lease.manualFloor, undefined);
+  });
+
+  it("holds a usable incumbent when an unclassified floor target is unavailable", () => {
+    const incumbent = lease("medium", {
+      route: { provider: "b", modelId: "medium", effort: "medium" },
+      manualFloor: "high",
+    });
+    const d = run({
+      lease: incumbent,
+      gate: { action: "continue", reason: "x" },
+      candidates: candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } }),
+    });
+    assert.equal(d.reason, "hold");
+    assert.equal(d.route.provider, "b");
+    assert.equal(d.tier, "medium");
+    assert.equal(d.lease.manualFloor, "high");
+  });
+
+  it("enforces manualFloor after a lower-tier retry fallback once the floor tier recovers", () => {
+    const high = lease("high", { manualFloor: "high" });
+    const unavailable = candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } });
+    const retry = decideRetry(unavailable, high, high.route, DEFAULT_CONFIG.baseline);
+    assert.equal(retry.route.modelId, "medium");
+    assert.equal(retry.tier, "high");
+
+    const fallbackLease = { ...high, route: retry.route };
+
+    // While high remains ineligible, both unclassified and classified turns keep the usable medium fallback.
+    const stillHeldUnclassified = run({
+      lease: fallbackLease,
+      gate: { action: "continue", reason: "x" },
+      candidates: unavailable,
+    });
+    assert.equal(stillHeldUnclassified.reason, "hold");
+    assert.equal(stillHeldUnclassified.tier, "medium");
+
+    const stillHeldClassified = run({
+      lease: fallbackLease,
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: unavailable,
+    });
+    assert.equal(stillHeldClassified.reason, "continue");
+    assert.equal(stillHeldClassified.tier, "medium");
+
+    // Once high becomes eligible again, unclassified continuations restore high without a cache gate.
+    const warmContext = { tokens: 400_000, cachedShare: 0.99 };
+    const recoveredUnclassified = run({
+      lease: fallbackLease,
+      gate: { action: "continue", reason: "x" },
+      context: warmContext,
+    });
+    assert.equal(recoveredUnclassified.reason, "escalate");
+    assert.equal(recoveredUnclassified.tier, "high");
+    assert.equal(recoveredUnclassified.route.modelId, "high");
+
+    // Classified turns also bypass the cache gate to restore the manual floor.
+    const expensive = candidates({ "a/high": { price: { input: 1000, cacheRead: 1, cacheWrite: 1000 } } });
+    const recoveredClassified = run({
+      lease: fallbackLease,
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: expensive,
+      context: warmContext,
+    });
+    assert.equal(recoveredClassified.reason, "escalate");
+    assert.equal(recoveredClassified.tier, "high");
+    assert.equal(recoveredClassified.route.modelId, "high");
+
+    // When manualFloor is below lease.tier (e.g. high lease, medium floor, low fallback), restore the floor.
+    const lowerFloor = run({
+      lease: lease("high", {
+        manualFloor: "medium",
+        route: { provider: "a", modelId: "low", effort: "medium" },
+      }),
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: unavailable,
+      context: warmContext,
+    });
+    assert.equal(lowerFloor.reason, "escalate");
+    assert.equal(lowerFloor.tier, "medium");
+    assert.equal(lowerFloor.lease.tier, "high");
+  });
+
+  it("uses the higher of manualFloor and failureFloor and credits manual on ties", () => {
+    const manualHigher = run({
+      lease: lease("low", { manualFloor: "high", failureFloor: "medium" }),
+      gate: { action: "continue", reason: "x" },
+    });
+    assert.equal(manualHigher.tier, "high");
+    assert.ok(manualHigher.notes.some((note) => note.includes("manual escalation raised the floor to high")));
+
+    const tie = run({
+      lease: lease("low", { manualFloor: "medium", failureFloor: "medium" }),
+      gate: { action: "continue", reason: "x" },
+    });
+    assert.equal(tie.tier, "medium");
+    assert.ok(tie.notes.some((note) => note.includes("manual escalation raised the floor to medium")));
+
+    const failureHigher = run({
+      lease: lease("low", { manualFloor: "medium", failureFloor: "high" }),
+      gate: { action: "continue", reason: "x" },
+    });
+    assert.equal(failureHigher.tier, "high");
+    assert.ok(failureHigher.notes.some((note) => note.includes("repeated failures raised the floor to high")));
+  });
+
   it("records the replacement's own tier when a deferred downgrade cannot keep the incumbent", () => {
     const now = 1_000_000_000;
     const d = run({
