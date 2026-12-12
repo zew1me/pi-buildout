@@ -1732,6 +1732,33 @@ describe("router extension", () => {
     assert.equal(routed.state.lease.tier, "micro");
     assert.equal(routed.state.lease.manualFloor, undefined);
   });
+
+  it("preserves manualFloor through normalizeRouterState and restores the floor tier after a medium fallback", async () => {
+    const h = harness();
+    await h.fire("session_start", { reason: "startup" });
+    const state = {
+      version: 1,
+      lease: {
+        version: 1,
+        taskId: "manual-high-fallback",
+        startedAt: 1,
+        archetype: "deep",
+        intent: "implement",
+        tier: "high",
+        manualFloor: "high",
+        route: { provider: "openai-codex", modelId: "gpt-6.2-sol", effort: "medium" },
+        lowerStreak: 0,
+        failureSignatures: [],
+        lastMessageAt: 1,
+      },
+    };
+    const recovered = await h.route({ reason: "user", state, messages: h.user("go ahead") });
+    assert.equal(recovered.state.lease.taskId, "manual-high-fallback");
+    assert.equal(recovered.state.lease.tier, "high");
+    assert.equal(recovered.state.lease.manualFloor, "high");
+    assert.equal(recovered.model.id, "gpt-6.2-sol");
+    assert.equal(recovered.thinkingLevel, "max");
+  });
 });
 
 describe("Pi contract canary", () => {

@@ -182,13 +182,18 @@ function meetsTier(candidates: readonly Candidate[], route: RouteRef, target: Ti
 
 /** A held route may be a lower-tier fallback, or be configured in more than one tier. */
 function heldTier(candidates: readonly Candidate[], route: RouteRef, leaseTier: Tier): Tier {
-  let tier: Tier | undefined;
+  let highest: Tier | undefined;
+  let sawMultiple = false;
   for (const candidate of candidates) {
     if (!candidate.eligible || !matchesCandidate(candidate, route)) continue;
-    if (tier && tier !== candidate.tier) return leaseTier;
-    tier = candidate.tier;
+    if (highest && highest !== candidate.tier) sawMultiple = true;
+    highest = highest ? maxTier(highest, candidate.tier) : candidate.tier;
   }
-  return tier ?? leaseTier;
+  if (!highest) return leaseTier;
+  if (sawMultiple && candidates.some((c) => c.eligible && c.tier === leaseTier && matchesCandidate(c, route))) {
+    return leaseTier;
+  }
+  return highest;
 }
 
 /** Everything a decision branch needs, computed once per turn. */
