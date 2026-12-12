@@ -161,7 +161,7 @@ index 97b2caa..595b12d 100644
  	{ name: "quit", description: `Quit ${APP_NAME}` },
  ];
 diff --git a/src/main.ts b/src/main.ts
-index bdbe86f..0ffbc2a 100644
+index bdbe86f..4aab46d 100644
 --- a/src/main.ts
 +++ b/src/main.ts
 @@ -49,6 +49,7 @@ import { exportFromFile } from "./core/export-html/index.ts";
@@ -184,6 +184,15 @@ index bdbe86f..0ffbc2a 100644
  	const parsed = parseArgs(args);
  	if (parsed.diagnostics.length > 0) {
  		for (const d of parsed.diagnostics) {
+@@ -845,7 +851,7 @@ export async function main(args: string[], options?: MainOptions) {
+ 				packageCommandOutput,
+ 				onPackageProgress,
+ 				additionalExtensionPaths: resolvedExtensionPaths,
+-				additionalSkillPaths: resolvedSkillPaths,
++				additionalSkillPaths: resolvedSkillPaths?.slice(),
+ 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+ 				additionalThemePaths: resolvedThemePaths,
+ 				noExtensions: parsed.noExtensions,
 diff --git a/src/modes/interactive/interactive-mode.ts b/src/modes/interactive/interactive-mode.ts
 index e8b8552..20b009e 100644
 --- a/src/modes/interactive/interactive-mode.ts

@@ -1105,7 +1105,7 @@ function applySessionSkillChange(
 
   // Removal must not resolve packages or re-expand the already-normalized path.
   const retained = looksLikePath(session.source)
-    ? withoutEntry(additionalSkillPaths, session.source)
+    ? withoutPath(env, additionalSkillPaths, session.source)
     : withoutNamedSkill(env, session.source, context);
   if (retained === undefined) {
     context.showError(`Skill is not enabled for this session: ${session.source}`);
@@ -1118,10 +1118,11 @@ function applySessionSkillChange(
 /**
  * The session list without the skill called `name`, recovered from the paths already enabled.
  *
- * An entry that provides the skill is replaced by the other skills it provides, so removing one skill from a
- * directory activation leaves that directory's other skills enabled. A bare name added as a local path stays
- * removable by that name after the path is deleted, but only when no enabled entry provides the skill.
- * Returns `undefined` when nothing matches.
+ * An entry that provides the skill is replaced by the other skills it contributes when the whole list loads, so
+ * removing one skill from a directory activation leaves that directory's other skills enabled, and the candidates
+ * that won Pi's precedence still win after the split. A bare name added as a local path stays removable by that
+ * name after the path is deleted, but only when no enabled entry provides the skill. Returns `undefined` when
+ * nothing matches.
  */
 function withoutNamedSkill(
   env: SkillEnvironment,
@@ -1130,22 +1131,30 @@ function withoutNamedSkill(
 ): string[] | undefined {
   const { cwd, agentDir } = context;
   const entries = context.additionalSkillPaths ?? [];
-  // What each entry provides other than `name`, or `undefined` when it does not provide `name`.
-  const others = entries.map((entry): string[] | undefined => {
-    if (entry === name) return [];
-    const skills = env.loadSkills({ cwd, agentDir, skillPaths: [entry], includeDefaults: false }).skills;
-    if (!skills.some((skill) => skill.name === name)) return undefined;
-    return skills.filter((skill) => skill.name !== name).map((skill) => skill.filePath);
-  });
-  if (others.every((replacement) => replacement === undefined)) {
-    return withoutEntry(entries, env.resolvePath(name, cwd, { trim: true }));
-  }
-  return [...new Set(entries.flatMap((entry, index) => others[index] ?? [entry]))];
+  const load = (skillPaths: string[]): CatalogSkill[] =>
+    env.loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills;
+  const provides = entries.map((entry) => entry === name || load([entry]).some((skill) => skill.name === name));
+  if (!provides.includes(true)) return withoutPath(env, entries, env.resolvePath(name, cwd, { trim: true }));
+  const kept = load(entries).filter((skill) => skill.name !== name);
+  const replacement = (entry: string): string[] =>
+    kept.filter((skill) => isLexicallyInside(env, entry, skill.filePath)).map((skill) => skill.filePath);
+  return [...new Set(entries.flatMap((entry, index) => (provides[index] ? replacement(entry) : [entry])))];
 }
 
-/** `entries` without `path`, or `undefined` when it is not there. */
-function withoutEntry(entries: string[], path: string): string[] | undefined {
-  return entries.includes(path) ? entries.filter((entry) => entry !== path) : undefined;
+/**
+ * `entries` without `path` and anything enabled beneath it, or `undefined` when none is there.
+ *
+ * Removing a directory also removes the skill files a name-based removal split it into.
+ */
+function withoutPath(env: SkillEnvironment, entries: string[], path: string): string[] | undefined {
+  const retained = entries.filter((entry) => !isLexicallyInside(env, path, entry));
+  return retained.length === entries.length ? undefined : retained;
+}
+
+/** True when `path` is `root` or below it, compared as spelled; symlinks are not followed. */
+function isLexicallyInside(env: SkillEnvironment, root: string, path: string): boolean {
+  const relative = env.path.relative(root, path);
+  return !(relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative));
 }
 
 /** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */

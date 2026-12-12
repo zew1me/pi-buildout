@@ -1656,10 +1656,39 @@ test("/skills remove <name> --session removes one skill from a directory activat
   await handleSkillsInteractive(env, "/skills remove beta --session", context);
   assert.deepEqual(paths, []);
 
-  // Removing the directory by its path still removes the whole activation.
+  // Removing the directory by its path still removes the whole activation, before or after a split.
   await handleSkillsInteractive(env, "/skills add ./toolbox --session", context);
   await handleSkillsInteractive(env, "/skills remove ./toolbox --session", context);
   assert.deepEqual(paths, []);
+  await handleSkillsInteractive(env, "/skills add ./toolbox --session", context);
+  await handleSkillsInteractive(env, "/skills remove alpha --session", context);
+  await handleSkillsInteractive(env, "/skills remove ./toolbox --session", context);
+  assert.deepEqual(paths, [], "the split skill files go with their directory");
+  assert.equal(calls.output.at(-1), "Disabled /work/toolbox for this session.");
+});
+
+test("/skills remove <name> --session keeps the candidates that won precedence across the whole list", async () => {
+  const { env } = createEnvironment({ files: { "/work/alias/SKILL.md": "", "/work/toolbox": "" } });
+  const first = { name: "beta", description: "", filePath: "/work/toolbox/beta-1/SKILL.md" };
+  const second = { name: "beta", description: "", filePath: "/work/toolbox/beta-2/SKILL.md" };
+  const alpha = { name: "alpha", description: "", filePath: "/work/toolbox/alpha/SKILL.md" };
+  // `alias/SKILL.md` is the same file as the first beta, so in the full list Pi drops that duplicate and the
+  // second beta wins; loaded on its own, the directory would offer the first beta instead.
+  env.loadSkills = ({ skillPaths }) => {
+    const alias = { name: "alias", description: "", filePath: "/work/alias/SKILL.md" };
+    if (skillPaths.length === 1 && skillPaths[0] === "/work/toolbox") return { skills: [first, alpha, second] };
+    return {
+      skills: skillPaths.flatMap((path) =>
+        path === "/work/alias/SKILL.md" ? [alias] : path === "/work/toolbox" ? [alpha, second] : [],
+      ),
+    };
+  };
+  const paths = ["/work/alias/SKILL.md", "/work/toolbox"];
+  const { context, calls } = createInteractiveContext(env, { additionalSkillPaths: paths });
+
+  await handleSkillsInteractive(env, "/skills remove alpha --session", context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(paths, ["/work/alias/SKILL.md", "/work/toolbox/beta-2/SKILL.md"]);
 });
 
 test("a relative literal repository entry is removed by spelling only where it names the same path", async () => {

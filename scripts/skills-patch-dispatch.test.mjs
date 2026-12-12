@@ -73,6 +73,8 @@ for (const version of overlayVersions()) {
     );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
+    // Session-scope removals mutate the loader's list in place, so each runtime needs its own copy of `--skill`.
+    assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\),/u);
   });
 
   test(`pi ${version}: the resource loader asks the shared module for active skills and keeps no skill API of its own`, () => {
