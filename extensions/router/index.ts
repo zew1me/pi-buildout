@@ -511,13 +511,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const steering = steerPending;
     steerPending = false;
 
-    const failure = pendingFloor;
-    const manual = pendingManualFloor;
-    const lease = mergePendingFloors(state.lease, failure, manual);
-
     const gate = steering
       ? ({ action: "continue", reason: "steering/follow-up stays in the running task" } as const)
-      : boundaryGate(lease, user.text, boundary);
+      : boundaryGate(state.lease, user.text, boundary);
 
     let attempts: ChainResult["attempts"] = [];
     let features: TaskFeatures | undefined;
@@ -527,8 +523,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       const result = await (pending ?? classify(ctx, user.text, history));
       attempts = result.attempts;
       features = result.features;
-      if (!features && !lease) features = rulesFeatures(user.text);
+      if (!features && !state.lease) features = rulesFeatures(user.text);
     }
+
+    const failure = pendingFloor;
+    const manual = pendingManualFloor;
+    const lease = mergePendingFloors(state.lease, failure, manual);
 
     const candidates = candidatesFor(ctx, user.image);
     const decision = decide({

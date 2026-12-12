@@ -1686,6 +1686,52 @@ describe("router extension", () => {
     assert.equal(continued.state.lease.tier, "micro");
     assert.equal(continued.state.lease.manualFloor, undefined);
   });
+
+  it("excludes a pending /route escalate canceled while classification waits", async () => {
+    const h = harness();
+    /** @type {((value: any) => void) | undefined} */
+    let resolveClassify;
+    let mode = "first";
+    h.ctx.modelRegistry.classify = async () => {
+      if (mode === "first") {
+        return {
+          stopReason: "stop",
+          answers: {
+            intent: answer("answer"),
+            horizon: answer("one_reply"),
+            risk: answer("low"),
+            continuity: answer("same"),
+          },
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveClassify = resolve;
+      });
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    await h.command().handler("escalate", h.ctx);
+
+    mode = "deferred";
+    const pendingRoute = h.route({ reason: "user", state: first.state, messages: h.user("tell me more") });
+    await eventually(() => assert.ok(resolveClassify));
+
+    // Pinning then unpinning during classification clears the pending manual floor.
+    await h.command().handler("pin medium", h.ctx);
+    await h.command().handler("pin auto", h.ctx);
+    resolveClassify?.({
+      stopReason: "stop",
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    const routed = await pendingRoute;
+    assert.equal(routed.state.lease.tier, "micro");
+    assert.equal(routed.state.lease.manualFloor, undefined);
+  });
 });
 
 describe("Pi contract canary", () => {
