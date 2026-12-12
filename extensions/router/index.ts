@@ -501,7 +501,6 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const user = lastUser(messages);
     const history = messages.slice(0, user.index);
     const boundary = pendingBoundary;
-    pendingBoundary = undefined;
     const steering = steerPending;
     steerPending = false;
 
@@ -544,6 +543,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const currentMode = mode();
     const target = currentMode === "active" ? decision.route : config.baseline;
     const resolved = resolve(ctx, target, request.previous);
+    if (!steering && pendingBoundary === boundary) pendingBoundary = undefined;
     clearConsumedFloors(failure, manual);
     dispatch(resolved.route);
     if (decision.lease.taskId !== lease?.taskId) failureCounts.clear();

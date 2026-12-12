@@ -1596,6 +1596,44 @@ describe("router extension", () => {
     assert.equal(recovered.state.lease.tier, "low");
     assert.equal(recovered.state.lease.manualFloor, "low");
   });
+
+  it("keeps /route reset boundary active if routing fails before resolving a model", async () => {
+    const authed = new Set(["openai-codex", "opencode-go", "opencode"]);
+    const h = harness({
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("same"),
+      },
+    });
+    h.ctx.modelRegistry.hasConfiguredAuth = (/** @type {any} */ m) => authed.has(m.provider);
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    await h.command().handler("escalate", h.ctx);
+    const escalated = await h.route({ reason: "user", state: first.state, messages: h.user("go ahead") });
+    assert.equal(escalated.state.lease.manualFloor, "low");
+    h.entries.push({
+      type: "custom",
+      customType: "pi.virtual-model-state",
+      data: { provider: "router", modelId: "auto", state: escalated.state },
+    });
+
+    await h.command().handler("reset", h.ctx);
+    authed.clear();
+    await assert.rejects(() => h.route({ reason: "user", state: escalated.state, messages: h.user("start fresh") }));
+
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notifications.at(-1)?.message ?? "", /floor:/);
+    await h.command().handler("escalate", h.ctx);
+    assert.deepEqual(h.notifications.at(-1), { message: "Nothing routed yet", level: "warning" });
+
+    authed.add("openai-codex");
+    const afterReset = await h.route({ reason: "user", state: escalated.state, messages: h.user("go ahead") });
+    assert.equal(afterReset.state.lease.tier, "micro");
+    assert.equal(afterReset.state.lease.manualFloor, undefined);
+    assert.notEqual(afterReset.state.lease.taskId, escalated.state.lease.taskId);
+  });
 });
 
 describe("Pi contract canary", () => {
