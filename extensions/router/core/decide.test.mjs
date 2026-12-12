@@ -425,6 +425,73 @@ describe("decide", () => {
     assert.equal(d.lease.manualFloor, "high");
   });
 
+  it("enforces manualFloor after a lower-tier retry fallback once the floor tier recovers", () => {
+    const high = lease("high", { manualFloor: "high" });
+    const unavailable = candidates({ "a/high": { eligible: false }, "b/high": { eligible: false } });
+    const retry = decideRetry(unavailable, high, high.route, DEFAULT_CONFIG.baseline);
+    assert.equal(retry.route.modelId, "medium");
+    assert.equal(retry.tier, "high");
+
+    const fallbackLease = { ...high, route: retry.route };
+
+    // While high remains ineligible, both unclassified and classified turns keep the usable medium fallback.
+    const stillHeldUnclassified = run({
+      lease: fallbackLease,
+      gate: { action: "continue", reason: "x" },
+      candidates: unavailable,
+    });
+    assert.equal(stillHeldUnclassified.reason, "hold");
+    assert.equal(stillHeldUnclassified.tier, "medium");
+
+    const stillHeldClassified = run({
+      lease: fallbackLease,
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: unavailable,
+    });
+    assert.equal(stillHeldClassified.reason, "continue");
+    assert.equal(stillHeldClassified.tier, "medium");
+
+    // Once high becomes eligible again, unclassified continuations restore high without a cache gate.
+    const warmContext = { tokens: 400_000, cachedShare: 0.99 };
+    const recoveredUnclassified = run({
+      lease: fallbackLease,
+      gate: { action: "continue", reason: "x" },
+      context: warmContext,
+    });
+    assert.equal(recoveredUnclassified.reason, "escalate");
+    assert.equal(recoveredUnclassified.tier, "high");
+    assert.equal(recoveredUnclassified.route.modelId, "high");
+
+    // Classified turns also bypass the cache gate to restore the manual floor.
+    const expensive = candidates({ "a/high": { price: { input: 1000, cacheRead: 1, cacheWrite: 1000 } } });
+    const recoveredClassified = run({
+      lease: fallbackLease,
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: expensive,
+      context: warmContext,
+    });
+    assert.equal(recoveredClassified.reason, "escalate");
+    assert.equal(recoveredClassified.tier, "high");
+    assert.equal(recoveredClassified.route.modelId, "high");
+
+    // When manualFloor is below lease.tier (e.g. high lease, medium floor, low fallback), restore the floor.
+    const lowerFloor = run({
+      lease: lease("high", {
+        manualFloor: "medium",
+        route: { provider: "a", modelId: "low", effort: "medium" },
+      }),
+      gate: { action: "classify", reason: "x" },
+      features: features("answer", "one_reply"),
+      candidates: unavailable,
+      context: warmContext,
+    });
+    assert.equal(lowerFloor.reason, "escalate");
+    assert.equal(lowerFloor.tier, "medium");
+    assert.equal(lowerFloor.lease.tier, "high");
+  });
+
   it("uses the higher of manualFloor and failureFloor and credits manual on ties", () => {
     const manualHigher = run({
       lease: lease("low", { manualFloor: "high", failureFloor: "medium" }),

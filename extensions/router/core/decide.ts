@@ -176,6 +176,10 @@ function isEligible(candidates: readonly Candidate[], route: RouteRef): boolean 
   return !isForbiddenRoute(route) && candidates.some((c) => c.eligible && matchesCandidate(c, route));
 }
 
+function meetsTier(candidates: readonly Candidate[], route: RouteRef, target: Tier): boolean {
+  return candidates.some((c) => tierIndex(c.tier) >= tierIndex(target) && c.eligible && matchesCandidate(c, route));
+}
+
 /** A held route may be a lower-tier fallback, or be configured in more than one tier. */
 function heldTier(candidates: readonly Candidate[], route: RouteRef, leaseTier: Tier): Tier {
   let tier: Tier | undefined;
@@ -320,17 +324,45 @@ function decidePinned(turn: Turn, tier: Tier, newTask: boolean): Decision {
   return result(turn, "pinned", picked.tier, route, newTask);
 }
 
+function currentRouteTier(
+  candidates: readonly Candidate[],
+  lease: Lease,
+  route: RouteRef | undefined,
+  usable: boolean,
+): Tier {
+  return route && usable ? heldTier(candidates, route, lease.tier) : lease.tier;
+}
+
+function floorNeedsEscalation(
+  candidates: readonly Candidate[],
+  route: RouteRef | undefined,
+  usable: boolean,
+  floor: { tier: Tier; reason: string },
+  currentTier: Tier,
+): boolean {
+  if (route && usable && meetsTier(candidates, route, floor.tier)) return false;
+  return tierIndex(floor.tier) > tierIndex(currentTier);
+}
+
+function escalateUnclassifiedFloor(turn: Turn, lease: Lease): Decision | undefined {
+  const { candidates } = turn.input;
+  const floor = taskFloor(lease);
+  if (!floor) return undefined;
+  const currentTier = currentRouteTier(candidates, lease, turn.current, turn.currentUsable);
+  if (!floorNeedsEscalation(candidates, turn.current, turn.currentUsable, floor, currentTier)) return undefined;
+  const raised = pickCandidate(candidates, floor.tier);
+  if (!raised || (tierIndex(raised.tier) <= tierIndex(currentTier) && turn.currentUsable)) return undefined;
+  turn.notes.push(floor.reason);
+  return result(turn, "escalate", raised.tier, raised.route, false);
+}
+
 /** No usable classification: keep the current route, or fall back within its tier. */
 function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   const { lease, candidates, config } = turn.input;
-  // A task floor above the leased tier escalates the same task even without features.
-  const floor = lease && !newTask ? taskFloor(lease) : undefined;
-  if (lease && floor && tierIndex(floor.tier) > tierIndex(lease.tier)) {
-    const raised = pickCandidate(candidates, floor.tier);
-    if (raised && (tierIndex(raised.tier) > tierIndex(lease.tier) || !turn.currentUsable)) {
-      turn.notes.push(floor.reason);
-      return result(turn, "escalate", raised.tier, raised.route, false);
-    }
+  // A task floor above the served route escalates the same task even without features.
+  if (lease && !newTask) {
+    const escalated = escalateUnclassifiedFloor(turn, lease);
+    if (escalated) return escalated;
   }
   if (lease && turn.current && turn.currentUsable) {
     // A hold is not a decisive lower decision, so it breaks any downgrade streak.
@@ -409,37 +441,58 @@ function decideNewTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent | und
   return escalateOrHold(turn, incumbent, picked, proposed, true);
 }
 
+function recoverSameTaskFloor(
+  turn: Turn,
+  desiredTier: Tier,
+  incumbent: Incumbent,
+  floor: { tier: Tier; reason: string } | undefined,
+  currentTier: Tier,
+): Decision | undefined {
+  const { candidates } = turn.input;
+  const { lease, route, usable } = incumbent;
+  if (!usable) return undefined;
+  // A retry or fallback can leave the served route below the task floor; restore the floor without
+  // the switch gate, while floor-free recovery of lease.tier still obeys the cache gate.
+  if (floor && floorNeedsEscalation(candidates, route, usable, floor, currentTier)) {
+    const target = tierIndex(desiredTier) >= tierIndex(lease.tier) ? lease.tier : floor.tier;
+    const recovered = pickForArchetype(turn, target);
+    if (recovered && tierIndex(recovered.tier) > tierIndex(currentTier)) {
+      turn.notes.push(floor.reason);
+      return result(turn, "escalate", recovered.tier, withEffort(recovered.route, turn.desiredEffort), false);
+    }
+  }
+  if (!meetsTier(candidates, route, lease.tier) && tierIndex(desiredTier) >= tierIndex(lease.tier)) {
+    const recovered = pickForArchetype(turn, lease.tier);
+    if (recovered && tierIndex(recovered.tier) >= tierIndex(lease.tier)) {
+      return escalateOrHold(turn, incumbent, recovered, withEffort(recovered.route, turn.desiredEffort), false);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Same task: the lease tier only rises, even if the selected route falls back below it. A task floor
  * above the leased tier is binding: the switch gate cannot hold the route below it, and since
  * that switch pays the cold-cache penalty anyway, the desired tier above the floor goes ungated too.
  */
 function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): Decision {
-  const { config } = turn.input;
+  const { config, candidates } = turn.input;
   const { lease, route, usable } = incumbent;
+  const floor = taskFloor(lease);
+  const currentTier = currentRouteTier(candidates, lease, route, usable);
   if (tierIndex(desiredTier) > tierIndex(lease.tier)) {
     const picked = pickForArchetype(turn, desiredTier);
     if (picked && tierIndex(picked.tier) > tierIndex(lease.tier)) {
       const proposed = withEffort(picked.route, turn.desiredEffort);
-      const floor = taskFloor(lease);
-      if (floor && tierIndex(floor.tier) > tierIndex(lease.tier)) {
+      if (floor && tierIndex(floor.tier) > tierIndex(currentTier)) {
         turn.notes.push(floor.reason);
         return result(turn, "escalate", picked.tier, proposed, false);
       }
       return escalateOrHold(turn, incumbent, picked, proposed, false);
     }
   }
-  // A retry can retain the target tier on the lease while serving a lower-tier route. Revisit that
-  // target only on a classification that still calls for it, using the normal upgrade switch gate.
-  const meetsLease = turn.input.candidates.some(
-    (c) => tierIndex(c.tier) >= tierIndex(lease.tier) && c.eligible && matchesCandidate(c, route),
-  );
-  if (usable && !meetsLease && tierIndex(desiredTier) >= tierIndex(lease.tier)) {
-    const recovered = pickForArchetype(turn, lease.tier);
-    if (recovered && tierIndex(recovered.tier) >= tierIndex(lease.tier)) {
-      return escalateOrHold(turn, incumbent, recovered, withEffort(recovered.route, turn.desiredEffort), false);
-    }
-  }
+  const recovered = recoverSameTaskFloor(turn, desiredTier, incumbent, floor, currentTier);
+  if (recovered) return recovered;
   if (usable) {
     return result(
       turn,
