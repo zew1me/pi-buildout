@@ -98,10 +98,10 @@ index 379db9e..6d06fff 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..66f9ece
+index 0000000..e0f1b28
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1671 @@
+@@ -0,0 +1,1708 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -216,8 +216,10 @@ index 0000000..66f9ece
 +            encoding: "utf-8",
 +            stdio: ["ignore", "pipe", strict ? "pipe" : "ignore"],
 +            timeout: 2000,
-+            // Strict calls match Git's C-locale diagnostics, not arbitrary failures with the same status.
-+            ...(strict ? { env: { LC_ALL: "C" } } : {}),
++            // Strict calls match Git's C-locale diagnostics without trace output on either side.
++            ...(strict
++                ? { env: { LC_ALL: "C", GIT_TRACE: "0", GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0" } }
++                : {}),
 +        });
 +    }
 +    catch (error) {
@@ -674,7 +676,7 @@ index 0000000..66f9ece
 + */
 +function persistedForm(env, source, resolvedPath, context) {
 +    const canonical = canonicalSkillPath(env, resolvedPath);
-+    const keepMarkdownAlias = isMarkdownPathAlias(env, resolvedPath, canonical);
++    const keepMarkdownAlias = resolvedPath !== canonical && resolvedPath.endsWith(".md") && !env.fs.isDirectory(resolvedPath);
 +    const relativeForm = (root) => {
 +        const canonicalRoot = canonicalSkillPath(env, root);
 +        const relative = relativeInside(env, canonicalRoot, canonical);
@@ -814,7 +816,19 @@ index 0000000..66f9ece
 +        throw new Error(`Cannot persist ${source}: ${reason}.`);
 +    if (reason && kind === "dedupe")
 +        return undefined;
-+    return { path, canonical: canonicalSkillPath(env, path) };
++    return { path, canonical: persistedCanonicalPath(env, path, fromConfig) };
++}
++function persistedCanonicalPath(env, path, fromConfig) {
++    try {
++        return canonicalSkillPath(env, path);
++    }
++    catch (error) {
++        // The saved path can vanish between existsSync and realpathSync. Its spelling is still removable.
++        const code = errorCode(error);
++        if (!fromConfig || (code !== "ENOENT" && code !== "ENOTDIR"))
++            throw error;
++        return path;
++    }
 +}
 +/** Pi follows a symlink for stat, but checks `.md` on the supplied spelling for files, not directories. */
 +function isMarkdownPathAlias(env, path, canonical) {
@@ -888,6 +902,23 @@ index 0000000..66f9ece
 +    const remove = new Set(selected.map(({ index }) => index));
 +    return enabled.filter((_, index) => !remove.has(index));
 +}
++function withoutExactLiteralMatches(env, enabled, source, context, operand, matchesExpanded) {
++    if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source))
++        return undefined;
++    const candidate = persistedIdentity(env, source, { ...context, root: undefined }, "candidate", true);
++    if (!isAnchoredPath(env, source)) {
++        const stored = persistedIdentity(env, source, context, "stored", true);
++        if (typeof stored !== "object" || typeof candidate !== "object" || stored.path !== candidate.path)
++            return undefined;
++    }
++    if (typeof operand === "object" &&
++        typeof candidate === "object" &&
++        candidate.path !== operand.path &&
++        enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry))) {
++        throw new Error(`${source} matches both a literal and an expanded skill path. Use the paths from skills active.`);
++    }
++    return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
++}
 +function updatePersistedSkillByIdentity(env, action, storedSource, scope, { location, context }, operand, needsMarkdownSpelling = false) {
 +    const path = location.path;
 +    if (path === undefined)
@@ -941,19 +972,7 @@ index 0000000..66f9ece
 +            target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
 +        }
 +        else {
-+            // The lock protects the JSON, not symlink targets. Decide whether anything was removed from this pass only.
-+            const exactLiteral = (entry) => {
-+                if (!isLiteralEntry(entry) || sourceOf(entry) !== source)
-+                    return false;
-+                if (isAnchoredPath(env, source))
-+                    return true;
-+                const stored = persistedIdentity(env, source, context, "stored", true);
-+                const candidate = persistedIdentity(env, source, { ...context, root: undefined }, "candidate", true);
-+                return typeof stored === "object" && typeof candidate === "object" && stored.path === candidate.path;
-+            };
-+            const retained = enabled.some(exactLiteral)
-+                ? enabled.filter((entry) => !exactLiteral(entry))
-+                : withoutMatches(enabled);
++            const retained = withoutExactLiteralMatches(env, enabled, source, context, operand, (entry) => matchingIdentity(entry) !== undefined) ?? withoutMatches(enabled);
 +            if (retained.length === enabled.length)
 +                return false;
 +            target.enabled = retained;
@@ -1202,6 +1221,13 @@ index 0000000..66f9ece
 +    }
 +    return paths;
 +}
++function literalCheckoutRemovalCommand({ literal, source }, root, surface, interactive) {
++    if (!literal || source.search(environmentVariableReference) === -1 || /[\r\n]/.test(source))
++        return undefined;
++    // An anchored URL would select the other entry. At the checkout root the raw spelling selects the literal.
++    const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
++    return `${source} (from checkout root ${root}, remove with: ${surface} remove --repo -- ${operand})`;
++}
 +function runActiveCommand(env, rest, surface, options) {
 +    if (rest.length !== 0)
 +        throw new Error(`Usage: ${surface} active`);
@@ -1242,7 +1268,17 @@ index 0000000..66f9ece
 +    };
 +    // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
 +    const splitsInSession = (text) => options.allowSession === true && /\s/.test(text);
-+    const stored = (entry) => entry.literal || splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
++    const literalSpellings = new Map();
++    for (const { literal, scope, source } of entries) {
++        if (!literal)
++            continue;
++        const spellings = literalSpellings.get(scope) ?? new Set();
++        spellings.add(source);
++        literalSpellings.set(scope, spellings);
++    }
++    const stored = (entry) => entry.literal || splitsInSession(entry.source) || literalSpellings.get(entry.scope)?.has(entry.source)
++        ? (fileUrlOperand(entry) ?? entry.source)
++        : entry.source;
 +    const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
 +    const usableOperand = (path, absolute, allowInteractiveSpaces = false) => {
 +        if (options.allowSession) {
@@ -1307,7 +1343,8 @@ index 0000000..66f9ece
 +            return source;
 +        }
 +        const collisionFallback = anchoredCollision
-+            ? relativeCollisionFallback(source, root, absolute, relative)
++            ? (literalCheckoutRemovalCommand(entry, root, surface, options.allowSession) ??
++                relativeCollisionFallback(source, root, absolute, relative))
 +            : undefined;
 +        if (collisionFallback !== undefined)
 +            return collisionFallback;
@@ -1776,10 +1813,10 @@ index 0000000..66f9ece
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..89112e2
+index 0000000..d104f15
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,179 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -1847,10 +1884,15 @@ index 0000000..89112e2
 +    fromFileUrl: fileURLToPath,
 +    toFileUrl: (path) => pathToFileURL(path).href,
 +    environmentVariable: (name) => process.env[name],
-+    execFileSync: (file, args, { env: overrides, ...options }) => execFileSync(file, args, {
-+        ...options,
-+        env: { ...core.withoutRepositoryGitEnvironment(process.env, process.platform === "win32"), ...overrides },
-+    }),
++    execFileSync: (file, args, { env: overrides, ...options }) => {
++        const windows = process.platform === "win32";
++        const inherited = core.withoutRepositoryGitEnvironment(process.env, windows);
++        // Node only passes one of two differently cased names to a Windows child process.
++        const filtered = windows && overrides
++            ? Object.fromEntries(Object.entries(inherited).filter(([name]) => !Object.hasOwn(overrides, name.toUpperCase())))
++            : inherited;
++        return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
++    },
 +    processId: () => process.pid,
 +    lockSync: (directory, options) => lockfile.lockSync(directory, options),
 +    sleepSync: (milliseconds) => {

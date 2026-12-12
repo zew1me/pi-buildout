@@ -2716,10 +2716,10 @@ test("remote lookups stay in the captured checkout even with a path-list separat
   const nested = join(outer, "nested");
   const linked = join(area, "linked");
   const inherited = withoutRepositoryGitEnvironment(process.env, process.platform === "win32");
-  // The fixture commit uses its own user.name and user.email, not the caller’s author/committer overrides.
+  // The fixture commit uses its own user.name and user.email, not the caller’s author/committer identity or dates.
   const childEnv = {
     ...Object.fromEntries(
-      Object.entries(inherited).filter(([key]) => !/^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)$/i.test(key)),
+      Object.entries(inherited).filter(([key]) => !/^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)$/i.test(key)),
     ),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
@@ -2957,6 +2957,10 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
   const childEnv = {
     ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
     GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TRACE: "1",
+    GIT_TRACE2: "1",
+    GIT_TRACE2_EVENT: "1",
+    GIT_TRACE2_PERF: "1",
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
   };
   for (const args of [
@@ -4474,4 +4478,109 @@ test("a hand-edited relative literal entry with surrounding whitespace is remova
   });
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, []);
+});
+
+test("directory add preserves a Markdown-to-Markdown alias for Pi's loader", async () => {
+  const alias = "/work/front/review.md";
+  const target = "/work/assets/review.md";
+  const { env, store } = createEnvironment({ files: { "/work": "", [alias]: "", [target]: "" } });
+  env.path = posix;
+  env.fs.isDirectory = (path) => path === "/work";
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const result = await runSkillsCommand(env, ["add", alias, "--directory"], options);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["front/review.md"]);
+  assert.deepEqual((await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path })).paths, [
+    alias,
+  ]);
+});
+
+test("a vanished stored path does not block adding or removing a different path", async () => {
+  const config = "/agent/skills.json";
+  const gone = "/opt/gone";
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ enabled: [gone, "/opt/remove"] }),
+      [gone]: "",
+      "/opt/add": "",
+      "/opt/remove": "",
+    },
+  });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const code of ["ENOENT", "ENOTDIR"]) {
+    env.fs.realpathSync = (path) => {
+      if (path === gone) throw Object.assign(new Error("path vanished"), { code });
+      return path;
+    };
+    assert.equal(updatePersistedSkill(env, "add", "/opt/add", "global", options), true);
+    assert.equal(updatePersistedSkill(env, "remove", "/opt/remove", "global", options), true);
+    assert.deepEqual(readStored(store, config).enabled, [gone, "/opt/add"]);
+    assert.equal((await runSkillsCommand(env, ["remove", gone, "--global"], options)).exitCode, 1);
+    store.set(config, JSON.stringify({ enabled: [gone, "/opt/remove"] }));
+  }
+  store.delete(gone);
+  assert.equal(updatePersistedSkill(env, "remove", gone, "global", options), true);
+  assert.deepEqual(readStored(store, config).enabled, ["/opt/remove"]);
+});
+
+test("ambiguous literal and expanding directory entries have distinct listed removal operands", async () => {
+  const source = "$TAG/review";
+  const literal = { source, literal: true };
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ "/work": { enabled: [literal, source] } }),
+      "/work": "",
+      "/work/$TAG/review": "",
+      "/opt/review": "",
+    },
+    variables: { TAG: "/opt" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const remove = (/** @type {string} */ operand) => runSkillsCommand(env, ["remove", operand, "--directory"], options);
+  const stored = () => readStored(store, config)["/work"]?.enabled;
+  const ambiguous = await remove(source);
+  assert.equal(ambiguous.exitCode, 1);
+  assert.match(ambiguous.lines[0] ?? "", /both a literal and an expanded skill path/);
+  assert.deepEqual(stored(), [literal, source]);
+  const listed = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(listed.lines, [
+    "Active skills:",
+    "  directory: file:///work/%24TAG/review",
+    "  directory: file:///opt/review",
+  ]);
+  assert.equal((await remove("file:///opt/review")).exitCode, 0);
+  assert.deepEqual(stored(), [literal]);
+  assert.equal((await remove("file:///work/%24TAG/review")).exitCode, 0);
+  assert.equal(stored(), undefined);
+});
+
+test("active prints an exact checkout-root removal command for a colliding literal repository entry", async () => {
+  const source = "./$TAG/review";
+  const anchored = "file:///work/%24TAG/review";
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/app";
+  const literal = { source, literal: true };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ [key]: { enabled: [literal, anchored] } }), "/work/$TAG/review": "" },
+    variables: { TAG: "blue" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
+  withCheckouts(env, { "/work": "/work", "/work/sub": "/work" });
+  const options = { cwd: "/work/sub", agentDir: "/agent" };
+  const listed = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
+  assert.deepEqual(listed.lines, [
+    "Active skills:",
+    `  repo: ${source} (from checkout root /work, remove with: /skills remove --repo -- ${source})`,
+    `  repo: ${anchored}`,
+  ]);
+  assert.equal((await runSkillsCommand(env, ["remove", "--repo", "--", source], options)).exitCode, 1);
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, `/skills remove --repo -- ${source}`, context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
 });

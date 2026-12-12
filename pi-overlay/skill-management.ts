@@ -88,11 +88,18 @@ const env: SkillEnvironment = {
   fromFileUrl: fileURLToPath,
   toFileUrl: (path) => pathToFileURL(path).href,
   environmentVariable: (name) => process.env[name],
-  execFileSync: (file, args, { env: overrides, ...options }) =>
-    execFileSync(file, args, {
-      ...options,
-      env: { ...core.withoutRepositoryGitEnvironment(process.env, process.platform === "win32"), ...overrides },
-    }),
+  execFileSync: (file, args, { env: overrides, ...options }) => {
+    const windows = process.platform === "win32";
+    const inherited = core.withoutRepositoryGitEnvironment(process.env, windows);
+    // Node only passes one of two differently cased names to a Windows child process.
+    const filtered =
+      windows && overrides
+        ? Object.fromEntries(
+            Object.entries(inherited).filter(([name]) => !Object.hasOwn(overrides, name.toUpperCase())),
+          )
+        : inherited;
+    return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
+  },
   processId: () => process.pid,
   lockSync: (directory, options) => lockfile.lockSync(directory, options),
   sleepSync: (milliseconds) => {

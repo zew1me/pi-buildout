@@ -71,7 +71,7 @@ export type SkillEnvironment = {
       stdio: ["ignore", "pipe", "pipe" | "ignore"];
       timeout: number;
       /** Overrides merged over the inherited environment. */
-      env?: { LC_ALL: "C" };
+      env?: Record<string, string>;
     },
   ) => string;
   /** Process id, used only to make the atomic-write temp filename unique. */
@@ -261,8 +261,10 @@ function git(
       encoding: "utf-8",
       stdio: ["ignore", "pipe", strict ? "pipe" : "ignore"],
       timeout: 2000,
-      // Strict calls match Git's C-locale diagnostics, not arbitrary failures with the same status.
-      ...(strict ? { env: { LC_ALL: "C" } } : {}),
+      // Strict calls match Git's C-locale diagnostics without trace output on either side.
+      ...(strict
+        ? { env: { LC_ALL: "C", GIT_TRACE: "0", GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0" } }
+        : {}),
     });
   } catch (error) {
     if (strict === "remote") {
@@ -794,7 +796,8 @@ function persistedForm(
   context: EntryContext,
 ): PersistedSkillSource {
   const canonical = canonicalSkillPath(env, resolvedPath);
-  const keepMarkdownAlias = isMarkdownPathAlias(env, resolvedPath, canonical);
+  const keepMarkdownAlias =
+    resolvedPath !== canonical && resolvedPath.endsWith(".md") && !env.fs.isDirectory(resolvedPath);
   const relativeForm = (root: string): string | undefined => {
     const canonicalRoot = canonicalSkillPath(env, root);
     const relative = relativeInside(env, canonicalRoot, canonical);
@@ -950,7 +953,18 @@ function persistedIdentity(
   const reason = skillLoadPathIssue(path);
   if (reason && kind === "insertion") throw new Error(`Cannot persist ${source}: ${reason}.`);
   if (reason && kind === "dedupe") return undefined;
-  return { path, canonical: canonicalSkillPath(env, path) };
+  return { path, canonical: persistedCanonicalPath(env, path, fromConfig) };
+}
+
+function persistedCanonicalPath(env: SkillEnvironment, path: string, fromConfig: boolean): string {
+  try {
+    return canonicalSkillPath(env, path);
+  } catch (error) {
+    // The saved path can vanish between existsSync and realpathSync. Its spelling is still removable.
+    const code = errorCode(error);
+    if (!fromConfig || (code !== "ENOENT" && code !== "ENOTDIR")) throw error;
+    return path;
+  }
 }
 
 /** Pi follows a symlink for stat, but checks `.md` on the supplied spelling for files, not directories. */
@@ -1054,6 +1068,31 @@ function removeRepoPathMatches(
   return enabled.filter((_, index) => !remove.has(index));
 }
 
+function withoutExactLiteralMatches(
+  env: SkillEnvironment,
+  enabled: unknown[],
+  source: string,
+  context: EntryContext,
+  operand: PersistedIdentity,
+  matchesExpanded: (entry: unknown) => boolean,
+): unknown[] | undefined {
+  if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source)) return undefined;
+  const candidate = persistedIdentity(env, source, { ...context, root: undefined }, "candidate", true);
+  if (!isAnchoredPath(env, source)) {
+    const stored = persistedIdentity(env, source, context, "stored", true);
+    if (typeof stored !== "object" || typeof candidate !== "object" || stored.path !== candidate.path) return undefined;
+  }
+  if (
+    typeof operand === "object" &&
+    typeof candidate === "object" &&
+    candidate.path !== operand.path &&
+    enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry))
+  ) {
+    throw new Error(`${source} matches both a literal and an expanded skill path. Use the paths from skills active.`);
+  }
+  return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
+}
+
 function updatePersistedSkillByIdentity(
   env: SkillEnvironment,
   action: "add" | "remove",
@@ -1117,17 +1156,15 @@ function updatePersistedSkillByIdentity(
     if (action === "add") {
       target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
     } else {
-      // The lock protects the JSON, not symlink targets. Decide whether anything was removed from this pass only.
-      const exactLiteral = (entry: unknown): boolean => {
-        if (!isLiteralEntry(entry) || sourceOf(entry) !== source) return false;
-        if (isAnchoredPath(env, source)) return true;
-        const stored = persistedIdentity(env, source, context, "stored", true);
-        const candidate = persistedIdentity(env, source, { ...context, root: undefined }, "candidate", true);
-        return typeof stored === "object" && typeof candidate === "object" && stored.path === candidate.path;
-      };
-      const retained = enabled.some(exactLiteral)
-        ? enabled.filter((entry) => !exactLiteral(entry))
-        : withoutMatches(enabled);
+      const retained =
+        withoutExactLiteralMatches(
+          env,
+          enabled,
+          source,
+          context,
+          operand,
+          (entry) => matchingIdentity(entry) !== undefined,
+        ) ?? withoutMatches(enabled);
       if (retained.length === enabled.length) return false;
       target.enabled = retained;
     }
@@ -1423,6 +1460,18 @@ function anchoredRepoEntryPaths(
   return paths;
 }
 
+function literalCheckoutRemovalCommand(
+  { literal, source }: ActiveSkillEntry,
+  root: string,
+  surface: string,
+  interactive: boolean | undefined,
+): string | undefined {
+  if (!literal || source.search(environmentVariableReference) === -1 || /[\r\n]/.test(source)) return undefined;
+  // An anchored URL would select the other entry. At the checkout root the raw spelling selects the literal.
+  const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
+  return `${source} (from checkout root ${root}, remove with: ${surface} remove --repo -- ${operand})`;
+}
+
 function runActiveCommand(
   env: SkillEnvironment,
   rest: string[],
@@ -1466,8 +1515,17 @@ function runActiveCommand(
   };
   // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
   const splitsInSession = (text: string): boolean => options.allowSession === true && /\s/.test(text);
+  const literalSpellings = new Map<SkillScope, Set<string>>();
+  for (const { literal, scope, source } of entries) {
+    if (!literal) continue;
+    const spellings = literalSpellings.get(scope) ?? new Set<string>();
+    spellings.add(source);
+    literalSpellings.set(scope, spellings);
+  }
   const stored = (entry: ActiveSkillEntry): string =>
-    entry.literal || splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
+    entry.literal || splitsInSession(entry.source) || literalSpellings.get(entry.scope)?.has(entry.source)
+      ? (fileUrlOperand(entry) ?? entry.source)
+      : entry.source;
   const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
   const usableOperand = (path: string, absolute: string, allowInteractiveSpaces = false): boolean => {
     if (options.allowSession) {
@@ -1538,7 +1596,8 @@ function runActiveCommand(
       return source;
     }
     const collisionFallback = anchoredCollision
-      ? relativeCollisionFallback(source, root, absolute, relative)
+      ? (literalCheckoutRemovalCommand(entry, root, surface, options.allowSession) ??
+        relativeCollisionFallback(source, root, absolute, relative))
       : undefined;
     if (collisionFallback !== undefined) return collisionFallback;
     return `${source} (relative to ${root})`;

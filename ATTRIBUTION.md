@@ -407,7 +407,10 @@ those paths after the primary list. It does not adopt a new collision policy or 
 overlay passes the validated path without adding another expansion step or copying the upstream resolver. Pi 1.6.0's
 `src/core/skills.ts` checks `.md` on the supplied path for individual files, even after following a symlink for `stat`.
 The overlay keeps that spelling when a canonical spelling would lose the suffix, and prevents an unusable persisted
-spelling from shadowing it in Pi's canonical path merge. It does not copy the skill-loading or path-merge code.
+spelling from shadowing it in Pi's canonical path merge. It does not copy the skill-loading or path-merge code. The
+retained Pi 1.9.0, 1.9.1, and 1.10.0 releases (`v1.9.0`, `v1.9.1`, and `v1.10.0`, MIT) likewise use the supplied file's
+directory as the skill base and as the fallback name. The overlay also retains validated Markdown-to-Markdown aliases so
+those values survive reload; no upstream loader code was copied for this change.
 
 [CodeRabbit's review of `0e2e02d`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6312751971)
 identified two metadata-discovery cases: legacy trace lines before the worktree-required error, and a working directory
@@ -422,6 +425,11 @@ alias spellings. The review informed behavior and tests only; no review code or 
 [CodeRabbit's review of `b2e685a7`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6315411338)
 identified inconsistent Windows test paths and proposed collecting Git metadata before querying the worktree. The
 implementation incorporates that ordering into the existing framed probe. No review code or scripts were adopted.
+
+[CodeRabbit's review of `21d40526`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6315926367)
+identified alias reload behavior, ambiguity in literal removal, a saved path disappearing during comparison, and
+inherited Git trace and fixture date interference. The implementation preserves Markdown alias spellings, distinguishes
+removal operands, and isolates strict Git probes and fixture commits. No review code or scripts were copied.
 
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,

@@ -1004,6 +1004,22 @@ test(
         );
         await rm(external);
 
+        if (scope === "directory") {
+          const front = join(cwd, "front");
+          const assets = join(cwd, "assets");
+          await mkdir(front);
+          await mkdir(assets);
+          const renamedTarget = join(assets, "review.md");
+          await writeFile(renamedTarget, "---\ndescription: Alias without an explicit skill name\n---\nReview.\n");
+          const frontAlias = join(front, "review.md");
+          await symlink(renamedTarget, frontAlias);
+          await run("add", "./front/review.md");
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ name, baseDir, filePath }) => ({ name, baseDir, filePath })),
+            [{ name: "front", baseDir: front, filePath: frontAlias }],
+          );
+        }
+
         if (scope === "repo") {
           // Keep both trust classes, but do not let the earlier, unloadable relative spelling shadow the alias.
           const anchored = join(dirname(cwd), "anchored.md");
