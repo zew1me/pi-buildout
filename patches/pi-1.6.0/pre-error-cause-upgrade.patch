@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index dc70fae..f8376af 100644
+index dc70fae..2d0f1be 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -9,17 +9,34 @@
@@ -167,7 +167,7 @@ index dc70fae..f8376af 100644
  }
  /** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
  function resolvedPathOption(source) {
-@@ -325,16 +370,37 @@ export function updatePersistedSkill(env, action, source, scope, options) {
+@@ -325,16 +370,38 @@ export function updatePersistedSkill(env, action, source, scope, options) {
      // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
      const { resolvedPath } = options;
      const key = resolvedPath === undefined
@@ -192,7 +192,8 @@ index dc70fae..f8376af 100644
 +        // A relative literal names a different path from another directory, so its spelling alone is not enough there:
 +        // read literally from the working directory, the operand must name the stored entry's path.
 +        const literalFromCwd = (value) => {
-+            const path = env.path.resolve(options.cwd, value);
++            // Saved spellings are trimmed when they load, so trim here too.
++            const path = env.path.resolve(options.cwd, value.trim());
 +            return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +        };
 +        const matchesLiteral = (entry) => {
@@ -207,7 +208,7 @@ index dc70fae..f8376af 100644
          const matched = enabled.some(matches);
          if (action === "remove" && !matched)
              return false;
-@@ -347,7 +413,11 @@ export function updatePersistedSkill(env, action, source, scope, options) {
+@@ -347,7 +414,11 @@ export function updatePersistedSkill(env, action, source, scope, options) {
      });
  }
  /**
@@ -220,7 +221,7 @@ index dc70fae..f8376af 100644
   *
   * A bare name is stored as the catalog name, or as the path it named when that path existed at add time.
   * Whether the path exists now says nothing about which form was stored: the path may have been deleted, or an
-@@ -360,6 +430,7 @@ function removePersistedSkill(env, source, target, scope, options) {
+@@ -360,6 +431,7 @@ function removePersistedSkill(env, source, target, scope, options) {
          : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
      return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
          ...options,
@@ -228,7 +229,7 @@ index dc70fae..f8376af 100644
          ...resolvedPathOption(candidate),
      }));
  }
-@@ -376,22 +447,52 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -376,22 +448,52 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -291,7 +292,7 @@ index dc70fae..f8376af 100644
  function getProjectAgentSkillDirs(env, cwd) {
      const dirs = [];
      const repoRoot = git(env, cwd, ["rev-parse", "--show-toplevel"]);
-@@ -447,7 +548,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -447,7 +549,12 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -305,7 +306,7 @@ index dc70fae..f8376af 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -509,6 +615,26 @@ function persistedAddForm(env, source, target, scope, cwd) {
+@@ -509,6 +616,26 @@ function persistedAddForm(env, source, target, scope, cwd) {
          repoRoot: scope === "repo" ? findRepoRoot(env, cwd) : undefined,
      });
  }
@@ -332,7 +333,7 @@ index dc70fae..f8376af 100644
  async function runMutationCommand(env, command, rest, surface, options) {
      const scopeList = `--global|--repo${options.allowSession ? "|--session" : ""}`;
      const source = rest.find((arg) => !arg.startsWith("--"));
-@@ -521,7 +647,10 @@ async function runMutationCommand(env, command, rest, surface, options) {
+@@ -521,7 +648,10 @@ async function runMutationCommand(env, command, rest, surface, options) {
      // Removal never consults the catalog, whose package resolution can install missing packages. A stored bare
      // value is a catalog name, so removing a bare name tries that literal name first and its resolved path after.
      const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
@@ -344,7 +345,7 @@ index dc70fae..f8376af 100644
      if (!target)
          throw new Error(`Skill source is invalid: ${source}`);
      if (command === "add" && !resolution?.resolved) {
-@@ -595,14 +724,17 @@ export async function resolveActiveSkillPaths(env, context) {
+@@ -595,14 +725,17 @@ export async function resolveActiveSkillPaths(env, context) {
      };
      let repoRoot;
      const entryPath = (entry) => {
@@ -366,7 +367,7 @@ index dc70fae..f8376af 100644
                  path: entry.source,
              });
              return undefined;
-@@ -613,6 +745,19 @@ export async function resolveActiveSkillPaths(env, context) {
+@@ -613,6 +746,19 @@ export async function resolveActiveSkillPaths(env, context) {
          diagnostics.push(unresolvedSkillDiagnostic(env, entry));
          return undefined;
      };
@@ -386,7 +387,7 @@ index dc70fae..f8376af 100644
      for (const entry of entries) {
          if (!looksLikePath(entry.source)) {
              const resolved = await findCatalogSkillPath(entry.source);
-@@ -622,13 +767,11 @@ export async function resolveActiveSkillPaths(env, context) {
+@@ -622,13 +768,11 @@ export async function resolveActiveSkillPaths(env, context) {
                  diagnostics.push(unresolvedSkillDiagnostic(env, entry));
              continue;
          }
@@ -405,7 +406,7 @@ index dc70fae..f8376af 100644
      }
      return { paths, diagnostics };
  }
-@@ -660,7 +803,7 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -660,7 +804,7 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -414,7 +415,7 @@ index dc70fae..f8376af 100644
      if (!additionalSkillPaths) {
          context.showError("Session skill activation is unavailable for this resource loader.");
          return undefined;
-@@ -676,26 +819,59 @@ function applySessionSkillChange(env, session, context) {
+@@ -676,26 +820,59 @@ function applySessionSkillChange(env, session, context) {
          return `Enabled ${resolved} for this session.`;
      }
      // Removal must not resolve packages or re-expand the already-normalized path.
@@ -488,7 +489,7 @@ index dc70fae..f8376af 100644
  /** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */
  function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
      const entries = [
-@@ -721,6 +897,8 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -721,6 +898,8 @@ export async function handleSkillsInteractive(env, text, context) {
      }
      const { cwd, agentDir, settingsManager } = context;
      const result = await runSkillsCommand(env, args, { cwd, agentDir, settingsManager, allowSession: true });
@@ -497,7 +498,7 @@ index dc70fae..f8376af 100644
      if (result.exitCode !== 0) {
          context.showWarning(result.lines.join("\n"));
          return;
-@@ -743,7 +921,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -743,7 +922,7 @@ export async function handleSkillsInteractive(env, text, context) {
              await context.reload();
          }
      }

@@ -1770,3 +1770,24 @@ test("/skills remove <name> --session splits an entry Pi reads with surrounding 
   assert.deepEqual(calls.errors, []);
   assert.deepEqual(paths, ["/work/toolbox/beta/SKILL.md"]);
 });
+
+test("a hand-edited relative literal entry with surrounding whitespace is removable by its spelling", async () => {
+  const { env, store } = createEnvironment({
+    // With the variable set, only the literal spelling, not the expanded operand, names the stored entry.
+    variables: { dir: "elsewhere" },
+    files: {
+      "/agent/repo-skills.json": JSON.stringify({
+        "github.com:team/app": { enabled: [{ source: " ./$dir/alpha ", literal: true }] },
+      }),
+      "/repo/$dir/alpha": "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/repo": "/repo" });
+  const removed = await runSkillsCommand(env, ["remove", " ./$dir/alpha ", "--repo"], {
+    cwd: "/repo",
+    agentDir: "/agent",
+  });
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, []);
+});

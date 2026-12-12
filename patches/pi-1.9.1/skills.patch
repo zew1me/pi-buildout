@@ -143,10 +143,10 @@ index 379db9e..74b623c 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..f8376af
+index 0000000..2d0f1be
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,927 @@
+@@ -0,0 +1,928 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -538,7 +538,8 @@ index 0000000..f8376af
 +        // A relative literal names a different path from another directory, so its spelling alone is not enough there:
 +        // read literally from the working directory, the operand must name the stored entry's path.
 +        const literalFromCwd = (value) => {
-+            const path = env.path.resolve(options.cwd, value);
++            // Saved spellings are trimmed when they load, so trim here too.
++            const path = env.path.resolve(options.cwd, value.trim());
 +            return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +        };
 +        const matchesLiteral = (entry) => {

@@ -557,7 +557,8 @@ export function updatePersistedSkill(
     // A relative literal names a different path from another directory, so its spelling alone is not enough there:
     // read literally from the working directory, the operand must name the stored entry's path.
     const literalFromCwd = (value: string): string => {
-      const path = env.path.resolve(options.cwd, value);
+      // Saved spellings are trimmed when they load, so trim here too.
+      const path = env.path.resolve(options.cwd, value.trim());
       return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
     };
     const matchesLiteral = (entry: unknown): boolean => {
