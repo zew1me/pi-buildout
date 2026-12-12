@@ -53,7 +53,7 @@ const AUTH_HEADERS_ENV = "PI_SIMPLE_SUBAGENT_AUTH_HEADERS";
 const SELF_EXTENSION_PATH = fileURLToPath(import.meta.url);
 const AUTH_BRIDGE_PATH = join(dirname(SELF_EXTENSION_PATH), "auth-bridge.ts");
 
-// Pi 1.6.0's StringEnum returns a pi-schema Schema, which TypeBox's Type.Object cannot infer. This emits the same
+// Pi 1.9.0's StringEnum returns a pi-schema Schema, which TypeBox's Type.Object cannot infer. This emits the same
 // provider-safe `{ type: "string", enum }` shape as a TypeBox schema.
 function StringEnum<T extends readonly string[]>(values: T, options: { description: string }) {
   return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options });

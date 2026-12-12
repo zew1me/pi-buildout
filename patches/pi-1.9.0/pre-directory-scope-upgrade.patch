@@ -1,5 +1,5 @@
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 862de91..160fa92 100644
+index 5a0860f..66f9ece 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -84,20 +84,90 @@ function withSkillConfigLock(env, path, fn) {
@@ -373,7 +373,10 @@ index 862de91..160fa92 100644
  function isAnchoredPath(env, value) {
 -    return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file://");
 +    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
-+}
+ }
+-/** The checkout root for `cwd`; relative repository entries resolve against it. */
+-function findRepoRoot(env, cwd) {
+-    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
 +function isFileUrl(value) {
 +    // Match Pi's decoder; `file:review/skill` is a regular relative path.
 +    return value.startsWith("file://");
@@ -398,7 +401,11 @@ index 862de91..160fa92 100644
 +            return invalidFileUrl;
 +        throw error;
 +    }
-+}
+ }
+-/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
+-function pathInside(env, root, path) {
+-    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
+-    const relative = env.path.relative(real(root), real(path));
 +/**
 + * Why a Windows keyed-scope entry cannot be resolved the same way by every process, or undefined.
 + *
@@ -419,18 +426,11 @@ index 862de91..160fa92 100644
 +    if (typeof path === "string" && /^[\\/]{2}/.test(path) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(path))
 +        return "incomplete UNC paths are not supported in this scope; use a fully qualified server and share";
 +    return undefined;
- }
--/** The checkout root for `cwd`; relative repository entries resolve against it. */
--function findRepoRoot(env, cwd) {
--    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
++}
 +/** Git Bash, MSYS, Cygwin, and WSL drive paths (`/c/work`), which Pi's resolver converts to `C:\work`. */
 +function isWindowsShellDrivePath(value) {
 +    return !value.includes("\\") && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(value);
- }
--/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
--function pathInside(env, root, path) {
--    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
--    const relative = env.path.relative(real(root), real(path));
++}
 +function resolveAtSkillBase(env, value, base, resolve) {
 +    return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
 +}
@@ -443,11 +443,11 @@ index 862de91..160fa92 100644
      if (relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative))
          return undefined;
      return relative.split(env.path.sep).join("/");
-@@ -245,22 +563,55 @@ function pathInside(env, root, path) {
+@@ -245,23 +563,55 @@ function pathInside(env, root, path) {
   * Chooses how an added path is written to configuration.
   *
   * Repository entries are shared by every checkout with the same remote, so a path inside the current checkout
-- * is stored relative to its root. Otherwise a `~` or `$NAME` spelling that resolves now is kept as typed, so it
+- * is stored relative to its root, always with a leading `./` (or as `.` for the root itself). Otherwise a `~` or `$NAME` spelling that resolves now is kept as typed, so it
 + * is stored relative to its root; a directory entry likewise stores a path inside its base relative to that base,
 + * so it resolves the same way from any subdirectory. Otherwise a `~` or `$NAME` spelling that resolves now is kept as typed, so it
   * is expanded each time skills load rather than frozen at add time, and any other path is stored absolute,
@@ -458,7 +458,8 @@ index 862de91..160fa92 100644
 -        ? pathInside(env, context.repoRoot, resolvedPath)
 -        : undefined;
 -    if (repoRelative !== undefined) {
--        return literalPath(repoRelative === "" ? "." : looksLikePath(repoRelative) ? repoRelative : `./${repoRelative}`);
+-        // Always anchor to the checkout: a directory literally named `~` must not become a home-relative spelling.
+-        return literalPath(repoRelative === "" ? "." : `./${repoRelative}`);
 -    }
 +    const canonical = canonicalSkillPath(env, resolvedPath);
 +    const keepMarkdownAlias = isMarkdownPathAlias(env, resolvedPath, canonical);
@@ -474,11 +475,13 @@ index 862de91..160fa92 100644
      const typed = source.trim();
 -    if (isPortableSpelling(env, typed))
 +    const portable = isPortableSpelling(env, typed);
-+    const relative = persistedRelativeForm(env, rootRelative, typed, portable);
++    const relative = persistedRelativeForm(env, rootRelative, typed, portable, context.scope === "repo");
 +    if (relative !== undefined)
 +        return relative;
 +    if (portable)
-+        return typed;
+         return typed;
+-    const home = pathInside(env, env.homedir(), resolvedPath);
+-    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
 +    const home = relativeForm(env.homedir());
 +    // Keep a stable alias rather than introducing a variable reference through a generated home spelling.
 +    const hasPortableHomePath = home?.search(environmentVariableReference) === -1 && home.trimEnd() === home;
@@ -492,24 +495,22 @@ index 862de91..160fa92 100644
 +        throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
 +    return literalPath(fallback);
 +}
-+function persistedRelativeForm(env, relative, typed, portable) {
++function persistedRelativeForm(env, relative, typed, portable, repo) {
 +    if (relative === "")
 +        return ".";
 +    if (relative?.trimEnd() !== relative || relative === undefined)
 +        return undefined;
-+    const needsPrefix = !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
++    const needsPrefix = repo || !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
 +    const path = needsPrefix ? `./${relative}` : relative;
 +    if (path.search(environmentVariableReference) === -1)
 +        return path;
 +    if (portable)
-         return typed;
--    const home = pathInside(env, env.homedir(), resolvedPath);
--    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
++        return typed;
 +    return isFileUrl(typed) ? undefined : literalPath(path);
  }
  /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
  const directoryVariables = new Set(["PWD", "OLDPWD"]);
-@@ -269,7 +620,7 @@ function referencesDirectoryVariable(typed) {
+@@ -270,7 +620,7 @@ function referencesDirectoryVariable(typed) {
  }
  /** True for a `~` or `$NAME` path that resolves the same way from any directory in the current environment. */
  function isPortableSpelling(env, typed) {
@@ -518,7 +519,7 @@ index 862de91..160fa92 100644
      if (!spelled || !looksLikePath(typed) || referencesDirectoryVariable(typed))
          return false;
      const { value, unset } = expandEnvironmentVariables(env, typed);
-@@ -295,19 +646,15 @@ function unresolvedEntryHint(env, source, scope, literal) {
+@@ -296,19 +646,15 @@ function unresolvedEntryHint(env, source, scope, literal) {
          return unset;
      if (isAnchoredPath(env, expandSavedPath(env, source, literal)))
          return undefined;
@@ -546,7 +547,7 @@ index 862de91..160fa92 100644
      return {
          type: "warning",
          message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-@@ -332,96 +679,225 @@ function containsSkills(env, path, options) {
+@@ -333,109 +679,225 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -613,10 +614,13 @@ index 862de91..160fa92 100644
 +        const checkout = findCheckout(env, cwd, "repo");
 +        const location = configLocation(env, scope, cwd, agentDir, checkout);
 +        return { location, context: { cwd, scope, root: checkout.value } };
-+    }
+     }
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
-+}
+ }
+-/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
+-function resolvedPathOption(source) {
+-    return looksLikePath(source) ? { resolvedPath: source } : {};
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
 +    const spelling = typeof source === "string" ? source : source.source;
 +    const literal = typeof source !== "string";
@@ -624,15 +628,12 @@ index 862de91..160fa92 100644
 +        const issue = scopedDriveRelativeIssue(env, scope, spelling, literal);
 +        if (issue)
 +            throw new Error(`Cannot persist ${spelling}: ${issue}.`);
-     }
++    }
 +    const context = action === "add" ? resolvedTarget.context : { ...resolvedTarget.context, root: undefined };
 +    const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
 +    const needsMarkdownSpelling = action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
 +    return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, needsMarkdownSpelling);
- }
--/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
--function resolvedPathOption(source) {
--    return looksLikePath(source) ? { resolvedPath: source } : {};
++}
 +function addPersistedEntry(enabled, source, match, needsMarkdownSpelling) {
 +    if (!needsMarkdownSpelling)
 +        return enabled.some((entry) => match(entry) === "same") ? enabled : [...enabled, source];
@@ -645,9 +646,7 @@ index 862de91..160fa92 100644
 +        enabled[replace] = source;
 +    const retained = enabled.filter((_, index) => matches[index] !== "non-markdown" || index === replace);
 +    return same || replace !== -1 ? retained : [...retained, source];
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +function removeRepoPathMatches(enabled, source, operandPath, match, isRelative) {
 +    const matches = enabled.flatMap((entry, index) => {
 +        const result = match(entry);
@@ -669,7 +668,9 @@ index 862de91..160fa92 100644
 +    }
 +    const remove = new Set(selected.map(({ index }) => index));
 +    return enabled.filter((_, index) => !remove.has(index));
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +function updatePersistedSkillByIdentity(env, action, storedSource, scope, { location, context }, operand, needsMarkdownSpelling = false) {
      const path = location.path;
      if (path === undefined)
@@ -713,7 +714,7 @@ index 862de91..160fa92 100644
 +            return undefined;
 +        const identity = persistedIdentity(env, stored, context, comparison, literal);
 +        return persistedKey(identity) === key ? { stored, identity } : undefined;
-+    };
+     };
 +    const match = (entry) => {
 +        const found = matchingIdentity(entry);
 +        if (!found)
@@ -725,7 +726,7 @@ index 862de91..160fa92 100644
 +        if (checkoutRelative || (!isLiteralEntry(entry) && stored.search(environmentVariableReference) !== -1))
 +            return undefined;
 +        return "non-markdown";
-     };
++    };
 +    const withoutMatches = (enabled) => typeof operand === "object" && scope === "repo"
 +        ? removeRepoPathMatches(enabled, source, operand.path, matchingIdentity, (stored, literal) => isCheckoutRelativeSkill(env, stored, literal))
 +        : enabled.filter((entry) => !matchingIdentity(entry));
@@ -736,15 +737,16 @@ index 862de91..160fa92 100644
          const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
          const enabled = enabledEntries(target);
 -        const exactSource = options.exactLiteralSource;
--        const matchesLiteral = (entry) => isLiteralEntry(entry) && sourceOf(entry) === exactSource;
--        // Prefer the exact literal entry over another entry whose path matches only after expansion.
--        const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;
--        const matched = enabled.some(matches);
--        if (action === "remove" && !matched)
--            return false;
--        target.enabled =
--            action === "add" ? (matched ? enabled : [...enabled, source]) : enabled.filter((entry) => !matches(entry));
--        if (location.key !== undefined)
+-        // A relative literal names a different path from another directory, so its spelling alone is not enough there:
+-        // read literally from the working directory, the operand must name the stored entry's path.
+-        const literalFromCwd = (value) => {
+-            // Saved spellings are trimmed when they load, so trim here too.
+-            const path = env.path.resolve(options.cwd, value.trim());
+-            return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
+-        };
+-        const matchesLiteral = (entry) => {
+-            const stored = sourceOf(entry);
+-            if (!isLiteralEntry(entry) || stored === undefined || stored !== exactSource)
 +        if (action === "add") {
 +            target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
 +        }
@@ -763,7 +765,18 @@ index 862de91..160fa92 100644
 +                ? enabled.filter((entry) => !exactLiteral(entry))
 +                : withoutMatches(enabled);
 +            if (retained.length === enabled.length)
-+                return false;
+                 return false;
+-            return (isAnchoredPath(env, expandSavedPath(env, stored, true)) ||
+-                normalizePersistedSource(env, stored, context, true) === literalFromCwd(stored));
+-        };
+-        // Prefer the exact literal entry over another entry whose path matches only after expansion.
+-        const matches = action === "remove" && exactSource !== undefined && enabled.some(matchesLiteral) ? matchesLiteral : matchesPath;
+-        const matched = enabled.some(matches);
+-        if (action === "remove" && !matched)
+-            return false;
+-        target.enabled =
+-            action === "add" ? (matched ? enabled : [...enabled, source]) : enabled.filter((entry) => !matches(entry));
+-        if (location.key !== undefined)
 +            target.enabled = retained;
 +        }
 +        // Directory keys are paths, one per checkout, worktree, or plain directory ever used, so a key is dropped
@@ -800,18 +813,7 @@ index 862de91..160fa92 100644
 + * Compares remove operands relative to cwd, while stored entries resolve against their scope's base.
 + * A path operand is expanded once; its resolved path may itself contain literal variable syntax.
 + * A bare name tries the catalog name first, then the cwd-relative path, even if that path was deleted.
-  */
--function removePersistedSkill(env, source, target, scope, options) {
--    const candidates = looksLikePath(source)
--        ? [target]
--        : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
--    return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
--        ...options,
--        exactLiteralSource: source,
--        ...resolvedPathOption(candidate),
--    }));
--}
--export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
++ */
 +function removePersistedSkill(env, source, scope, resolvedTarget) {
 +    const { context } = resolvedTarget;
 +    const operand = persistedIdentity(env, source, { ...context, root: undefined }, "candidate");
@@ -829,12 +831,23 @@ index 862de91..160fa92 100644
 +/**
 + * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
 + * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
-+ */
+  */
+-function removePersistedSkill(env, source, target, scope, options) {
+-    const candidates = looksLikePath(source)
+-        ? [target]
+-        : [target, source, env.resolvePath(source, options.cwd, { trim: true })];
+-    return [...new Set(candidates)].some((candidate) => updatePersistedSkill(env, "remove", candidate, scope, {
+-        ...options,
+-        exactLiteralSource: source,
+-        ...resolvedPathOption(candidate),
+-    }));
+-}
+-export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }) {
 +function readActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }, strictDirectory = strict) {
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -434,7 +910,7 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -448,7 +910,7 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -843,7 +856,7 @@ index 862de91..160fa92 100644
          for (const entry of enabledEntries(config)) {
              const source = sourceOf(entry);
              if (source === undefined)
-@@ -445,13 +921,42 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -459,13 +921,42 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
                  onWarn?.(`Ignoring an empty active skill path in ${scope} scope`);
          }
      };
@@ -861,11 +874,11 @@ index 862de91..160fa92 100644
 +    let discovery;
 +    try {
 +        discovery = findCheckout(env, cwd, needsDirectoryKey);
-     }
--    return entries;
++    }
 +    catch (error) {
 +        discovery = { error };
-+    }
+     }
+-    return entries;
 +    const repoRoot = "value" in discovery ? discovery.value : undefined;
 +    const key = resolveRepoKey(env, cwd, "value" in discovery ? discovery : { value: undefined });
 +    if (key)
@@ -890,9 +903,9 @@ index 862de91..160fa92 100644
 +    onWarn?.(`Ignoring directory skills: ${error instanceof Error ? error.message : String(error)}`);
 +    return undefined;
  }
- /** Check current entries, or also those that could become relative before a later launch. */
- export function hasRepositoryRelativeSkills(env, cwd, agentDir, { includePotential = false } = {}) {
-@@ -487,12 +992,20 @@ export function hasRepositoryRelativeSkills(env, cwd, agentDir, { includePotenti
+ /**
+  * True when the repository configuration for `cwd` has an enabled entry that resolves inside the checkout.
+@@ -496,12 +987,20 @@ export function hasRepositoryRelativeSkills(env, cwd, agentDir) {
  }
  function getProjectAgentSkillDirs(env, cwd) {
      const dirs = [];
@@ -916,17 +929,20 @@ index 862de91..160fa92 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -540,7 +1053,8 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
- async function resolveSkillSource(env, source, options) {
-     if (looksLikePath(source)) {
+@@ -551,9 +1050,10 @@ async function resolveSkillSource(env, source, options) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
--        return { normalized: resolvedPath, resolved: env.fs.existsSync(resolvedPath) ? resolvedPath : undefined };
-+        const exists = !expandsToEmptyPath(env, source) && env.fs.existsSync(resolvedPath);
-+        return { normalized: resolvedPath, resolved: exists ? resolvedPath : undefined };
+         if (!env.fs.existsSync(resolvedPath))
+             return { normalized: resolvedPath, resolved: undefined };
+-        // An activation that loads nothing would report success while leaving the skill inactive.
+-        if (!containsSkills(env, resolvedPath, options))
++        // Preserve the concrete path validation error for spellings that Pi would trim.
++        if (!skillLoadPathIssue(resolvedPath) && !containsSkills(env, resolvedPath, options)) {
+             throw new Error(`No loadable skill found at ${source}.`);
++        }
+         return { normalized: resolvedPath, resolved: resolvedPath };
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
-     // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -555,7 +1069,7 @@ function commandName(allowSession = false) {
+@@ -569,7 +1069,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -935,7 +951,7 @@ index 862de91..160fa92 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -566,15 +1080,140 @@ export function usage(allowSession = false) {
+@@ -580,15 +1080,140 @@ export function usage(allowSession = false) {
          ...(allowSession ? [`  ${command} reload`] : []),
      ];
  }
@@ -1079,7 +1095,7 @@ index 862de91..160fa92 100644
          activeEntries: entries,
      };
  }
-@@ -593,73 +1232,101 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -607,73 +1232,101 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -1234,7 +1250,7 @@ index 862de91..160fa92 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -683,97 +1350,133 @@ export async function runSkillsCommand(env, args, options) {
+@@ -697,97 +1350,131 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1279,9 +1295,9 @@ index 862de91..160fa92 100644
 -            throw new Error("path expands to an empty string");
 -        if (entry.scope !== "repo" || isAnchoredPath(env, value))
 -            return resolveResourcePath(value);
--        // Entries follow the remote across clones, but trust belongs to the current checkout. Trust the host
--        // granted only because the session started without trust-requiring resources does not cover them.
--        if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
+-        // Entries follow the remote across clones, but trust belongs to the current checkout, so they load only
+-        // when Pi trusts this project, as its other project resources do.
+-        if (!manager.isProjectTrusted()) {
 -            diagnostics.push({
 -                type: "warning",
 -                message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
@@ -1296,9 +1312,7 @@ index 862de91..160fa92 100644
 +        directoryUnavailable = directory !== undefined && !directoryBaseAvailable(env, directory);
 +    }
 +    const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
-+    const requiresTrust = ({ source, scope, literal }) => scope === "repo" &&
-+        isCheckoutRelativeSkill(env, source, literal) &&
-+        (context.projectTrustIsImplicit === true || !manager().isProjectTrusted());
++    const requiresTrust = ({ source, scope, literal }) => scope === "repo" && isCheckoutRelativeSkill(env, source, literal) && !manager().isProjectTrusted();
 +    const resolveEntryPathOrName = (entry) => looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
 +    for (const entry of entries) {
 +        if (entry.scope === "directory" && directoryUnavailable)
@@ -1430,12 +1444,12 @@ index 862de91..160fa92 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -790,33 +1493,39 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -804,31 +1491,38 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
--    const { cwd, agentDir, additionalSkillPaths } = context;
-+    const { cwd, agentDir, additionalSkillPaths, resolveResourcePath } = context;
+-    const { additionalSkillPaths } = context;
++    const { additionalSkillPaths, resolveResourcePath } = context;
      if (!additionalSkillPaths) {
          context.showError("Session skill activation is unavailable for this resource loader.");
          return undefined;
@@ -1454,8 +1468,8 @@ index 862de91..160fa92 100644
 +        return `Enabled ${session.path} for this session.`;
      }
 -    // Removal must not resolve packages or re-expand the already-normalized path.
--    // Recover bare names from the already-enabled paths instead.
--    const skillPaths = looksLikePath(session.source)
+-    const retained = looksLikePath(session.source)
+-        ? withoutPath(env, additionalSkillPaths, session.source)
 +    // Removal must not resolve packages. Recover bare names from the already-enabled paths, and compare explicit
 +    // paths after expanding once and trimming, just as session add does.
 +    const pathSource = looksLikePath(session.source);
@@ -1469,27 +1483,21 @@ index 862de91..160fa92 100644
 +        context.showError(`Invalid file URL: ${session.source}`);
 +        return undefined;
 +    }
-+    const skillPaths = pathSource
-         ? []
-         : env
-             .loadSkills({ cwd, agentDir, skillPaths: additionalSkillPaths, includeDefaults: false })
-             .skills.filter((skill) => skill.name === session.source)
-             .map((skill) => skill.filePath);
--    const direct = (path) => path === session.source || skillPaths.includes(path);
-+    const direct = (path) => path === normalized || skillPaths.includes(path);
-     // A bare name added as a local path stays removable by that name after the path is deleted, but only when
-     // nothing matches it directly.
--    const localPath = looksLikePath(session.source) ? undefined : env.resolvePath(session.source, cwd, { trim: true });
-+    const localPath = pathSource ? undefined : env.resolvePath(session.source, cwd, { trim: true });
-     const matches = additionalSkillPaths.some(direct) ? direct : (path) => path === localPath;
-     if (!additionalSkillPaths.some(matches)) {
++    const retained = pathSource
++        ? withoutPath(env, additionalSkillPaths, normalized)
+         : withoutNamedSkill(env, session.source, context);
+     if (retained === undefined) {
          context.showError(`Skill is not enabled for this session: ${session.source}`);
-@@ -824,17 +1533,66 @@ function applySessionSkillChange(env, session, context) {
+         return undefined;
      }
-     const retained = additionalSkillPaths.filter((path) => !matches(path));
      additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
 -    return `Disabled ${session.source} for this session.`;
 +    return `Disabled ${normalized} for this session.`;
+ }
+ /**
+  * The session list without the skill called `name`, recovered from the paths already enabled.
+@@ -874,14 +1568,63 @@ function isLexicallyInside(env, root, path) {
+     return !(relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative));
  }
  /** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */
 -function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
@@ -1560,7 +1568,7 @@ index 862de91..160fa92 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -844,7 +1602,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
+@@ -891,7 +1634,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
   * API of its own.
   */
  export async function handleSkillsInteractive(env, text, context) {
@@ -1569,7 +1577,7 @@ index 862de91..160fa92 100644
      if (args.length === 1 && args[0] === "reload") {
          await context.reload();
          return;
-@@ -865,7 +1623,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -912,7 +1655,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {
@@ -1579,7 +1587,7 @@ index 862de91..160fa92 100644
      if (args[0] === "add" || args[0] === "remove") {
          if (context.isBusy()) {
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
-index 9eeb0fa..4d70e46 100644
+index ce9c6af..89112e2 100644
 --- a/dist/core/skill-management.js
 +++ b/dist/core/skill-management.js
 @@ -10,9 +10,10 @@
@@ -1647,7 +1655,7 @@ index 9eeb0fa..4d70e46 100644
      lockSync: (directory, options) => lockfile.lockSync(directory, options),
      sleepSync: (milliseconds) => {
 diff --git a/docs/skills.md b/docs/skills.md
-index 0b5a18e..67943e2 100644
+index ff7b29a..b0b13ed 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -80,8 +80,9 @@ A catalog skill enters the system prompt only when it is active. Active skills c
@@ -1677,18 +1685,18 @@ index 0b5a18e..67943e2 100644
  pi skills remove browser-testing-with-devtools --repo
  ```
  
--`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries.
-+`--session` is interactive-only and lasts until the session ends. `--global`, `--repo`, and `--directory` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global, repository, and directory entries; `/skills active` also shows session entries.
+-`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
++`--session` is interactive-only and lasts until the session ends. `--global`, `--repo`, and `--directory` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global, repository, and directory entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
  
--Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--directory`, a path inside the directory base is stored relative to that base. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
+-Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--directory`, a path inside the directory base is stored relative to that base. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +
 +Generated paths that contain literal `$NAME` or `${NAME}` syntax can be saved as `{ "source": "...", "literal": true }`. This preserves the dollar text instead of expanding it on reload; an initial `~` still expands.
  
- If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
+ A repository-relative entry is a project resource and follows Pi's project trust like the others: Pi asks for trust at startup when a checkout has one, and the entry loads only while the checkout is trusted. In an untrusted checkout the entry is saved but stays inactive; use `/trust` and restart Pi. Adding the first one to a session that started without project resources keeps that session's implicit trust, and Pi saves the trust after the reload, as it does for other project resources. Each checkout needs its own trust decision.
  
--Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load. This flag does not let reload silently save project trust when repository-relative skills would load on a subsequent run.
-+Use `--no-skills` to suppress global, repository, and directory active skills; explicit `--skill` paths still load. This flag does not let reload silently save project trust when repository-relative skills would load on a subsequent run.
+-Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
++Use `--no-skills` to suppress global, repository, and directory active skills; explicit `--skill` paths still load.
  
  ## Write portable frontmatter
  

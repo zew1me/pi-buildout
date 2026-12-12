@@ -805,7 +805,7 @@ function persistedForm(
   const rootRelative = context.root === undefined ? undefined : relativeForm(context.root);
   const typed = source.trim();
   const portable = isPortableSpelling(env, typed);
-  const relative = persistedRelativeForm(env, rootRelative, typed, portable);
+  const relative = persistedRelativeForm(env, rootRelative, typed, portable, context.scope === "repo");
   if (relative !== undefined) return relative;
   if (portable) return typed;
   const home = relativeForm(env.homedir());
@@ -829,10 +829,11 @@ function persistedRelativeForm(
   relative: string | undefined,
   typed: string,
   portable: boolean,
+  repo: boolean,
 ): PersistedSkillSource | undefined {
   if (relative === "") return ".";
   if (relative?.trimEnd() !== relative || relative === undefined) return undefined;
-  const needsPrefix = !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
+  const needsPrefix = repo || !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
   const path = needsPrefix ? `./${relative}` : relative;
   if (path.search(environmentVariableReference) === -1) return path;
   if (portable) return typed;
@@ -1259,37 +1260,26 @@ function readDirectoryKey(
   return undefined;
 }
 
-/** Check current entries, or also those that could become relative before a later launch. */
-export function hasRepositoryRelativeSkills(
-  env: SkillEnvironment,
-  cwd: string,
-  agentDir: string,
-  { includePotential = false }: { includePotential?: boolean } = {},
-): boolean {
-  let config: JsonRecord | undefined;
+/**
+ * True when the repository configuration for `cwd` has an enabled entry that resolves inside the checkout.
+ *
+ * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
+ * An unreadable configuration counts as none here: loading reports it and skips its entries.
+ */
+export function hasRepositoryRelativeSkills(env: SkillEnvironment, cwd: string, agentDir: string): boolean {
+  let config: JsonRecord;
   try {
     config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
   } catch {
-    config = undefined;
+    return false;
   }
-  if (config !== undefined && Object.keys(config).length === 0) return false;
+  if (Object.keys(config).length === 0) return false;
   const key = resolveRepoKey(env, cwd);
   if (!key) return false;
-  // An unreadable configuration may hold relative entries, and a saved trust decision would outlive its repair.
-  if (config === undefined) return includePotential;
   return enabledEntries(config[key]).some((entry) => {
     const source = sourceOf(entry);
     if (!source?.trim() || !looksLikePath(source)) return false;
-    const literal = isLiteralEntry(entry);
-    // A saved trust decision outlives the environment used for this reload.
-    if (
-      includePotential &&
-      !literal &&
-      source.search(environmentVariableReference) >= 0 &&
-      !isAnchoredPath(env, source.trim())
-    )
-      return true;
-    const expanded = expandSavedPath(env, source, literal);
+    const expanded = expandSavedPath(env, source, isLiteralEntry(entry));
     return expanded !== "" && !isAnchoredPath(env, expanded);
   });
 }
@@ -1372,8 +1362,12 @@ async function resolveSkillSource(
 ): Promise<{ normalized: string; resolved: string | undefined }> {
   if (looksLikePath(source)) {
     const resolvedPath = resolveSkillPath(env, source, options.cwd);
-    const exists = !expandsToEmptyPath(env, source) && env.fs.existsSync(resolvedPath);
-    return { normalized: resolvedPath, resolved: exists ? resolvedPath : undefined };
+    if (!env.fs.existsSync(resolvedPath)) return { normalized: resolvedPath, resolved: undefined };
+    // Preserve the concrete path validation error for spellings that Pi would trim.
+    if (!skillLoadPathIssue(resolvedPath) && !containsSkills(env, resolvedPath, options)) {
+      throw new Error(`No loadable skill found at ${source}.`);
+    }
+    return { normalized: resolvedPath, resolved: resolvedPath };
   }
   const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
 
@@ -1733,8 +1727,6 @@ export type ActiveSkillPathsContext = {
   cwd: string;
   agentDir: string;
   settingsManager?: SettingsManagerLike;
-  /** The host found no trust-requiring resources when the session began; new repository paths still need trust. */
-  projectTrustIsImplicit?: boolean;
   /** Package resources already resolved by the resource loader for its current reload. */
   resolvedSkillResources?: readonly ResolvedSkillResource[];
   resolveResourcePath: (path: string) => string;
@@ -1781,9 +1773,7 @@ export async function resolveActiveSkillPaths(
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
   const requiresTrust = ({ source, scope, literal }: ActiveSkillEntry): boolean =>
-    scope === "repo" &&
-    isCheckoutRelativeSkill(env, source, literal) &&
-    (context.projectTrustIsImplicit === true || !manager().isProjectTrusted());
+    scope === "repo" && isCheckoutRelativeSkill(env, source, literal) && !manager().isProjectTrusted();
   const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
     looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
   for (const entry of entries) {
@@ -1934,7 +1924,7 @@ function applySessionSkillChange(
   session: SessionSkillChange,
   context: InteractiveSkillsContext,
 ): string | undefined {
-  const { cwd, agentDir, additionalSkillPaths, resolveResourcePath } = context;
+  const { additionalSkillPaths, resolveResourcePath } = context;
   if (!additionalSkillPaths) {
     context.showError("Session skill activation is unavailable for this resource loader.");
     return undefined;
@@ -1958,24 +1948,66 @@ function applySessionSkillChange(
     context.showError(`Invalid file URL: ${session.source}`);
     return undefined;
   }
-  const skillPaths = pathSource
-    ? []
-    : env
-        .loadSkills({ cwd, agentDir, skillPaths: additionalSkillPaths, includeDefaults: false })
-        .skills.filter((skill) => skill.name === session.source)
-        .map((skill) => skill.filePath);
-  const direct = (path: string): boolean => path === normalized || skillPaths.includes(path);
-  // A bare name added as a local path stays removable by that name after the path is deleted, but only when
-  // nothing matches it directly.
-  const localPath = pathSource ? undefined : env.resolvePath(session.source, cwd, { trim: true });
-  const matches = additionalSkillPaths.some(direct) ? direct : (path: string): boolean => path === localPath;
-  if (!additionalSkillPaths.some(matches)) {
+  const retained = pathSource
+    ? withoutPath(env, additionalSkillPaths, normalized)
+    : withoutNamedSkill(env, session.source, context);
+  if (retained === undefined) {
     context.showError(`Skill is not enabled for this session: ${session.source}`);
     return undefined;
   }
-  const retained = additionalSkillPaths.filter((path) => !matches(path));
   additionalSkillPaths.splice(0, additionalSkillPaths.length, ...retained);
   return `Disabled ${normalized} for this session.`;
+}
+
+/**
+ * The session list without the skill called `name`, recovered from the paths already enabled.
+ *
+ * An entry that provides the skill is replaced by the other skills it contributes when the whole list loads, so
+ * removing one skill from a directory activation leaves that directory's other skills enabled, and the candidates
+ * that won Pi's precedence still win after the split. A bare name added as a local path stays removable by that
+ * name after the path is deleted, but only when no enabled entry provides the skill, and only that exact entry.
+ * Returns `undefined` when nothing matches.
+ */
+function withoutNamedSkill(
+  env: SkillEnvironment,
+  name: string,
+  context: InteractiveSkillsContext,
+): string[] | undefined {
+  const { cwd, agentDir } = context;
+  const entries = context.additionalSkillPaths ?? [];
+  const load = (skillPaths: string[]): CatalogSkill[] =>
+    env.loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills;
+  const provides = entries.map((entry) => entry === name || load([entry]).some((skill) => skill.name === name));
+  if (!provides.includes(true)) return withoutEntry(entries, env.resolvePath(name, cwd, { trim: true }));
+  const kept = load(entries).filter((skill) => skill.name !== name);
+  // Compare against the entry as Pi reads it, so spelling differences such as surrounding whitespace do not
+  // drop the entry's other skills.
+  const replacement = (entry: string): string[] => {
+    const root = env.resolvePath(entry, cwd, { trim: true });
+    return kept.filter((skill) => isLexicallyInside(env, root, skill.filePath)).map((skill) => skill.filePath);
+  };
+  return [...new Set(entries.flatMap((entry, index) => (provides[index] ? replacement(entry) : [entry])))];
+}
+
+/** `entries` without exactly `path`, or `undefined` when it is not there. */
+function withoutEntry(entries: string[], path: string): string[] | undefined {
+  return entries.includes(path) ? entries.filter((entry) => entry !== path) : undefined;
+}
+
+/**
+ * `entries` without `path` and anything enabled beneath it, or `undefined` when none is there.
+ *
+ * Removing a directory also removes the skill files a name-based removal split it into.
+ */
+function withoutPath(env: SkillEnvironment, entries: string[], path: string): string[] | undefined {
+  const retained = entries.filter((entry) => !isLexicallyInside(env, path, entry));
+  return retained.length === entries.length ? undefined : retained;
+}
+
+/** True when `path` is `root` or below it, compared as spelled; symlinks are not followed. */
+function isLexicallyInside(env: SkillEnvironment, root: string, path: string): boolean {
+  const relative = env.path.relative(root, path);
+  return !(relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative));
 }
 
 /** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */
