@@ -201,7 +201,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
    */
   let clearedHold: { key: string; hold: Cooldown } | undefined;
   let pendingFloor: Tier | undefined;
-  let pendingManualFloor: Tier | undefined;
+  let pendingManualFloor: { tier: Tier; taskId: string } | undefined;
   let last: LastDecision | undefined;
   const processedFailures = new Set<number>();
   const failureCounts = new Map<string, { count: number; editSince: boolean }>();
@@ -450,7 +450,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       return;
     }
     const shadow = mode() === "shadow";
-    const pending = settings.pin.tier ? undefined : pendingManualFloor;
+    const pending = settings.pin.tier ? undefined : pendingManualFloor?.tier;
     if (!last) {
       const floor = pending ? ` (floor:${pending})` : "";
       ctx.ui.setStatus(STATUS_KEY, `router ${mode()}${floor}`);
@@ -475,19 +475,26 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   function mergePendingFloors(
     lease: Lease | undefined,
     failure: Tier | undefined,
-    manual: Tier | undefined,
+    manual: { tier: Tier; taskId: string } | undefined,
   ): Lease | undefined {
-    if (!lease || (!failure && !manual)) return lease;
+    const manualTier = lease && manual?.taskId === lease.taskId ? manual.tier : undefined;
+    if (!lease || (!failure && !manualTier)) return lease;
     return {
       ...lease,
       ...(failure ? { failureFloor: maxTier(lease.failureFloor ?? "micro", failure) } : {}),
-      ...(manual ? { manualFloor: maxTier(lease.manualFloor ?? "micro", manual) } : {}),
+      ...(manualTier ? { manualFloor: maxTier(lease.manualFloor ?? "micro", manualTier) } : {}),
     };
   }
 
-  function clearConsumedFloors(failure: Tier | undefined, manual: Tier | undefined): void {
+  function clearConsumedFloors(
+    failure: Tier | undefined,
+    manual: { tier: Tier; taskId: string } | undefined,
+    nextTaskId: string,
+  ): void {
     if (pendingFloor === failure) pendingFloor = undefined;
-    if (pendingManualFloor === manual) pendingManualFloor = undefined;
+    if (pendingManualFloor === manual || (pendingManualFloor && pendingManualFloor.taskId !== nextTaskId)) {
+      pendingManualFloor = undefined;
+    }
   }
 
   async function routeUser(
@@ -544,7 +551,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const target = currentMode === "active" ? decision.route : config.baseline;
     const resolved = resolve(ctx, target, request.previous);
     if (!steering && pendingBoundary === boundary) pendingBoundary = undefined;
-    clearConsumedFloors(failure, manual);
+    clearConsumedFloors(failure, manual, decision.lease.taskId);
     dispatch(resolved.route);
     if (decision.lease.taskId !== lease?.taskId) failureCounts.clear();
     last = {
@@ -903,7 +910,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   }
 
   function statusText(ctx: ExtensionContext): string {
-    const floor = settings.pin.tier ? undefined : (pendingManualFloor ?? activeTaskLease(ctx)?.manualFloor);
+    const floor = settings.pin.tier ? undefined : (pendingManualFloor?.tier ?? activeTaskLease(ctx)?.manualFloor);
     const lines = [
       `mode: ${mode()}${settings.mode ? " (session)" : ""}  pin: ${
         settings.pin.tier ?? "auto"
@@ -957,13 +964,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       maxTier(lease.tier, lease.manualFloor ?? "micro"),
       maxTier(lease.failureFloor ?? "micro", pendingFloor ?? "micro"),
     );
-    const currentTier = pendingManualFloor ? maxTier(baseTier, pendingManualFloor) : baseTier;
+    const pendingManual = pendingManualFloor?.taskId === lease.taskId ? pendingManualFloor.tier : undefined;
+    const currentTier = pendingManual ? maxTier(baseTier, pendingManual) : baseTier;
     const next = nextTierUp(currentTier);
     if (next === currentTier) {
       ctx.ui.notify(`Already at the maximum tier (${currentTier})`, "error");
       return;
     }
-    pendingManualFloor = next;
+    pendingManualFloor = { tier: next, taskId: lease.taskId };
     setStatus(ctx);
     ctx.ui.notify(`Escalated task tier from ${currentTier} to ${next}`, "info");
     await emit(

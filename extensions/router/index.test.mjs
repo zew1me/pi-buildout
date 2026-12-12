@@ -1634,6 +1634,58 @@ describe("router extension", () => {
     assert.equal(afterReset.state.lease.manualFloor, undefined);
     assert.notEqual(afterReset.state.lease.taskId, escalated.state.lease.taskId);
   });
+
+  it("drops an in-flight /route escalate if the concurrent classification starts a new task", async () => {
+    const h = harness();
+    /** @type {((value: any) => void) | undefined} */
+    let resolveClassify;
+    let mode = "first";
+    h.ctx.modelRegistry.classify = async () => {
+      if (mode === "first") {
+        return {
+          stopReason: "stop",
+          answers: {
+            intent: answer("answer"),
+            horizon: answer("one_reply"),
+            risk: answer("low"),
+            continuity: answer("same"),
+          },
+        };
+      }
+      return await new Promise((resolve) => {
+        resolveClassify = resolve;
+      });
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("what is this?") });
+    assert.equal(first.state.lease.tier, "micro");
+
+    // Start routing a turn that awaits classification; /route escalate runs concurrently for task 1.
+    mode = "deferred";
+    const pendingRoute = h.route({ reason: "user", state: first.state, messages: h.user("unrelated new question") });
+    await eventually(() => assert.ok(resolveClassify));
+    await h.command().handler("escalate", h.ctx);
+    assert.match(h.status.router ?? "", /floor:low/);
+
+    // Classification starts a new task: task 1's in-flight manual escalation must not carry over.
+    resolveClassify?.({
+      stopReason: "stop",
+      answers: {
+        intent: answer("answer"),
+        horizon: answer("one_reply"),
+        risk: answer("low"),
+        continuity: answer("new"),
+      },
+    });
+    const nextTask = await pendingRoute;
+    assert.notEqual(nextTask.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(nextTask.state.lease.manualFloor, undefined);
+    assert.doesNotMatch(h.status.router ?? "", /floor:/);
+
+    const continued = await h.route({ reason: "user", state: nextTask.state, messages: h.user("go ahead") });
+    assert.equal(continued.state.lease.tier, "micro");
+    assert.equal(continued.state.lease.manualFloor, undefined);
+  });
 });
 
 describe("Pi contract canary", () => {
