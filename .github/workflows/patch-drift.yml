@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["1.6.0"]
+        version: ["1.6.0", "1.9.0", "1.9.1"]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -59,14 +59,12 @@ jobs:
       - name: Regenerate Pi ${{ matrix.version }} patch and compare against committed artifacts
         run:
           node scripts/build-pi-patch.mjs --version "${{ matrix.version }}" --check --work-dir "$RUNNER_TEMP/pi-patch"
-      - name: Install isolated Pi 1.6.0 runtime fixture
-        if: matrix.version == '1.6.0'
+      - name: Install isolated Pi ${{ matrix.version }} runtime fixture
         run: >-
           npm install --prefix "$RUNNER_TEMP/pi-skills-test" --ignore-scripts --no-audit --no-fund
-          "$RUNNER_TEMP/pi-patch/cache/pi-coding-agent-1.6.0.tgz"
-      - name: Smoke-test the installed Pi 1.6.0 patch, including CLI and RPC entrypoints
-        if: matrix.version == '1.6.0'
+          "$RUNNER_TEMP/pi-patch/cache/pi-coding-agent-${{ matrix.version }}.tgz"
+      - name: Smoke-test the installed Pi ${{ matrix.version }} patch, including CLI and RPC entrypoints
         env:
-          PI_SKILLS_TEST_VERSION: "1.6.0"
+          PI_SKILLS_TEST_VERSION: ${{ matrix.version }}
           PI_SKILLS_TEST_PACKAGE_DIR: ${{ runner.temp }}/pi-skills-test/node_modules/@earendil-works/pi-coding-agent
         run: node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs

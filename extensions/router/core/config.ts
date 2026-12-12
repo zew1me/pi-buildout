@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { ARCHETYPES, DEFAULT_ARCHETYPE_POLICIES } from "./archetype.ts";
 import type { Archetype, ArchetypePolicy } from "./archetype.ts";
+import { loadCostWeights } from "./cost-weights.ts";
+import type { CostWeights } from "./cost-weights.ts";
 import { defaultRoutes } from "./model-policy.ts";
 import { isEffort, isForbiddenRoute, isRouterMode, isTier } from "./types.ts";
 import type { Effort, IntelligenceRange, RouteRef, RouterMode, Tier } from "./types.ts";
@@ -12,6 +14,14 @@ export const QUOTA_WINDOW_MS: Readonly<Record<QuotaWindow, number>> = {
   week: 7 * 86_400_000,
   month: 30 * 86_400_000,
 };
+
+/**
+ * Who serves a provider's models. A `direct` provider is the model maker's own subscription or API (OpenAI, Anthropic
+ * through Claude Code, Google through Antigravity); a `reseller` serves other makers' models through its own gateway
+ * (OpenCode, OpenCode Go). Candidates that score exactly equal prefer `direct`.
+ */
+export type ProviderKind = "direct" | "reseller";
+const PROVIDER_KINDS: readonly ProviderKind[] = ["direct", "reseller"];
 
 type QuotaGroupConfig = {
   providers: string[];
@@ -31,6 +41,8 @@ export type RouterConfig = {
   tiers: Record<Tier, RouteRef[]>;
   archetypes: Record<Archetype, ArchetypePolicy>;
   quotaGroups: Record<string, QuotaGroupConfig>;
+  /** Provider kind for tie-breaking; a provider not listed has no preference either way. */
+  providerKinds: Record<string, ProviderKind>;
   /** Relative request cost per `provider/model` (OpenCode Go "relative request allowance"). */
   modelWeights: Record<string, number>;
   classifiers: ClassifierStage[];
@@ -44,6 +56,17 @@ export type RouterConfig = {
   warmCacheMs: number;
   /** Requests over which a switch must pay back its cold-cache cost. */
   switchHorizon: number;
+  /** Minimum interval between native Go usage refreshes; zero disables polling. */
+  openCodeUsagePollMs: number;
+  /** Minimum interval between ChatGPT/Codex subscription usage refreshes; zero disables polling. */
+  codexUsagePollMs: number;
+  /** Band-relative cost weights per archetype; the newest committed snapshot by default. */
+  costWeights: CostWeights;
+  /**
+   * Within an archetype band a weighted route scores `weight ** costExponent` instead of its position. An archetype's
+   * own `costExponent` overrides it; 0 here turns cost scoring off everywhere.
+   */
+  costExponent: number;
   /** JSONL decision log; empty string disables it. */
   telemetryPath: string;
 };
@@ -63,6 +86,17 @@ export const DEFAULT_CONFIG: RouterConfig = {
     opencode: { providers: ["opencode"], budgets: {} },
     "openai-codex": { providers: ["openai-codex"], budgets: {} },
     "openai-api": { providers: ["openai"], budgets: {} },
+    // Attribute usage only; budgets and native usage polling are separate work (#134-#137).
+    "claude-bridge": { providers: ["claude-bridge"], budgets: {} },
+    antigravity: { providers: ["antigravity"], budgets: {} },
+  },
+  providerKinds: {
+    "openai-codex": "direct",
+    openai: "direct",
+    "claude-bridge": "direct",
+    antigravity: "direct",
+    "opencode-go": "reseller",
+    opencode: "reseller",
   },
   modelWeights: {},
   classifiers: [
@@ -77,6 +111,10 @@ export const DEFAULT_CONFIG: RouterConfig = {
   downgradeStreak: 2,
   warmCacheMs: 5 * 60_000,
   switchHorizon: 5,
+  openCodeUsagePollMs: 60_000,
+  codexUsagePollMs: 60_000,
+  costWeights: loadCostWeights().weights,
+  costExponent: 0.15,
   telemetryPath: "",
 };
 
@@ -154,6 +192,13 @@ function parseIntelligenceRange(value: unknown): IntelligenceRange | undefined {
   return min !== undefined && max !== undefined && min <= max ? [min, max] : undefined;
 }
 
+/** A cost exponent >= 0, or undefined (with a warning when one was given but invalid). */
+function parseCostExponent(value: unknown, warn: Warn, where: string): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (value !== undefined) warn(`${where} needs a costExponent >= 0`);
+  return undefined;
+}
+
 function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void {
   if (!isObject(value)) {
     warn("archetypes must be an object");
@@ -175,10 +220,13 @@ function applyArchetypes(config: RouterConfig, value: unknown, warn: Warn): void
       warn(`archetype ${name} needs an ascending intelligenceRange of two positive scores`);
     }
     const intelligenceRange = range ?? config.archetypes[archetype].intelligenceRange;
+    const costExponent =
+      parseCostExponent(policy.costExponent, warn, `archetype ${name}`) ?? config.archetypes[archetype].costExponent;
     config.archetypes[archetype] = {
       tier: policy.tier,
       effort: policy.effort,
       ...(intelligenceRange ? { intelligenceRange } : {}),
+      ...(costExponent === undefined ? {} : { costExponent }),
     };
   }
 }
@@ -234,6 +282,17 @@ function applyQuotaGroups(config: RouterConfig, value: unknown, warn: Warn): voi
   }
 }
 
+function applyProviderKinds(config: RouterConfig, value: unknown, warn: Warn): void {
+  if (!isObject(value)) {
+    warn("providerKinds must be an object");
+    return;
+  }
+  for (const [provider, kind] of Object.entries(value)) {
+    if (PROVIDER_KINDS.includes(kind as ProviderKind)) config.providerKinds[provider] = kind as ProviderKind;
+    else warn(`provider kind for ${provider} must be "direct" or "reseller"`);
+  }
+}
+
 function applyModelWeights(config: RouterConfig, value: unknown, warn: Warn): void {
   if (!isObject(value)) {
     warn("modelWeights must be an object");
@@ -268,6 +327,14 @@ function positiveSetting(
   };
 }
 
+function pollSetting(key: "openCodeUsagePollMs" | "codexUsagePollMs"): Applier {
+  return (config, value, warn) => {
+    if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
+      config[key] = value;
+    } else warn(`${key} must be 0 or an integer of at least 10000`);
+  };
+}
+
 const APPLIERS: Record<string, Applier> = {
   mode: (config, value, warn) => {
     if (isRouterMode(value)) config.mode = value;
@@ -281,6 +348,7 @@ const APPLIERS: Record<string, Applier> = {
   tiers: applyTiers,
   archetypes: applyArchetypes,
   quotaGroups: applyQuotaGroups,
+  providerKinds: applyProviderKinds,
   modelWeights: applyModelWeights,
   classifiers: applyClassifiers,
   classifierStageTimeoutMs: positiveSetting("classifierStageTimeoutMs"),
@@ -288,6 +356,11 @@ const APPLIERS: Record<string, Applier> = {
   warmCacheMs: positiveSetting("warmCacheMs"),
   switchHorizon: positiveSetting("switchHorizon"),
   downgradeStreak: positiveSetting("downgradeStreak"),
+  openCodeUsagePollMs: pollSetting("openCodeUsagePollMs"),
+  codexUsagePollMs: pollSetting("codexUsagePollMs"),
+  costExponent: (config, value, warn) => {
+    config.costExponent = parseCostExponent(value ?? Number.NaN, warn, "global setting") ?? config.costExponent;
+  },
   minConfidence: (config, value, warn) => {
     if (typeof value === "number" && value >= 0 && value <= 1) config.minConfidence = value;
     else warn("minConfidence must be between 0 and 1");
@@ -312,6 +385,7 @@ export function mergeConfigLayer(
     tiers: { ...base.tiers },
     archetypes: { ...base.archetypes },
     quotaGroups: { ...base.quotaGroups },
+    providerKinds: { ...base.providerKinds },
     modelWeights: { ...base.modelWeights },
   };
   const warn: Warn = (message) => {

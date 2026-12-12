@@ -60,15 +60,62 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
-## Artificial Analysis credential check
+## Artificial Analysis credential check and cost weights
 
 - Source: [`nigel-upstart/pi-buildout`](https://github.com/nigel-upstart/pi-buildout), MIT.
 - Revision reviewed:
   [`302ead7`](https://github.com/nigel-upstart/pi-buildout/commit/302ead7b293367753e90e8e9d60d59cf2d8dfc93).
 
 The fork's standalone router evidence scripts were reviewed for CLI conventions only. No fork code, endpoint probes,
-benchmark data, or evidence-generation logic was adopted. The credential check uses this repository's existing Node CLI
-conventions and does not call [Artificial Analysis](https://artificialanalysis.ai).
+benchmark data, or evidence-generation logic was adopted.
+
+- Data source: [Artificial Analysis](https://artificialanalysis.ai) Data API V2, free tier,
+  `GET https://artificialanalysis.ai/api/v2/language/models/free`, documented at
+  <https://artificialanalysis.ai/data-api/docs> (reviewed 2026-12-06, Intelligence Index version 5).
+- Terms: free-tier data is for internal use with attribution
+  ([Terms of Use](https://artificialanalysis.ai/terms-of-use)).
+
+`scripts/fetch-artificial-analysis-costs.mjs` reads
+`artificial_analysis_intelligence_index_cost.cost_per_task.total_cost` and the intelligence index. The integer
+Intelligence Index score of each built-in route is committed as its `relativeIntelligence` in
+`extensions/router/core/model-policy.ts`; the script warns when a score drifts. The committed
+`extensions/router/data/cost-weights/*.json` files contain only weights derived from cost per task: normalized within
+each archetype band and rounded to powers of two. The router (`core/cost-weights.ts`, `rankTier` in `core/decide.ts`)
+applies them as a base score before the quota multiplier inside each archetype band. No absolute cost values (only
+coarse power-of-two ratios within each band), pricing, performance or benchmark fields are committed or used. No
+Artificial Analysis code or client library was used.
+
+## OpenCode Go usage polling
+
+- Source: [OpenCode Go API documentation](https://opencode.ai/docs/console/go/#usage), reviewed November 2026;
+  documentation license not verified. Used the published endpoint, bearer authentication, and three-meter response
+  contract. The Console MCP `get_usage` schema was reviewed but not adopted because it reports spend rather than Go
+  allowance. No OpenCode code or documentation text was copied.
+- Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
+  bundled model registry, provider composer, and built-in Go provider were reviewed for auth precedence and safe
+  metadata reads. Both model-level and provider-only request auth can resolve synchronous `!command` headers. The poller
+  requires explicit opt-in and uses Pi's auth-status metadata with the native `OPENCODE_API_KEY` or the plain Go API key
+  in Pi's `auth.json`. The stored credential path and record format were verified against Pi's auth storage; no
+  resolver, lock-management, or OAuth code was adopted, and no custom headers are forwarded. The complete GPT-6 Luna
+  entry from `pi-ai` 1.6.0's `dist/providers/data/opencode-go.json` is copied as a frozen regression fixture in
+  `opencode-usage.test.mjs`; no other Pi catalog data or implementation code was copied.
+
+## ChatGPT/Codex subscription usage polling
+
+- Source: the Codex CLI's own `GET https://chatgpt.com/backend-api/wham/usage` call, which OpenAI does not document. The
+  request and response contract (bearer token plus `ChatGPT-Account-Id`; `rate_limit.primary_window` and
+  `secondary_window` with `used_percent` and `reset_at`; `allowed` and `limit_reached`; a window that may be `null`
+  depending on plan) was learned from three community write-ups, none of which was copied, and checked against one real
+  response from the maintainer's account:
+  [monperrus's unofficial reference gist](https://gist.github.com/monperrus/21dc7d85ea518dc2a66606006d356b5b) (license
+  not stated), [steipete/CodexBar `docs/codex.md`](https://github.com/steipete/codexbar/blob/main/docs/codex.md) (MIT,
+  revision not pinned) and [PaceBar's Codex notes](https://pacebar.io/docs/providers/codex) (license not verified).
+  Conceptual inspiration only; no code or documentation text was copied, and the token-refresh flow they describe was
+  intentionally not adopted: the router never refreshes or writes the login, and only forwards a non-expired access
+  token that Pi has already stored.
+- Source: [Pi 1.6.0](https://github.com/earendil-works/pi/tree/faac585884ae2c013a6b1400f3e9e77f10b34bac) (MIT). The
+  stored `openai-codex` OAuth record shape (`access`, `expires`, `accountId`) in `auth.json` was verified against a
+  local Pi installation. No Pi code was copied.
 
 ## Published-package skills smoke tests
 
@@ -270,6 +317,37 @@ this repository's shared skill management (including directory scope) and CLI/RP
 edits to upstream runtime files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading policy, or
 rebuild its bundled chunks.
 
+## Pi 1.9.0 and 1.9.1 `/skills` runtime patches
+
+- Sources: `@earendil-works/pi-coding-agent@1.9.0` and `@earendil-works/pi-coding-agent@1.9.1` (MIT)
+- Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
+- Upstream revisions reviewed: `1a6ac0bd5f435e21e35f1f9314ac24765664820d` (`v1.9.0`) and
+  `85d8aa1104042064da11f68c1f77cbd931dbb769` (`v1.9.1`)
+- Inputs: each release's source archive verified against its published `SHA256SUMS`; npm tarballs pinned by SHA-256 and
+  registry integrity
+- Ported from: `nigel-upstart/pi-buildout`, <https://github.com/nigel-upstart/pi-buildout>, at
+  `2a2b37bfef84bf83a1d4db63cfcd435ded58598d` (PR #198, which builds on that fork's Pi 1.7.0 and 1.8.0 ports in #176 and
+  #192); MIT (Copyright 2026 Nigel Stuke)
+
+The 1.9.0 and 1.9.1 integration patches are modified code from the fork: their edits to Pi's loader, project trust
+resolver, command registration, CLI and TUI dispatch, and skills guide are copied unchanged, and those edits are in turn
+modified Pi 1.9.x source. They count checkout-relative repository activations as trust-requiring resources, keep
+implicitly granted trust from activating them, refuse to save implicit trust on reload when a repository activation is
+or could later become checkout-relative, and bind interactive `/skills` results to the issuing session. The CLI/RPC
+wrappers are the existing replacements from this repository.
+
+The fork applies its 1.7.0+ skill-management changes as a version-local diff to the copied overlay inside each
+integration patch. This port instead moves that logic into the shared `pi-overlay/skill-management-core.ts` and
+`skill-management.ts`, with the same behavior (literal saved paths, empty- and invalid-path diagnostics, exact-spelling
+removal of unresolvable entries, `hasRepositoryRelativeSkills`, `projectTrustIsImplicit`, and `isCurrentSession`),
+refactored to pass this repository's lint and complexity gates and covered by new unit tests. The 1.9-only inputs are
+optional, so Pi 1.6.0 builds from the same overlay and gains the saved-path handling through a `pre-literal-paths`
+upgrade migration. Not adopted from the fork: its Pi 1.7.0 and 1.8.0 patches, its narrower project-trust resolution for
+`pi skills add` (`commandNeedsProjectTrust`), its retry of a relative repository removal against the checkout root (this
+repository resolves relative operands against the working directory), its multi-version test harness and release
+packaging changes, and its other extensions. The reload trust guard is wired only into the 1.9.x integrations. The
+repository's MIT `LICENSE` now also carries Pi's copyright notices for the Pi-derived patches.
+
 ## Pi `/skills` TypeScript overlay
 
 - Source: `@earendil-works/pi-coding-agent@1.0.3`, `@earendil-works/pi-coding-agent@1.0.4`,
@@ -304,17 +382,17 @@ Pi's existing `proper-lockfile` dependency; no new upstream dependency is introd
 
 `pi-overlay/versions/<version>/integration.patch` is a modified-code patch against Pi's MIT-licensed TypeScript sources:
 `src/core/resource-loader.ts`, `src/core/slash-commands.ts`, `src/main.ts`, `src/modes/interactive/interactive-mode.ts`,
-and `docs/skills.md`. Its unchanged context and modified lines derive from the MIT-licensed Pi package. Directory scope
-is original overlay logic; it reuses Pi's existing path order and `loadSkills` behavior (first name wins and symlink
-aliases of an already-loaded skill are skipped). In the retained releases, Pi's `src/main.ts` passes `--skill` as
-`additionalSkillPaths`; the overlay preserves upstream's placement of those paths after the primary list. It does not
-adopt a new collision policy or copy the loader implementation. Pi 1.6.0 (`faac585884ae2c013a6b1400f3e9e77f10b34bac`,
-MIT) also confirms the boundary used for session activation: `additionalSkillPaths` accepts already resolved paths, and
-ordinary resource paths use Pi's existing `resolvePath`. The overlay passes the validated path without adding another
-expansion step or copying the upstream resolver. Pi 1.6.0's `src/core/skills.ts` checks `.md` on the supplied path for
-individual files, even after following a symlink for `stat`. The overlay keeps that spelling when a canonical spelling
-would lose the suffix, and prevents an unusable persisted spelling from shadowing it in Pi's canonical path merge. It
-does not copy the skill-loading or path-merge code.
+`docs/skills.md`, and, from Pi 1.9.0, `src/core/project-trust.ts`. Its unchanged context and modified lines derive from
+the MIT-licensed Pi package. Directory scope is original overlay logic; it reuses Pi's existing path order and
+`loadSkills` behavior (first name wins and symlink aliases of an already-loaded skill are skipped). In the retained
+releases, Pi's `src/main.ts` passes `--skill` as `additionalSkillPaths`; the overlay preserves upstream's placement of
+those paths after the primary list. It does not adopt a new collision policy or copy the loader implementation. Pi 1.6.0
+(`faac585884ae2c013a6b1400f3e9e77f10b34bac`, MIT) also confirms the boundary used for session activation:
+`additionalSkillPaths` accepts already resolved paths, and ordinary resource paths use Pi's existing `resolvePath`. The
+overlay passes the validated path without adding another expansion step or copying the upstream resolver. Pi 1.6.0's
+`src/core/skills.ts` checks `.md` on the supplied path for individual files, even after following a symlink for `stat`.
+The overlay keeps that spelling when a canonical spelling would lose the suffix, and prevents an unusable persisted
+spelling from shadowing it in Pi's canonical path merge. It does not copy the skill-loading or path-merge code.
 
 [CodeRabbit's review of `0e2e02d`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6312751971)
 identified two metadata-discovery cases: legacy trace lines before the worktree-required error, and a working directory

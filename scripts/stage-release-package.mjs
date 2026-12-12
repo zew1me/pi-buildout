@@ -1,5 +1,5 @@
 import { chmod, cp, mkdir, readdir, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -34,7 +34,8 @@ async function copyExtensionRuntime(extension) {
         await walk(child);
         continue;
       }
-      if (!entry.isFile() || !child.endsWith(".ts") || child.includes(".test.")) continue;
+      const runtimeData = child.startsWith(`data${sep}`) && child.endsWith(".json");
+      if (!entry.isFile() || !(child.endsWith(".ts") || runtimeData) || child.includes(".test.")) continue;
       await copy(join(base, child), join(destination, "extensions", extension, child));
     }
   }

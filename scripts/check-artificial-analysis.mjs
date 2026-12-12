@@ -1,21 +1,8 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { parseArgs, parseEnv } from "node:util";
+import { parseArgs } from "node:util";
+import { envFile, loadApiKey, missingApiKeyMessage } from "./artificial-analysis-key.mjs";
 
-const envFile = ".env.artificial-analysis";
 const usage = "Usage: node scripts/check-artificial-analysis.mjs [--help]";
-
-function loadApiKey() {
-  if (process.env.ARTIFICIAL_ANALYSIS_API_KEY !== undefined) return process.env.ARTIFICIAL_ANALYSIS_API_KEY;
-
-  try {
-    const contents = readFileSync(new URL(`../${envFile}`, import.meta.url), "utf8");
-    return parseEnv(contents).ARTIFICIAL_ANALYSIS_API_KEY;
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  }
-}
 
 function main() {
   let values;
@@ -41,9 +28,7 @@ function main() {
   }
 
   if (!apiKey?.trim()) {
-    console.error(
-      `check-artificial-analysis: ARTIFICIAL_ANALYSIS_API_KEY is not set. Add it to ${envFile} or export it.`,
-    );
+    console.error(`check-artificial-analysis: ${missingApiKeyMessage()}`);
     return 1;
   }
 

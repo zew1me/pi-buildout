@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
@@ -12,7 +11,7 @@ import { POLICY_VERSION } from "./classifier/questions.ts";
 import { nextTierUp } from "./core/archetype.ts";
 import { loadConfig, quotaGroupFor } from "./core/config.ts";
 import type { RouterConfig } from "./core/config.ts";
-import { decide, decideDirect, decideRetry } from "./core/decide.ts";
+import { bandCost, decide, decideDirect, decideRetry } from "./core/decide.ts";
 import type { Candidate, Decision } from "./core/decide.ts";
 import { classifyFailure, failureSignature } from "./core/fallback.ts";
 import { rulesFeatures } from "./core/features.ts";
@@ -20,28 +19,42 @@ import type { TaskFeatures } from "./core/features.ts";
 import { boundaryGate, normalizeRouterState } from "./core/lease.ts";
 import type { HardBoundary, Lease, RouterState } from "./core/lease.ts";
 import {
+  addUsage,
   applyCooldown,
   clearCooldowns,
   emptyQuotaState,
   groupCooldownKey,
-  normalizeQuotaState,
+  markProbe,
+  nextProbeAt,
   omitKeys,
   parseRateLimitUsedFraction,
   parseRetryAfterMs,
+  probeDue,
+  reconcileGroupHold,
   recordObservedFraction,
-  recordUsage,
+  usageEvent,
   usedFraction,
 } from "./core/quota.ts";
-import type { QuotaState } from "./core/quota.ts";
+import type { Cooldown, QuotaState } from "./core/quota.ts";
+import { quotaDiffEvents } from "./core/quota-ledger.ts";
+import type { QuotaEvent } from "./core/quota-ledger.ts";
 import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
-import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey } from "./core/types.ts";
+import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
+import type { CodexCredential } from "./codex-usage.ts";
+import { GoLogin } from "./go-login.ts";
+import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
+import { QuotaStore } from "./quota-store.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
+import type { Sample } from "./usage-poller.ts";
 
 export const ROUTER_PROVIDER = "router";
 export const ROUTER_MODEL_ID = "auto";
+const GO_PROVIDER = "opencode-go";
+const GO_KEY_ENV = "OPENCODE_API_KEY";
 const SETTINGS_ENTRY = "router-settings";
 const VIRTUAL_MODEL_STATE_ENTRY = "pi.virtual-model-state";
 const STATUS_KEY = "router";
@@ -52,6 +65,7 @@ export type RouterOptions = {
   agentDir?: string;
   env?: Record<string, string | undefined>;
   now?: () => number;
+  usageFetch?: typeof fetch;
 };
 
 type LastDecision = {
@@ -87,6 +101,10 @@ function storedRouterState(branch: readonly { type: string; customType?: string;
   return undefined;
 }
 
+function iso(at: number): string {
+  return new Date(at).toISOString();
+}
+
 function classifierKey(provider: string, modelId: string): string {
   return `classifier:${provider}/${modelId}`;
 }
@@ -105,12 +123,58 @@ function parseSettings(value: unknown): Settings | undefined {
   return settings;
 }
 
+/** How often an instance tries to fold the shared ledger and reloads it. */
+const QUOTA_REFRESH_MS = 15_000;
+
 export default function routerExtension(pi: ExtensionAPI, options: RouterOptions = {}) {
   const agentDir = options.agentDir ?? getAgentDir();
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
   const routerDir = join(agentDir, "router");
-  const quotaPath = join(routerDir, "quota.json");
+  const quotaStore = new QuotaStore({
+    dir: join(routerDir, "quota"),
+    legacyPath: join(routerDir, "quota.json"),
+    now,
+    // Routing reads `quota`; refresh it whenever the shared aggregate is read, not only when a refresh ends.
+    onLoad: () => {
+      quota = quotaStore.view();
+    },
+  });
+  const goUsage = new OpenCodeUsage({
+    now,
+    fetch: options.usageFetch ?? globalThis.fetch,
+    onAuthRejected: (key) => {
+      goLogin.reject(key);
+    },
+    onSample: (sample) => {
+      reconcileMeter(GO_PROVIDER, sample);
+    },
+  });
+  const goLogin = new GoLogin(agentDir, () => {
+    goUsage.stop();
+  });
+  const codexUsage = new CodexUsage({
+    now,
+    fetch: options.usageFetch ?? globalThis.fetch,
+    onAuthRejected: (credential) => {
+      codexLogin.reject(credential);
+    },
+    onSample: (sample) => {
+      reconcileMeter(CODEX_PROVIDER, sample);
+    },
+  });
+  // A file change is usually Pi rotating the same account's token. CodexLogin reloads in place so a still-valid
+  // sample is kept across the rewrite, while onReload reconciles account changes or logout immediately and
+  // onInvalidate still clears the sample on explicit stop or watcher failure.
+  const codexLogin = new CodexLogin(
+    agentDir,
+    () => {
+      codexUsage.stop();
+    },
+    () => {
+      codexUsage.fraction(codexLogin.current());
+    },
+  );
 
   let config: RouterConfig = loadConfig({
     globalPath: join(agentDir, "router.json"),
@@ -130,41 +194,72 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   /** Cache share of the last response, tied to the route that produced it. */
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
+  /**
+   * The group hold the last request's 2xx status cleared. A stream can still fail after its status, and a failure
+   * from that same request re-holds the group from this hold, keeping its streak, start and probe count. Every new
+   * request (dispatch, continuation or direct) drops it, so a later request's failure starts a fresh hold.
+   */
+  let clearedHold: { key: string; hold: Cooldown } | undefined;
   let pendingFloor: Tier | undefined;
   let last: LastDecision | undefined;
   const processedFailures = new Set<number>();
   const failureCounts = new Map<string, { count: number; editSince: boolean }>();
-  let saveTimer: NodeJS.Timeout | undefined;
+  let refreshTimer: NodeJS.Timeout | undefined;
 
   const mode = (): RouterMode => settings.mode ?? config.mode;
 
-  function loadQuota(): void {
-    // Write a pending debounced save first, so a reload never discards unsaved usage or cooldowns.
-    if (saveTimer) saveQuotaNow();
-    try {
-      quota = existsSync(quotaPath)
-        ? normalizeQuotaState(JSON.parse(readFileSync(quotaPath, "utf8")))
-        : emptyQuotaState();
-    } catch {
-      quota = emptyQuotaState();
-    }
+  // The ledger is shared by every Pi process on this machine and is an approximation. Routing reads only
+  // `quota`, in memory. Local changes are journaled in the background; a refresh folds every instance's
+  // journal when no other instance holds the lease, then reloads. File failures are silent.
+
+  /** Applies a local change and journals it: `usage` events plus whatever cooldowns and observations changed. */
+  function updateQuota(next: QuotaState, usage: readonly QuotaEvent[] = []): void {
+    quotaStore.record([...usage, ...quotaDiffEvents(quota, next, now())]);
+    quota = next;
   }
 
-  function saveQuotaNow(): void {
-    clearTimeout(saveTimer);
-    saveTimer = undefined;
-    try {
-      mkdirSync(dirname(quotaPath), { recursive: true });
-      writeFileSync(quotaPath, JSON.stringify(quota), "utf8");
-    } catch {
-      // The ledger is an approximation; losing one write only loses accuracy.
-    }
+  /**
+   * A fresh native meter reading is the only signal besides a probe that can lift a group hold early: room clears
+   * the hold, exhaustion moves its end to when the exhausted windows reset.
+   */
+  function reconcileMeter(provider: string, sample: Sample): void {
+    const key = groupCooldownKey(quotaGroupFor(config, provider));
+    const meter = {
+      fraction: sample.fraction,
+      requestedAt: sample.requestedAt,
+      ...(sample.exhaustedUntil === undefined ? {} : { exhaustedUntil: sample.exhaustedUntil }),
+    };
+    for (const step of reconcileGroupHold(quota, key, meter, now())) updateQuota(step);
   }
 
-  function saveQuota(): void {
-    if (saveTimer) return;
-    saveTimer = setTimeout(saveQuotaNow, 1_000);
-    saveTimer.unref();
+  /**
+   * Records the route a request goes to. If it lies in a held group whose probe is due, the request is the probe:
+   * the marker is journaled so this and other instances hold the group for the next, doubled interval. Success then
+   * clears the hold in `after_provider_response`; failure re-holds it in `recordFailure`.
+   */
+  function dispatch(route: RouteRef): void {
+    lastDispatched = route;
+    clearedHold = undefined;
+    const key = groupCooldownKey(quotaGroupFor(config, route.provider));
+    const hold = quota.cooldowns[key];
+    if (hold && probeDue(hold, now())) updateQuota(markProbe(quota, key, now()));
+  }
+
+  async function refreshQuota(): Promise<void> {
+    await quotaStore.refresh();
+    quota = quotaStore.view();
+  }
+
+  /**
+   * Starts refreshing in the background; routing never waits for it. The first refresh loads the shared
+   * aggregate before folding, so usage from earlier processes usually arrives within milliseconds, but a turn
+   * routed before then sees only this instance's own events.
+   */
+  function startQuotaRefresh(): void {
+    clearInterval(refreshTimer);
+    void refreshQuota();
+    refreshTimer = setInterval(() => void refreshQuota(), QUOTA_REFRESH_MS);
+    refreshTimer.unref();
   }
 
   async function emit(event: Omit<RouterEvent, "v" | "ts">, ctx?: ExtensionContext): Promise<void> {
@@ -194,19 +289,17 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       },
       onFailure: (provider, modelId, errorMessage) => {
         const failure = classifyFailure(errorMessage);
-        quota = applyCooldown(quota, classifierKey(provider, modelId), {
-          now: now(),
-          reason: `classifier ${failure.kind}`,
-          initialStep: failure.initialStep,
-        });
-        saveQuota();
+        updateQuota(
+          applyCooldown(quota, classifierKey(provider, modelId), {
+            now: now(),
+            reason: `classifier ${failure.kind}`,
+            initialStep: failure.initialStep,
+          }),
+        );
       },
       onSuccess: (provider, modelId) => {
         const key = classifierKey(provider, modelId);
-        if (quota.cooldowns[key]) {
-          quota = { ...quota, cooldowns: omitKeys(quota.cooldowns, key) };
-          saveQuota();
-        }
+        if (quota.cooldowns[key]) updateQuota({ ...quota, cooldowns: omitKeys(quota.cooldowns, key) });
       },
       now,
     };
@@ -222,7 +315,90 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     });
   }
 
-  function candidatesFor(ctx: ExtensionContext, needsImage: boolean): Candidate[] {
+  function nativeGoAuth(ctx: ExtensionContext): "stored" | "environment" | undefined {
+    // Pi's status does not expose loaded header overrides. Require opt-in outside project config.
+    if (env.PI_ROUTER_OPENCODE_USAGE !== "1" || !isRouterModel(ctx.model) || config.openCodeUsagePollMs === 0) return;
+    const registry = ctx.modelRegistry;
+    const status = registry.getProviderAuthStatus(GO_PROVIDER);
+    if (!status.configured) return;
+    const source = status.source;
+    if (source !== "stored" && (source !== "environment" || status.label !== GO_KEY_ENV)) return;
+    // Neither the model nor provider-only Pi auth resolver is safe here: both can run
+    // configured header commands. Check metadata and use only the native environment value.
+    if (registry.getRegisteredProviderIds().includes(GO_PROVIDER)) return;
+    const providerBase = registry.getProvider(GO_PROVIDER)?.baseUrl;
+    if (providerBase !== undefined && !isNativeGoModel({ provider: GO_PROVIDER, baseUrl: providerBase })) return;
+    const native = TIERS.some((tier) =>
+      config.tiers[tier].some(
+        (route) => route.provider === GO_PROVIDER && isNativeGoModel(registry.find(GO_PROVIDER, route.modelId)),
+      ),
+    );
+    if (native) return source;
+  }
+
+  function nativeGoKey(ctx: ExtensionContext): string | undefined {
+    const source = nativeGoAuth(ctx);
+    if (source === "stored") return goLogin.key;
+    const key = source === "environment" ? env[GO_KEY_ENV] : undefined;
+    return key?.startsWith("!") ? undefined : key;
+  }
+
+  function refreshGoUsage(ctx: ExtensionContext, allowStored = true): void {
+    if (nativeGoAuth(ctx) === "stored") {
+      if (allowStored) {
+        const generation = sessionGeneration;
+        void goLogin.refresh().then(() => {
+          if (generation === sessionGeneration && nativeGoAuth(ctx) === "stored" && goLogin.key) {
+            void goUsage.refresh(config.openCodeUsagePollMs, goLogin.key);
+          }
+        });
+      }
+      return;
+    }
+    goLogin.stop();
+    void goUsage.refresh(config.openCodeUsagePollMs, nativeGoKey(ctx));
+  }
+
+  /** Opt-in, stored ChatGPT login only, on Pi's native endpoint; Pi's auth resolvers are never called. */
+  function nativeCodexAuth(ctx: ExtensionContext): boolean {
+    if (env.PI_ROUTER_CODEX_USAGE !== "1" || !isRouterModel(ctx.model) || config.codexUsagePollMs === 0) return false;
+    const registry = ctx.modelRegistry;
+    const status = registry.getProviderAuthStatus(CODEX_PROVIDER);
+    if (!status.configured || status.source !== "stored") return false;
+    if (registry.getRegisteredProviderIds().includes(CODEX_PROVIDER)) return false;
+    const providerBase = registry.getProvider(CODEX_PROVIDER)?.baseUrl;
+    if (providerBase !== undefined && !isNativeCodexModel({ provider: CODEX_PROVIDER, baseUrl: providerBase })) {
+      return false;
+    }
+    return TIERS.some((tier) =>
+      config.tiers[tier].some(
+        (route) =>
+          route.provider === CODEX_PROVIDER && isNativeCodexModel(registry.find(CODEX_PROVIDER, route.modelId)),
+      ),
+    );
+  }
+
+  function nativeCodexCredential(ctx: ExtensionContext): CodexCredential | undefined {
+    return nativeCodexAuth(ctx) ? codexLogin.current() : undefined;
+  }
+
+  function refreshCodexUsage(ctx: ExtensionContext, allowRead = true): void {
+    if (!nativeCodexAuth(ctx)) {
+      codexLogin.stop();
+      codexUsage.stop();
+      return;
+    }
+    if (!allowRead) return;
+    const generation = sessionGeneration;
+    void codexLogin.refresh().then(() => {
+      if (generation === sessionGeneration && nativeCodexAuth(ctx)) {
+        void codexUsage.refresh(config.codexUsagePollMs, codexLogin.current());
+      }
+    });
+  }
+
+  /** `allowProbe`: a held group due a probe is eligible; only paths that `dispatch` the result may pass it. */
+  function candidatesFor(ctx: ExtensionContext, needsImage: boolean, allowProbe = true): Candidate[] {
     return buildCandidates(
       config,
       {
@@ -230,7 +406,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         hasAuth: (model) => ctx.modelRegistry.hasConfiguredAuth(model),
       },
       quota,
-      { now: now(), contextTokens: ctx.getContextUsage()?.tokens ?? 0, needsImage },
+      {
+        now: now(),
+        contextTokens: ctx.getContextUsage()?.tokens ?? 0,
+        needsImage,
+        goFraction: goUsage.fraction(nativeGoKey(ctx)),
+        codexFraction: codexUsage.fraction(nativeCodexCredential(ctx)),
+        allowProbe,
+      },
     );
   }
 
@@ -282,6 +465,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     request: ModelRouteRequest<RouterState>,
     ctx: ExtensionContext,
   ): Promise<ModelRoute<RouterState>> {
+    refreshGoUsage(ctx);
+    refreshCodexUsage(ctx);
     const state = normalizeRouterState(request.state);
     const messages = request.messages as readonly SynopsisMessage[];
     const user = lastUser(messages);
@@ -330,7 +515,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const currentMode = mode();
     const target = currentMode === "active" ? decision.route : config.baseline;
     const resolved = resolve(ctx, target, request.previous);
-    lastDispatched = resolved.route;
+    dispatch(resolved.route);
     if (decision.lease.taskId !== lease?.taskId) failureCounts.clear();
     last = {
       at: now(),
@@ -386,6 +571,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   /** Tool-call turns of one prompt keep the model and its cache; only the cache clock moves. */
   function routeContinuation(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext): ModelRoute<RouterState> {
+    // A new request: a failure from here on is not the cleared request's own.
+    clearedHold = undefined;
     const state = normalizeRouterState(request.state);
     // Each tool-call turn also refreshes the provider's prompt cache, so restart the cache clock.
     const refreshed = state.lease
@@ -428,13 +615,16 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const needsImage = lastUser(request.messages).image;
     const archetype = state.lease?.archetype;
     const policy = archetype && archetype !== "baseline" ? config.archetypes[archetype] : undefined;
-    const range = policy?.tier === state.lease?.tier ? policy?.intelligenceRange : undefined;
-    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range);
+    const inBand = policy?.tier === state.lease?.tier;
+    const range = inBand ? policy?.intelligenceRange : undefined;
+    // Like decide(), a tier pin keeps position order.
+    const cost = inBand && !settings.pin.tier ? bandCost(config, archetype) : undefined;
+    const next = decideRetry(candidatesFor(ctx, needsImage), state.lease, failedRoute, config.baseline, range, cost);
     const resolved = resolve(ctx, next.route, {
       model: failed.model,
       ...(failed.thinkingLevel ? { thinkingLevel: failed.thinkingLevel } : {}),
     });
-    lastDispatched = resolved.route;
+    dispatch(resolved.route);
     void emit(
       { kind: "outcome", outcome: "fallback", failed: failedRoute, next: resolved.route, exhausted: next.exhausted },
       ctx,
@@ -459,14 +649,20 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (processedFailures.size > 100 && !oldest.done) processedFailures.delete(oldest.value);
     const failure = classifyFailure(errorMessage);
     const key = failure.groupWide ? groupCooldownKey(quotaGroupFor(config, route.provider)) : routeKey(route);
-    quota = applyCooldown(quota, key, {
-      now: now(),
-      reason: failure.kind,
-      initialStep: failure.initialStep,
-      ...(lastRetryAfterMs !== undefined ? { retryAfterMs: lastRetryAfterMs } : {}),
-    });
+    const restored =
+      clearedHold?.key === key && !quota.cooldowns[key]
+        ? { ...quota, cooldowns: { ...quota.cooldowns, [key]: clearedHold.hold } }
+        : quota;
+    clearedHold = undefined;
+    updateQuota(
+      applyCooldown(restored, key, {
+        now: now(),
+        reason: failure.kind,
+        initialStep: failure.initialStep,
+        ...(lastRetryAfterMs !== undefined ? { retryAfterMs: lastRetryAfterMs } : {}),
+      }),
+    );
     lastRetryAfterMs = undefined;
-    saveQuota();
     void emit({ kind: "cooldown", key, failure: failure.kind, until: quota.cooldowns[key]?.until }, ctx);
   }
 
@@ -478,8 +674,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     async route(request, ctx) {
       switch (request.reason) {
         case "direct": {
+          clearedHold = undefined;
+          // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
           const route =
-            mode() === "active" ? decideDirect(candidatesFor(ctx, false), config.baseline) : config.baseline;
+            mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
           const resolved = resolve(ctx, route, request.previous);
           return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
         }
@@ -504,7 +702,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     config = loaded.config;
     warnings = loaded.warnings;
     telemetry = new JsonlTelemetry(config.telemetryPath);
-    loadQuota();
+    startQuotaRefresh();
     settings = branchSettings(ctx);
     pendingBoundary =
       event.reason === "startup" || event.reason === "resume" || event.reason === "reload" ? undefined : "new_session";
@@ -514,6 +712,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     last = undefined;
     if (warnings.length && isRouterModel(ctx.model)) ctx.ui.notify(`Router config: ${warnings.join("; ")}`, "warning");
     setStatus(ctx);
+    refreshGoUsage(ctx, false);
+    refreshCodexUsage(ctx, false);
   });
 
   // Settings live on the branch: /tree navigation must load the new branch's settings.
@@ -524,19 +724,36 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("model_select", (_event, ctx) => {
     setStatus(ctx);
+    if (isRouterModel(ctx.model)) {
+      refreshGoUsage(ctx, false);
+      refreshCodexUsage(ctx, false);
+    } else {
+      goLogin.stop();
+      goUsage.stop();
+      codexLogin.stop();
+      codexUsage.stop();
+    }
   });
 
   pi.on("session_compact", () => {
     pendingBoundary = "post_compaction";
   });
 
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", async () => {
     sessionGeneration += 1;
-    if (saveTimer) saveQuotaNow();
+    goLogin.stop();
+    goUsage.stop();
+    codexLogin.stop();
+    codexUsage.stop();
+    clearInterval(refreshTimer);
+    // Pi awaits this: a journal append already in flight lands before the rest is written synchronously.
+    await quotaStore.close();
   });
 
   pi.on("input", (event, ctx) => {
     if (!isRouterModel(ctx.model)) return { action: "continue" };
+    refreshGoUsage(ctx);
+    refreshCodexUsage(ctx);
     if (event.streamingBehavior) {
       steerPending = true;
       return { action: "continue" };
@@ -559,17 +776,17 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (!lastDispatched || !isRouterModel(ctx.model)) return;
     const group = quotaGroupFor(config, lastDispatched.provider);
     const used = parseRateLimitUsedFraction(event.headers);
-    if (used !== undefined) quota = recordObservedFraction(quota, group, used, now());
+    let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
     if (event.status >= 200 && event.status < 300) {
-      const hadCooldown =
-        quota.cooldowns[groupCooldownKey(group)] !== undefined ||
-        quota.cooldowns[routeKey(lastDispatched)] !== undefined;
-      if (hadCooldown) quota = clearCooldowns(quota, config, lastDispatched.provider, lastDispatched.modelId);
-      if (hadCooldown || used !== undefined) saveQuota();
+      const key = groupCooldownKey(group);
+      const hold = next.cooldowns[key];
+      clearedHold = hold ? { key, hold } : undefined;
+      next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
       lastRetryAfterMs = undefined;
     } else {
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
     }
+    updateQuota(next);
   });
 
   pi.on("tool_result", (event, ctx) => {
@@ -586,17 +803,20 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("agent_end", (event, ctx) => {
-    if (!isRouterModel(ctx.model)) return;
+    // Every response counts against its provider's quota, whichever model the user selected.
+    const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {
       if ((message as { role?: string }).role !== "assistant") continue;
       const assistant = message as AssistantMessage;
       if (assistant.provider === ROUTER_PROVIDER) continue;
-      quota = recordUsage(quota, config, {
+      const usage = usageEvent(config, {
         now: now(),
         provider: assistant.provider,
         modelId: assistant.model,
         tokens: assistant.usage.totalTokens,
       });
+      updateQuota(addUsage(quota, usage, now()), [usage]);
+      if (!routed) continue;
       const promptTokens = assistant.usage.input + assistant.usage.cacheRead;
       if (promptTokens > 0) {
         lastCache = {
@@ -615,7 +835,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         pendingFloor = nextTierUp(last?.decision.tier ?? "medium");
       }
     }
-    saveQuota();
+    if (!routed) return;
     void emit({ kind: "outcome", outcome: "agent_end", taskId: last?.decision.lease.taskId }, ctx);
   });
 
@@ -631,7 +851,20 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     pi.appendEntry(SETTINGS_ENTRY, settings);
   }
 
-  function statusText(): string {
+  function describeCooldown(key: string, cooldown: Cooldown): string {
+    const details = [
+      cooldown.reason || "no reason",
+      `streak ${String(cooldown.streak)}`,
+      cooldown.since === undefined ? "set before start times were kept" : `set ${iso(cooldown.since)}`,
+    ];
+    if (key.startsWith("group:")) {
+      const probeAt = nextProbeAt(cooldown);
+      details.push(probeAt === undefined || probeAt <= now() ? "probe due" : `next probe ${iso(probeAt)}`);
+    }
+    return `${key} until ${iso(cooldown.until)} (${details.join(", ")})`;
+  }
+
+  function statusText(ctx: ExtensionContext): string {
     const lines = [
       `mode: ${mode()}${settings.mode ? " (session)" : ""}  pin: ${
         settings.pin.tier ?? "auto"
@@ -655,10 +888,17 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         return fraction === undefined ? undefined : `${group} ${(fraction * 100).toFixed(0)}%`;
       })
       .filter(Boolean);
-    if (groups.length) lines.push(`quota: ${groups.join(", ")}`);
+    // Only requests Pi sent on this machine count against the configured budgets; usage elsewhere is invisible.
+    if (groups.length) lines.push(`quota (Pi-sent requests vs budget, rate-limit headers): ${groups.join(", ")}`);
+    const goFraction = goUsage.fraction(nativeGoKey(ctx));
+    if (goFraction !== undefined) lines.push(`OpenCode Go allowance (API): ${(goFraction * 100).toFixed(0)}% used`);
+    const codexFraction = codexUsage.fraction(nativeCodexCredential(ctx));
+    if (codexFraction !== undefined) {
+      lines.push(`ChatGPT/Codex subscription (undocumented API): ${(codexFraction * 100).toFixed(0)}% used`);
+    }
     const cooling = Object.entries(quota.cooldowns)
       .filter(([, c]) => c.until > now())
-      .map(([key, c]) => `${key} until ${new Date(c.until).toISOString()}`);
+      .map(([key, c]) => describeCooldown(key, c));
     if (cooling.length) lines.push(`cooldowns: ${cooling.join(", ")}`);
     if (warnings.length) lines.push(`config warnings: ${warnings.join("; ")}`);
     return lines.join("\n");
@@ -676,7 +916,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       const command = token === "" ? "status" : token;
       switch (command) {
         case "status":
-          ctx.ui.notify(statusText(), "info");
+          ctx.ui.notify(statusText(ctx), "info");
           return;
         case "shadow":
         case "active":
@@ -709,8 +949,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
             ctx.ui.notify("Nothing routed yet", "warning");
             return;
           }
-          quota = applyCooldown(quota, routeKey(lastDispatched), { now: now(), reason: "manual /route fail" });
-          saveQuota();
+          updateQuota(applyCooldown(quota, routeKey(lastDispatched), { now: now(), reason: "manual /route fail" }));
           ctx.ui.notify(`Cooling down ${routeKey(lastDispatched)}; the next turn falls back`, "info");
           return;
         default: {
@@ -720,7 +959,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       }
       persistSettings();
       setStatus(ctx);
-      ctx.ui.notify(statusText().split("\n")[0] ?? "", "info");
+      ctx.ui.notify(statusText(ctx).split("\n")[0] ?? "", "info");
       await emit({ kind: "settings", mode: mode(), pin: settings.pin }, ctx);
     },
   });

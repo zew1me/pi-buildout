@@ -15,6 +15,7 @@ function fixture(t, contents) {
   mkdirSync(scripts);
   const script = join(scripts, "check-artificial-analysis.mjs");
   copyFileSync(new URL("./check-artificial-analysis.mjs", import.meta.url), script);
+  copyFileSync(new URL("./artificial-analysis-key.mjs", import.meta.url), join(scripts, "artificial-analysis-key.mjs"));
   if (contents !== undefined) writeFileSync(join(dir, ".env.artificial-analysis"), contents, { mode: 0o600 });
   return script;
 }
@@ -38,13 +39,20 @@ describe("check-artificial-analysis CLI", () => {
     assert.equal(stderr, "");
   });
 
-  it("fails for missing, empty, and whitespace-only keys", (t) => {
+  it("fails when the key is neither inherited nor in the env file", (t) => {
+    const { status, stdout, stderr } = run(fixture(t));
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /ARTIFICIAL_ANALYSIS_API_KEY is not set/);
+  });
+
+  it("fails for empty and whitespace-only inherited keys, naming the blank variable", (t) => {
     const script = fixture(t);
-    for (const key of [undefined, "", " \t "]) {
+    for (const key of ["", " \t "]) {
       const { status, stdout, stderr } = run(script, { key });
       assert.equal(status, 1);
       assert.equal(stdout, "");
-      assert.match(stderr, /ARTIFICIAL_ANALYSIS_API_KEY is not set/);
+      assert.match(stderr, /ARTIFICIAL_ANALYSIS_API_KEY is set but empty in the environment/);
     }
   });
 
@@ -58,7 +66,9 @@ describe("check-artificial-analysis CLI", () => {
 
   it("does not fall back to the file if the inherited key is explicitly blank", (t) => {
     const script = fixture(t, `ARTIFICIAL_ANALYSIS_API_KEY=${fixtureValue}\n`);
-    assert.equal(run(script, { key: "" }).status, 1);
+    const { status, stderr } = run(script, { key: "" });
+    assert.equal(status, 1);
+    assert.match(stderr, /set but empty in the environment, which takes precedence over \.env\.artificial-analysis/);
   });
 
   it("shows help without requiring a key", (t) => {

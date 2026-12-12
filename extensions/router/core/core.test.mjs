@@ -81,6 +81,22 @@ describe("config", () => {
     assert.equal(warnings.length, 1);
   });
 
+  it("validates the native Go usage polling interval", () => {
+    assert.equal(DEFAULT_CONFIG.openCodeUsagePollMs, 60_000);
+    for (const value of [0, 10_000, 18_500]) {
+      const { config, warnings } = mergeConfigLayer(DEFAULT_CONFIG, { openCodeUsagePollMs: value }, "valid");
+      assert.equal(config.openCodeUsagePollMs, value);
+      assert.deepEqual(warnings, []);
+    }
+    const configured = mergeConfigLayer(DEFAULT_CONFIG, { openCodeUsagePollMs: 12_000 }, "valid").config;
+    for (const value of [-1, 9_999, 10_000.5, "10000", null, Number.MAX_SAFE_INTEGER + 1]) {
+      const { config, warnings } = mergeConfigLayer(configured, { openCodeUsagePollMs: value }, "invalid");
+      assert.equal(config.openCodeUsagePollMs, 12_000);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0] ?? "", /invalid: openCodeUsagePollMs must be 0 or an integer of at least 10000/);
+    }
+  });
+
   it("lets a configured quota group claim providers and keeps budgets on invalid values", () => {
     const first = mergeConfigLayer(
       DEFAULT_CONFIG,

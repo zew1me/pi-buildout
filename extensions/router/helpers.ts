@@ -7,6 +7,8 @@ import { QUOTA_ASYMPTOTE, activeCooldown, quotaMultiplier, usedFraction } from "
 import type { QuotaState } from "./core/quota.ts";
 import { TIERS, isForbiddenRoute } from "./core/types.ts";
 import type { RouteRef } from "./core/types.ts";
+import { isNativeCodexModel } from "./codex-usage.ts";
+import { isNativeGoModel } from "./opencode-usage.ts";
 
 /** Registry lookups the candidate builder needs. */
 export type CandidateRegistry = {
@@ -46,6 +48,15 @@ function exclusionFor(
   return undefined;
 }
 
+/** The native meter that supersedes the local estimate for a route's model, when one is fresh. */
+function nativeFraction(
+  model: Parameters<typeof isNativeGoModel>[0],
+  options: { goFraction: number | undefined; codexFraction?: number | undefined },
+): number | undefined {
+  if (isNativeGoModel(model)) return options.goFraction;
+  return isNativeCodexModel(model) ? options.codexFraction : undefined;
+}
+
 /**
  * Evaluates every configured route for eligibility (catalog, credentials, cooldown, quota, context
  * fit, image input) and its quota tipping multiplier.
@@ -54,20 +65,35 @@ export function buildCandidates(
   config: RouterConfig,
   registry: CandidateRegistry,
   quota: QuotaState,
-  options: { now: number; contextTokens: number; needsImage: boolean },
+  options: {
+    now: number;
+    contextTokens: number;
+    needsImage: boolean;
+    goFraction: number | undefined;
+    codexFraction?: number | undefined;
+    /** Let routes in a group whose hold is due a probe through. */
+    allowProbe?: boolean;
+  },
 ): Candidate[] {
   const candidates: Candidate[] = [];
   for (const tier of TIERS) {
     for (const [index, route] of config.tiers[tier].entries()) {
       const model = registry.find(route.provider, route.modelId);
-      const fraction = usedFraction(quota, config, quotaGroupFor(config, route.provider), options.now);
-      const cooldown = activeCooldown(quota, config, route, options.now);
+      const fraction = usedFraction(
+        quota,
+        config,
+        quotaGroupFor(config, route.provider),
+        options.now,
+        nativeFraction(model, options),
+      );
+      const cooldown = activeCooldown(quota, config, route, options.now, options.allowProbe);
       const exclusion = exclusionFor(route, model, registry, cooldown, fraction, options);
       candidates.push({
         route,
         tier,
         index,
         eligible: exclusion === undefined,
+        ...(config.providerKinds[route.provider] && { kind: config.providerKinds[route.provider] }),
         ...(exclusion ? { exclusion } : {}),
         multiplier: quotaMultiplier(fraction),
         price: {

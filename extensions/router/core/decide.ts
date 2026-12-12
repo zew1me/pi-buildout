@@ -1,6 +1,7 @@
 import { deriveArchetype, probabilityAtLeast } from "./archetype.ts";
 import type { Archetype } from "./archetype.ts";
-import type { RouterConfig } from "./config.ts";
+import type { ProviderKind, RouterConfig } from "./config.ts";
+import { costWeightKey } from "./cost-weights.ts";
 import type { TaskFeatures } from "./features.ts";
 import { hasSignificantReusableCache } from "./lease.ts";
 import type { GateResult, Lease } from "./lease.ts";
@@ -17,6 +18,8 @@ export type Candidate = {
   index: number;
   eligible: boolean;
   exclusion?: string;
+  /** Who serves the route's provider; an exact tie prefers `direct` over `reseller`. Unset means no preference. */
+  kind?: ProviderKind;
   /** Quota tipping multiplier, 1 (unused) decaying towards 0 near exhaustion. */
   multiplier: number;
   price: Price;
@@ -57,12 +60,47 @@ export type Decision = {
   pHigher?: number;
 };
 
-/** Eligible candidates of a tier, best first: configured order weighted by quota multiplier. */
-function rankTier(candidates: readonly Candidate[], tier: Tier): Candidate[] {
+/** Cost scoring for one archetype band: band-relative weights and the exponent that softens them. */
+export type BandCost = { weights: Readonly<Record<string, number>>; exponent: number };
+
+/**
+ * The band's cost scoring: its own exponent, else the global one. Undefined when the archetype has no weights,
+ * its exponent is 0, or the global exponent is 0 (which turns cost scoring off everywhere).
+ */
+export function bandCost(config: RouterConfig, archetype: Archetype | "baseline" | undefined): BandCost | undefined {
+  if (!archetype || archetype === "baseline" || config.costExponent <= 0) return undefined;
+  const weights = config.costWeights[archetype];
+  const exponent = config.archetypes[archetype].costExponent ?? config.costExponent;
+  return weights && exponent > 0 ? { weights, exponent } : undefined;
+}
+
+/**
+ * Base score before quota tipping: band cost weight when known, else the configured position. Only scored routes
+ * keep their configured effort at dispatch (withEffort may change an unscored one), so only they use a weight.
+ */
+function baseScore(candidate: Candidate, cost: BandCost | undefined): number {
+  const scored = candidate.route.relativeIntelligence !== undefined;
+  const weight = scored ? cost?.weights[costWeightKey(candidate.route)] : undefined;
+  return weight === undefined ? 1 / (candidate.index + 1) : weight ** (cost?.exponent ?? 1);
+}
+
+/** Lower sorts first: direct providers ahead of unclassified ones ahead of resellers. */
+function kindRank(kind: ProviderKind | undefined): number {
+  if (kind === "direct") return 0;
+  return kind === "reseller" ? 2 : 1;
+}
+
+/** Eligible candidates of a tier, best first: base score (cost or position) times the quota multiplier. */
+function rankTier(candidates: readonly Candidate[], tier: Tier, cost?: BandCost): Candidate[] {
   return candidates
     .filter((candidate) => candidate.tier === tier && candidate.eligible && !isForbiddenRoute(candidate.route))
-    .map((candidate) => ({ candidate, score: candidate.multiplier / (candidate.index + 1) }))
-    .sort((a, b) => b.score - a.score || a.candidate.index - b.candidate.index)
+    .map((candidate) => ({ candidate, score: baseScore(candidate, cost) * candidate.multiplier }))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        kindRank(a.candidate.kind) - kindRank(b.candidate.kind) ||
+        a.candidate.index - b.candidate.index,
+    )
     .map(({ candidate }) => candidate);
 }
 
@@ -71,11 +109,15 @@ function inRange(route: RouteRef, [min, max]: IntelligenceRange): boolean {
   return score === undefined || (score >= min && score <= max);
 }
 
-/** Prefer the archetype's band in its tier, then fall back at or above its minimum score before going below. */
+/**
+ * Prefer the archetype's band in its tier, then fall back at or above its minimum score before going below.
+ * Band cost weights rank only the in-band choice; they are relative to that band and mean nothing outside it.
+ */
 export function pickCandidate(
   candidates: readonly Candidate[],
   tier: Tier,
   range?: IntelligenceRange,
+  cost?: BandCost,
 ): Candidate | undefined {
   const start = tierIndex(tier);
   const order = [...TIERS.slice(start), ...TIERS.slice(0, start).reverse()];
@@ -83,6 +125,7 @@ export function pickCandidate(
     const inBand = rankTier(
       candidates.filter(({ route }) => inRange(route, range)),
       tier,
+      cost,
     )[0];
     if (inBand) return inBand;
     const strongEnough = candidates.filter(({ route }) => (route.relativeIntelligence ?? Infinity) >= range[0]);
@@ -253,8 +296,10 @@ function isNewTask(turn: Turn): boolean {
 }
 
 function pickForArchetype(turn: Turn, tier: Tier, archetype = turn.archetype): Candidate | undefined {
-  const policy = archetype ? turn.input.config.archetypes[archetype] : undefined;
-  return pickCandidate(turn.input.candidates, tier, policy?.tier === tier ? policy.intelligenceRange : undefined);
+  const { config, candidates } = turn.input;
+  const policy = archetype ? config.archetypes[archetype] : undefined;
+  if (policy?.tier !== tier) return pickCandidate(candidates, tier);
+  return pickCandidate(candidates, tier, policy.intelligenceRange, bandCost(config, archetype));
 }
 
 function decidePinned(turn: Turn, tier: Tier, newTask: boolean): Decision {
@@ -411,7 +456,9 @@ export function decide(input: DecideInput): Decision {
   if (!effort || decision.route.effort === effort) return decision;
   // A pin may choose another scored variant in this tier, but cannot invent an unmeasured pairing.
   const policy = decision.archetype === "baseline" ? undefined : input.config.archetypes[decision.archetype];
-  const range = !input.pin?.tier && policy?.tier === decision.tier ? policy.intelligenceRange : undefined;
+  const inBand = !input.pin?.tier && policy?.tier === decision.tier;
+  const range = inBand ? policy.intelligenceRange : undefined;
+  const cost = inBand ? bandCost(input.config, decision.archetype) : undefined;
   const route =
     decision.route.relativeIntelligence === undefined
       ? withEffort(decision.route, effort)
@@ -419,6 +466,7 @@ export function decide(input: DecideInput): Decision {
           input.candidates.filter((c) => c.tier === decision.tier && c.route.effort === effort),
           decision.tier,
           range,
+          cost,
         )?.route;
   if (route?.effort !== effort) {
     decision.notes.push(`no eligible ${effort} route for the effort pin in ${decision.tier}`);
@@ -456,12 +504,13 @@ export function decideRetry(
   failed: RouteRef,
   baseline: RouteRef,
   range?: IntelligenceRange,
+  cost?: BandCost,
 ): { route: RouteRef; tier: Tier; exhausted: boolean } {
   const tier = lease?.tier ?? "medium";
   const remaining = candidates.filter(
     (c) => !(c.route.provider === failed.provider && c.route.modelId === failed.modelId),
   );
-  const picked = pickCandidate(remaining, tier, range);
+  const picked = pickCandidate(remaining, tier, range, cost);
   if (!picked) return { route: baseline, tier, exhausted: true };
   const effort = lease && sameRoute(lease.route, failed) ? lease.route.effort : picked.route.effort;
   // Within a task the tier only rises: keep an escalation, but a fallback to a lower tier keeps the task's tier.
