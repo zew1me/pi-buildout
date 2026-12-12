@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { test } from "node:test";
@@ -1592,6 +1592,27 @@ test("a generated relative spelling with an unset variable keeps the typed varia
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["$SKILL_PATH"]);
 });
 
+test("an alias does not turn into a generated home spelling with an unset variable", async () => {
+  const alias = "/work/alias";
+  const target = "/home/dev/$TAG/review";
+  const other = "/home/dev/blue/review";
+  /** @type {Record<string, string>} */
+  const variables = {};
+  const { env, store } = createEnvironment({
+    files: { "/work": "", [alias]: "", [target]: "", [other]: "" },
+    variables,
+  });
+  env.path.resolve = posix.resolve;
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const result = await runSkillsCommand(env, ["add", "./alias", "--directory"], options);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [alias]);
+  Object.assign(variables, { TAG: "blue" });
+  const loaded = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+  assert.deepEqual(loaded, { paths: [alias], diagnostics: [] });
+});
+
 test("a fallback spelling whose literal variable is set now is rejected rather than stored", async () => {
   const { env, store } = createEnvironment({
     files: { "/work/$LITERAL/skill": "" },
@@ -2899,8 +2920,8 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     execFileSync("git", ["-C", cwd, ...args], { env: childEnv, stdio: "ignore" });
   }
   const { env, store } = createEnvironment();
-  env.path.isAbsolute = isAbsolute;
-  env.path.sep = sep;
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
+  env.fs.realpathSync = realpathSync;
   /** @type {string[][]} */
   const probes = [];
   env.execFileSync = (file, args, { env: overrides, ...options }) => {
@@ -2939,8 +2960,8 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   const { env, store } = createEnvironment({
     files: { [config]: JSON.stringify({ [key]: { enabled: [anchored, saved] } }) },
   });
-  env.path.isAbsolute = isAbsolute;
-  env.path.sep = sep;
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
+  env.fs.realpathSync = realpathSync;
   /** @type {string[][]} */
   const probes = [];
   env.execFileSync = (file, args, { env: overrides, ...options }) => {
@@ -2955,9 +2976,9 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   const remotes = probes.filter((args) => args.includes("remote"));
   assert.ok(remotes.length > 0);
   assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
-  const relative = await runSkillsCommand(env, ["remove", saved, "--repo"], options);
-  assert.equal(relative.exitCode, 1);
-  assert.match(relative.lines.join("\n"), /stored relative to a checkout/);
+  const relativeResult = await runSkillsCommand(env, ["remove", saved, "--repo"], options);
+  assert.equal(relativeResult.exitCode, 1);
+  assert.match(relativeResult.lines.join("\n"), /stored relative to a checkout/);
   const directory = await runSkillsCommand(env, ["remove", saved, "--directory"], options);
   assert.equal(directory.exitCode, 1);
   assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
@@ -2989,30 +3010,49 @@ test("repo removal rejects a replacement between Git metadata probes", async (t)
     "github.com:team/replacement": { enabled: [anchored] },
   };
   const { env, store, writes } = createEnvironment({ files: { [config]: JSON.stringify(entries) } });
-  env.path.isAbsolute = isAbsolute;
-  env.path.sep = sep;
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
+  env.fs.realpathSync = realpathSync;
   env.fs.directoryIdentity = (path) => {
     const { dev, ino } = statSync(path, { bigint: true });
     return `${dev}:${ino}`;
   };
-  let swapped = false;
-  let remoteProbes = 0;
-  env.execFileSync = (file, args, { env: overrides, ...options }) => {
-    if (args.includes("--is-inside-git-dir")) {
-      renameSync(original, join(area, "moved"));
-      renameSync(replacement, original);
+  for (const transient of [true, false]) {
+    const moved = join(area, "moved");
+    let swapped = false;
+    let remoteProbes = 0;
+    env.execFileSync = (file, args, { env: overrides, ...options }) => {
+      const run = () => execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+      // Older Git can report an empty root instead of throwing. Exercise the fallback on every version.
+      if (args.includes("--show-toplevel")) {
+        throw Object.assign(new Error("worktree required"), {
+          status: 128,
+          stderr: "fatal: this operation must be run in a work tree\n",
+        });
+      }
+      if (args.includes("remote")) remoteProbes += 1;
+      if (!args.includes("--is-inside-git-dir")) return run();
       swapped = true;
-    }
-    if (args.includes("remote")) remoteProbes += 1;
-    return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
-  };
-  const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], { cwd, agentDir: "/agent" });
-  assert.equal(swapped, true);
-  assert.equal(result.exitCode, 1, result.lines.join("\n"));
-  assert.match(result.lines.join("\n"), /working directory changed/);
-  assert.equal(remoteProbes, 0);
-  assert.deepEqual(writes, []);
-  assert.deepEqual(readStored(store, config), entries);
+      renameSync(original, moved);
+      if (!transient) {
+        renameSync(replacement, original);
+        return run();
+      }
+      symlinkSync(replacement, original, "junction");
+      try {
+        return run();
+      } finally {
+        rmSync(original);
+        renameSync(moved, original);
+      }
+    };
+    const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], { cwd, agentDir: "/agent" });
+    assert.equal(swapped, true);
+    assert.equal(result.exitCode, 1, result.lines.join("\n"));
+    assert.match(result.lines.join("\n"), /working directory changed/);
+    assert.equal(remoteProbes, 0);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(readStored(store, config), entries);
+  }
 });
 
 test("repo mutations consider origin when Git tracing precedes the missing-upstream diagnostic", (t) => {

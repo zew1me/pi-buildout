@@ -321,6 +321,11 @@ identified two metadata-discovery cases: legacy trace lines before the worktree-
 replaced between discovery probes. The overlay reuses its own diagnostic parser and compares directory identities before
 remote lookup. No review code, scripts, or automated fixes were adopted; no license was declared in the review.
 
+[CodeRabbit's follow-up on `4c0ceedd`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6315161721)
+identified the older-Git test difference, a temporary metadata redirect, and variable expansion in generated home paths.
+The overlay gates rootless paths on canonical containment, exercises the fallback deterministically, and keeps stable
+alias spellings. The review informed behavior and tests only; no review code or scripts were copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

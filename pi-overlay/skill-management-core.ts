@@ -380,37 +380,57 @@ function findRepoRoot(env: SkillEnvironment, cwd: string, strictDiscovery = fals
   return root === "" ? undefined : root;
 }
 
+function tryRealpath(env: SkillEnvironment, path: string): string | undefined {
+  try {
+    return env.fs.realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Capture both paths in one Git discovery; `core.worktree` can put the worktree outside the Git directory. */
 function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo" = false): Checkout {
-  // The metadata fallback spans two processes. A path can name a different directory by the second probe.
-  const identity = strictDiscovery === "repo" ? env.fs.directoryIdentity(cwd) : undefined;
+  if (strictDiscovery !== "repo") return readCheckoutRecord(env, cwd, strictDiscovery);
+
+  const identity = env.fs.directoryIdentity(cwd);
+  const realCwd = identity === undefined ? undefined : tryRealpath(env, cwd);
+  let checkout: Checkout;
   try {
-    return readCheckoutRecord(env, cwd, strictDiscovery);
+    checkout = readCheckoutRecord(env, cwd, "repo");
   } catch (error) {
-    if (strictDiscovery !== "repo" || !(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) {
-      throw error;
-    }
-    // Some Git versions stop at --show-toplevel in bare repositories and inside Git metadata. Confirm
-    // the current context is still inside Git metadata, not a newly visible worktree, and pin its Git dir.
-    const output = git(
-      env,
-      cwd,
-      ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"],
-      "repo",
-    );
-    if (identity === undefined || env.fs.directoryIdentity(cwd) !== identity) {
-      throw new Error("Git checkout discovery failed: working directory changed or could not be verified.", {
-        cause: error,
-      });
-    }
-    const record = output === undefined ? "" : stripGitTerminator(env, output);
-    const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
-    const prefix = flags.exec(record)?.[0];
-    if (prefix === undefined) throw error;
-    const gitDir = record.slice(prefix.length);
-    if (!env.path.isAbsolute(gitDir)) throw error;
-    return { value: undefined, gitDir };
+    if (!(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) throw error;
+    checkout = readRootlessCheckout(env, realCwd ?? cwd, error);
   }
+  if (checkout.value !== undefined || checkout.gitDir === undefined) return checkout;
+  // The fallback's flags describe the directory Git actually entered. Check that its reported metadata
+  // encloses the original cwd, even if a temporary redirect was restored before the identity check.
+  const gitDir = tryRealpath(env, checkout.gitDir);
+  if (
+    realCwd === undefined ||
+    gitDir === undefined ||
+    env.fs.directoryIdentity(cwd) !== identity ||
+    relativeInside(env, gitDir, realCwd) === undefined
+  ) {
+    throw new Error("Git checkout discovery failed: working directory changed or could not be verified.");
+  }
+  return { value: undefined, gitDir };
+}
+
+function readRootlessCheckout(env: SkillEnvironment, cwd: string, error: Error): Checkout {
+  // Some Git versions stop at --show-toplevel inside Git metadata rather than reporting an empty root.
+  const output = git(
+    env,
+    cwd,
+    ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"],
+    "repo",
+  );
+  const record = output === undefined ? "" : stripGitTerminator(env, output);
+  const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
+  const prefix = flags.exec(record)?.[0];
+  if (prefix === undefined) throw error;
+  const gitDir = record.slice(prefix.length);
+  if (!env.path.isAbsolute(gitDir)) throw error;
+  return { value: undefined, gitDir };
 }
 
 function readCheckoutRecord(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo"): Checkout {
@@ -744,9 +764,8 @@ function persistedForm(env: SkillEnvironment, source: string, resolvedPath: stri
   const typed = source.trim();
   if (isPortableSpelling(env, typed)) return typed;
   const home = relativeForm(env.homedir());
-  // A resolved alias can still name its target even when the canonical spelling ends in whitespace.
-  // Keep the alias rather than storing a generated spelling that the loader would trim.
-  const hasPortableHomePath = home !== undefined && !/\s$/.test(home);
+  // Keep an alias rather than generating a home path that skill loading could trim or expand differently.
+  const hasPortableHomePath = home?.search(environmentVariableReference) === -1 && home.trimEnd() === home;
   const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
   const reason = unsafePersistedFallback(env, fallback);
   // Preserve explicit encoding even if a variable in the generated spelling is not set yet.
