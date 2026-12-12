@@ -47,10 +47,11 @@ Measured against each clean package, edits to pre-existing upstream files:
 | -------------------------------------------- | ------ | -------------------- |
 | `dist/core/project-trust.js`                 | 0      | 2                    |
 | `dist/core/resource-loader.js`               | 16     | 22                   |
+| `dist/core/resource-loader.d.ts`             | —      | 3                    |
 | `dist/core/slash-commands.js`                | 1      | 1                    |
 | `dist/main.js`                               | 5      | 25                   |
 | `dist/modes/interactive/interactive-mode.js` | 26     | 28                   |
-| **Total**                                    | **48** | **78**               |
+| **Total**                                    | **48** | **81**               |
 
 Every retained version builds the same shared `skill-management*.ts`, so `dist/core/skill-management*.js` are
 byte-identical across them; integration patches touch only upstream files. Pi 1.6.0 extends the existing
@@ -64,12 +65,12 @@ implicit trust away from repository skills, so they make more calls: `main.ts` a
 checkout-relative repository activations as trust-requiring resources and tell the loader when trust was only implicit,
 `main.ts` never arms the implicit save on reload (Pi asks on the next launch instead), the loader treats trust as
 implicit unless its host passes `projectTrustIsImplicit: false` (so an SDK session that made no trust decision does not
-load repository-relative skills), and the interactive `/skills` handler is bound to the session that issued it. The
-logic behind those calls lives in the shared core. Its 1.9-only inputs (`projectTrustIsImplicit`, `isCurrentSession`)
-are optional, so Pi 1.6.0's seams are unchanged; Pi 1.6.0 still saves implicit trust on reload, because its integration
-does not wire these changes. Pi 1.9.1's integration patch differs from 1.9.0's only in `interactive-mode.ts` hunk
-offsets, and Pi 1.10.0's differs from 1.9.1's only in `resource-loader.ts` and `interactive-mode.ts` hunk offsets. "Pi
-1.9 seams" below covers all three.
+load repository-relative skills; the patch also edits the published `resource-loader.d.ts` so TypeScript hosts can pass
+that option), and the interactive `/skills` handler is bound to the session that issued it. The logic behind those calls
+lives in the shared core. Its 1.9-only inputs (`projectTrustIsImplicit`, `isCurrentSession`) are optional, so Pi 1.6.0's
+seams are unchanged; Pi 1.6.0 still saves implicit trust on reload, because its integration does not wire these changes.
+Pi 1.9.1's integration patch differs from 1.9.0's only in `interactive-mode.ts` hunk offsets, and Pi 1.10.0's differs
+from 1.9.1's only in `resource-loader.ts` and `interactive-mode.ts` hunk offsets. "Pi 1.9 seams" below covers all three.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
 and the two bundled entrypoints are replaced wholesale rather than surgically edited, so none of them belong in a number

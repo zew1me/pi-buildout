@@ -18,7 +18,7 @@ a repository-relative activation added later would inherit that decision. The in
 - copies the CLI `--skill` list per session and ignores `/skills` results that settle after `/new` replaces the session.
 
 The [upstream manifest](../../pi-overlay/versions/1.9.0/upstream.json) pins the source release and npm package. The
-builder compares the unmodified source build with the published runtime, enforces the 78-line integration budget, and
+builder compares the unmodified source build with the published runtime, enforces the 81-line integration budget, and
 verifies the patched files against `patched.sha256`. The installer checks `baseline.sha256` and `baseline.absent`
 before applying the patch, and upgrades the previously shipped `pre-anchored-paths` state in place. Do not apply it to
 another Pi version.

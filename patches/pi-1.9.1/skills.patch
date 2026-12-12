@@ -43,6 +43,34 @@ index f75fdca..c88bee5 100644
          return options.trustStore.get(options.cwd) ?? true;
      }
      if (options.extensionsResult) {
+diff --git a/dist/core/resource-loader.d.ts b/dist/core/resource-loader.d.ts
+index a8230b4..f9e4577 100644
+--- a/dist/core/resource-loader.d.ts
++++ b/dist/core/resource-loader.d.ts
+@@ -80,6 +80,7 @@ export interface DefaultResourceLoaderOptions {
+     onPackageProgress?: ProgressCallback;
+     additionalExtensionPaths?: string[];
+     additionalSkillPaths?: string[];
++    projectTrustIsImplicit?: boolean;
+     additionalPromptTemplatePaths?: string[];
+     additionalThemePaths?: string[];
+     extensionFactories?: InlineExtension[];
+@@ -136,6 +137,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
+     private packageManager;
+     private additionalExtensionPaths;
+     private additionalSkillPaths;
++    private readonly projectTrustIsImplicit;
+     private additionalPromptTemplatePaths;
+     private additionalThemePaths;
+     private extensionFactories;
+@@ -158,6 +160,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
+     private extensionsResult;
+     private skills;
+     private skillDiagnostics;
++    private activeSkillDiagnostics;
+     private prompts;
+     private promptDiagnostics;
+     private themes;
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
 index 379db9e..74b623c 100644
 --- a/dist/core/resource-loader.js

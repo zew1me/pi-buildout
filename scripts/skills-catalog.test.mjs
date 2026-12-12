@@ -628,6 +628,11 @@ test(`pi ${version}: implicit project trust never activates repository-relative 
     const mainSource = await readFile(join(patchedPackage, "dist/main.js"), "utf8");
     assert.match(mainSource, /const autoTrustOnReloadCwd = undefined;/u, "reload never saves trust implicitly");
     assert.doesNotMatch(mainSource, /\? sessionCwd/u);
+    assert.match(
+      await readFile(join(patchedPackage, "dist/core/resource-loader.d.ts"), "utf8"),
+      /projectTrustIsImplicit\?: boolean;/u,
+      "TypeScript hosts can declare an explicit trust decision",
+    );
 
     process.env.HOME = join(temporaryRoot, "home");
     for (const key of repositoryGitEnvironment) delete process.env[key];
