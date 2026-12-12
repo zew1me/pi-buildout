@@ -923,7 +923,7 @@ test("managed child preserves terminal model failures after agent_settled", asyn
   const child = new ManagedSubagent({
     id: "failure123",
     name: "failing-child",
-    task: "FAIL_MODEL",
+    task: "SLOW_WAIT FAIL_MODEL",
     model: "test/model",
     effort: "low",
     contextSummary: "context",
@@ -935,7 +935,11 @@ test("managed child preserves terminal model failures after agent_settled", asyn
   });
   t.after(async () => child.stop());
   await child.start();
-  await sleep(40);
+  assert.equal(await child.waitForIdle(2_000), true);
+  // A model error terminates the child, so it cannot answer a barrier RPC.
+  // Deliver the trailing event explicitly to exercise this ordering every time.
+  const driver = /** @type {{ handleLine: (line: string) => void }} */ (/** @type {unknown} */ (child));
+  driver.handleLine(JSON.stringify({ type: "agent_settled" }));
   const snapshot = child.snapshot();
   assert.equal(snapshot.state, "failed");
   assert.equal(snapshot.error, "mock model failure");
