@@ -326,6 +326,10 @@ identified the older-Git test difference, a temporary metadata redirect, and var
 The overlay gates rootless paths on canonical containment, exercises the fallback deterministically, and keeps stable
 alias spellings. The review informed behavior and tests only; no review code or scripts were copied.
 
+[CodeRabbit's review of `b2e685a7`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6315411338)
+identified inconsistent Windows test paths and proposed collecting Git metadata before querying the worktree. The
+implementation incorporates that ordering into the existing framed probe. No review code or scripts were adopted.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

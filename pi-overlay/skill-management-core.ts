@@ -390,24 +390,17 @@ function tryRealpath(env: SkillEnvironment, path: string): string | undefined {
 
 /** Capture both paths in one Git discovery; `core.worktree` can put the worktree outside the Git directory. */
 function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo" = false): Checkout {
-  if (strictDiscovery !== "repo") return readCheckoutRecord(env, cwd, strictDiscovery);
+  const identity = strictDiscovery === "repo" ? env.fs.directoryIdentity(cwd) : undefined;
+  const checkout = readCheckoutRecord(env, cwd, strictDiscovery);
+  if (strictDiscovery !== "repo" || checkout.value !== undefined || checkout.gitDir === undefined) return checkout;
 
-  const identity = env.fs.directoryIdentity(cwd);
-  const realCwd = identity === undefined ? undefined : tryRealpath(env, cwd);
-  let checkout: Checkout;
-  try {
-    checkout = readCheckoutRecord(env, cwd, "repo");
-  } catch (error) {
-    if (!(error instanceof Error) || !gitReportedWorktreeRequired(error.cause)) throw error;
-    checkout = readRootlessCheckout(env, realCwd ?? cwd, error);
-  }
-  if (checkout.value !== undefined || checkout.gitDir === undefined) return checkout;
-  // The fallback's flags describe the directory Git actually entered. Check that its reported metadata
-  // encloses the original cwd, even if a temporary redirect was restored before the identity check.
+  const realCwd = tryRealpath(env, cwd);
   const gitDir = tryRealpath(env, checkout.gitDir);
   if (
+    identity === undefined ||
     realCwd === undefined ||
     gitDir === undefined ||
+    env.fs.directoryIdentity(realCwd) !== identity ||
     env.fs.directoryIdentity(cwd) !== identity ||
     relativeInside(env, gitDir, realCwd) === undefined
   ) {
@@ -416,38 +409,32 @@ function findCheckout(env: SkillEnvironment, cwd: string, strictDiscovery: boole
   return { value: undefined, gitDir };
 }
 
-function readRootlessCheckout(env: SkillEnvironment, cwd: string, error: Error): Checkout {
-  // Some Git versions stop at --show-toplevel inside Git metadata rather than reporting an empty root.
-  const output = git(
-    env,
-    cwd,
-    ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--absolute-git-dir"],
-    "repo",
-  );
-  const record = output === undefined ? "" : stripGitTerminator(env, output);
-  const flags = env.path.sep === "\\" ? /^true\r?\nfalse\r?\n/ : /^true\nfalse\n/;
-  const prefix = flags.exec(record)?.[0];
-  if (prefix === undefined) throw error;
-  const gitDir = record.slice(prefix.length);
-  if (!env.path.isAbsolute(gitDir)) throw error;
-  return { value: undefined, gitDir };
-}
-
 function readCheckoutRecord(env: SkillEnvironment, cwd: string, strictDiscovery: boolean | "repo"): Checkout {
-  const output = git(
-    env,
-    cwd,
-    [
-      "rev-parse",
-      "--show-toplevel",
-      "--max-count=0",
-      "--absolute-git-dir",
-      "--show-toplevel",
-      "--max-count=1",
-      "--absolute-git-dir",
-    ],
-    strictDiscovery,
-  );
+  let output: string | undefined;
+  try {
+    output = git(
+      env,
+      cwd,
+      [
+        "rev-parse",
+        "--is-inside-git-dir",
+        "--is-inside-work-tree",
+        "--absolute-git-dir",
+        "--max-count=0",
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--max-count=1",
+        "--show-toplevel",
+      ],
+      strictDiscovery,
+    );
+  } catch (error) {
+    if (strictDiscovery === "repo" && error instanceof Error) {
+      const checkout = parseRootlessCheckoutError(env, error.cause);
+      if (checkout !== undefined) return checkout;
+    }
+    throw error;
+  }
   if (output === undefined) return { value: undefined };
   const checkout = parseCheckoutRecord(env, output);
   if (checkout === undefined)
@@ -455,10 +442,30 @@ function readCheckoutRecord(env: SkillEnvironment, cwd: string, strictDiscovery:
   return checkout;
 }
 
+function checkoutLines(env: SkillEnvironment, output: string): string[] {
+  return stripGitTerminator(env, output).split(env.path.sep === "\\" ? /\r?\n/ : "\n");
+}
+
+function parseRootlessCheckoutError(env: SkillEnvironment, cause: unknown): Checkout | undefined {
+  if (
+    !gitReportedWorktreeRequired(cause) ||
+    !(cause instanceof Error) ||
+    !("stdout" in cause) ||
+    typeof cause.stdout !== "string"
+  )
+    return undefined;
+  // Modern Git stops at the first --show-toplevel in a rootless context. The flags, directory and first
+  // tag precede it in the same process, so there is no second discovery that might select another repository.
+  const [insideGitDir, insideWorktree, ...lines] = checkoutLines(env, cause.stdout);
+  if (insideGitDir !== "true" || insideWorktree !== "false" || lines.pop() !== "--max-count=0") return undefined;
+  const gitDir = lines.join("\n");
+  return env.path.isAbsolute(gitDir) ? { value: undefined, gitDir } : undefined;
+}
+
 function parseCheckoutRecord(env: SkillEnvironment, output: string): Checkout | undefined {
+  const [insideGitDir, insideWorktree, ...lines] = checkoutLines(env, output);
   // rev-parse echoes revision-filter flags in place. Both halves contain the same raw paths;
   // only the tag line differs, even if the paths themselves contain newlines or either tag.
-  const lines = stripGitTerminator(env, output).split(env.path.sep === "\\" ? /\r?\n/ : "\n");
   const half = lines.length / 2;
   if (!Number.isInteger(half)) return undefined;
   let boundary = -1;
@@ -467,12 +474,13 @@ function parseCheckoutRecord(env: SkillEnvironment, output: string): Checkout | 
     if (boundary !== -1 || lines[i] !== "--max-count=0" || lines[i + half] !== "--max-count=1") return undefined;
     boundary = i;
   }
-  if (boundary < 0 || boundary >= half - 1) return undefined;
-  const gitDir = lines.slice(boundary + 1, half).join("\n");
+  if (boundary <= 0) return undefined;
+  const gitDir = lines.slice(0, boundary).join("\n");
   if (!env.path.isAbsolute(gitDir)) return undefined;
-  // Older Git can emit no --show-toplevel line for a bare repository.
-  if (boundary === 0) return { value: undefined, gitDir };
-  const root = lines.slice(0, boundary).join("\n");
+  // Older Git can emit no --show-toplevel line in a rootless context; still require both metadata flags.
+  if (boundary === half - 1)
+    return insideGitDir === "true" && insideWorktree === "false" ? { value: undefined, gitDir } : undefined;
+  const root = lines.slice(boundary + 1, half).join("\n");
   return env.path.isAbsolute(root) ? { value: root, gitDir } : undefined;
 }
 

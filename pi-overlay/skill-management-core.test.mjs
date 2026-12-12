@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { test } from "node:test";
@@ -31,7 +31,7 @@ import {
 const posixPathFromUrl = (url) => fileURLToPath(url, { windows: false });
 
 const checkoutProbe =
-  "rev-parse --show-toplevel --max-count=0 --absolute-git-dir --show-toplevel --max-count=1 --absolute-git-dir";
+  "rev-parse --is-inside-git-dir --is-inside-work-tree --absolute-git-dir --max-count=0 --show-toplevel --absolute-git-dir --max-count=1 --show-toplevel";
 
 /** @param {string[]} args */
 function gitCommand(args) {
@@ -48,7 +48,7 @@ function checkoutOutput(args, root) {
 
 /** @param {string} root @param {string} gitDir */
 function checkoutRecord(root, gitDir) {
-  return `${root}\n--max-count=0\n${gitDir}\n${root}\n--max-count=1\n${gitDir}\n`;
+  return `false\ntrue\n${gitDir}\n--max-count=0\n${root}\n${gitDir}\n--max-count=1\n${root}\n`;
 }
 
 /**
@@ -120,7 +120,7 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
       const command = args.slice(2).join(" ");
       if (args[0] === "-C" && (command === checkoutProbe || command === "rev-parse --show-toplevel")) {
         if (command === checkoutProbe && bare !== undefined && args[1] === bare)
-          return `--max-count=0\n${bare}\n--max-count=1\n${bare}\n`;
+          return `true\nfalse\n${bare}\n--max-count=0\n${bare}\n--max-count=1\n`;
         const root = git["rev-parse --show-toplevel"];
         if (root === undefined) throw nonRepositoryError();
         return checkoutOutput(args, root);
@@ -2832,7 +2832,7 @@ test("a successful rootless Git record pins repo removal without enabling direct
   });
   env.execFileSync = (_file, args) => {
     if (args.includes("--show-toplevel"))
-      return args.includes("--absolute-git-dir") ? `--max-count=0\n${cwd}\n--max-count=1\n${cwd}\n` : "";
+      return args.includes("--absolute-git-dir") ? `true\nfalse\n${cwd}\n--max-count=0\n${cwd}\n--max-count=1\n` : "";
     assert.equal(args[2], `--git-dir=${cwd}`);
     return "https://github.com/team/bare.git";
   };
@@ -2906,7 +2906,7 @@ test("repo mutations do not probe remotes if checkout discovery times out or fin
 });
 
 test("repo mutations pin remotes in a real bare repository", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "pi-skills-bare-repo-"));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-skills-bare-repo-")));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const childEnv = {
     ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
@@ -2929,10 +2929,11 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
   };
   assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd, agentDir: "/agent" }), true);
-  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), {
+  assert.deepEqual(readStored(store, join("/agent", "repo-skills.json")), {
     "github.com:team/bare": { enabled: ["alpha"] },
   });
   const remotes = probes.filter((args) => args.includes("remote"));
+  assert.equal(probes.filter((args) => args.includes("rev-parse")).length, 1);
   assert.ok(remotes.length > 0);
   assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
 });
@@ -2953,9 +2954,9 @@ test("repo removal works inside Git metadata without treating it as a checkout r
     execFileSync("git", ["-C", root, ...args], { env: childEnv, stdio: "ignore" });
   }
   const cwd = join(root, ".git", "objects");
-  const config = "/agent/repo-skills.json";
+  const config = join("/agent", "repo-skills.json");
   const key = "github.com:team/project";
-  const anchored = "/skills/review";
+  const anchored = join(root, "review");
   const saved = "./skills/review";
   const { env, store } = createEnvironment({
     files: { [config]: JSON.stringify({ [key]: { enabled: [anchored, saved] } }) },
@@ -2974,6 +2975,7 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   assert.equal(result.exitCode, 0, result.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[key].enabled, [saved]);
   const remotes = probes.filter((args) => args.includes("remote"));
+  assert.equal(probes.filter((args) => args.includes("rev-parse")).length, 1);
   assert.ok(remotes.length > 0);
   assert.ok(remotes.every((args) => args[2]?.startsWith("--git-dir=")));
   const relativeResult = await runSkillsCommand(env, ["remove", saved, "--repo"], options);
@@ -2984,74 +2986,65 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   assert.match(directory.lines.join("\n"), /Git checkout discovery failed/);
 });
 
-test("repo removal rejects a replacement between Git metadata probes", async (t) => {
-  const area = realpathSync(mkdtempSync(join(tmpdir(), "pi-skills-git-replacement-")));
-  t.after(() => rmSync(area, { recursive: true, force: true }));
-  const childEnv = {
-    ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
-  };
-  const original = join(area, "original");
-  const replacement = join(area, "replacement");
-  for (const name of ["original", "replacement"]) {
-    const root = join(area, name);
-    execFileSync("git", ["init", "--template=", root], { env: childEnv, stdio: "ignore" });
-    execFileSync("git", ["-C", root, "remote", "add", "origin", `https://github.com/team/${name}.git`], {
-      env: childEnv,
-      stdio: "ignore",
-    });
-  }
-  const cwd = join(original, ".git", "objects");
+test("rootless discovery uses only the Git directory captured by the failed checkout probe", async () => {
+  const cwd = "/outer/nested";
   const config = "/agent/repo-skills.json";
   const anchored = "/skills/review";
   const entries = {
-    "github.com:team/original": { enabled: [anchored] },
-    "github.com:team/replacement": { enabled: [anchored] },
+    "github.com:team/nested": { enabled: [anchored] },
+    "github.com:team/outer": { enabled: [anchored] },
   };
-  const { env, store, writes } = createEnvironment({ files: { [config]: JSON.stringify(entries) } });
-  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
-  env.fs.realpathSync = realpathSync;
-  env.fs.directoryIdentity = (path) => {
-    const { dev, ino } = statSync(path, { bigint: true });
-    return `${dev}:${ino}`;
+  const { env, store } = createEnvironment({ files: { [config]: JSON.stringify(entries) } });
+  let checkoutProbes = 0;
+  /** @type {string[][]} */
+  const remotes = [];
+  env.execFileSync = (_file, args) => {
+    if (args.includes("rev-parse")) {
+      checkoutProbes += 1;
+      if (checkoutProbes > 1) return "true\nfalse\n/outer\n";
+      throw Object.assign(new Error("worktree required"), {
+        status: 128,
+        stderr: "fatal: this operation must be run in a work tree\n",
+        stdout: `true\nfalse\n${cwd}\n--max-count=0\n`,
+      });
+    }
+    remotes.push(args);
+    return args[2] === `--git-dir=${cwd}` ? "https://github.com/team/nested.git" : "https://github.com/team/outer.git";
   };
-  for (const transient of [true, false]) {
-    const moved = join(area, "moved");
-    let swapped = false;
-    let remoteProbes = 0;
-    env.execFileSync = (file, args, { env: overrides, ...options }) => {
-      const run = () => execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
-      // Older Git can report an empty root instead of throwing. Exercise the fallback on every version.
-      if (args.includes("--show-toplevel")) {
-        throw Object.assign(new Error("worktree required"), {
-          status: 128,
-          stderr: "fatal: this operation must be run in a work tree\n",
-        });
-      }
-      if (args.includes("remote")) remoteProbes += 1;
-      if (!args.includes("--is-inside-git-dir")) return run();
-      swapped = true;
-      renameSync(original, moved);
-      if (!transient) {
-        renameSync(replacement, original);
-        return run();
-      }
-      symlinkSync(replacement, original, "junction");
-      try {
-        return run();
-      } finally {
-        rmSync(original);
-        renameSync(moved, original);
-      }
+  const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.equal(checkoutProbes, 1);
+  assert.ok(remotes.length > 0 && remotes.every((args) => args[2] === `--git-dir=${cwd}`));
+  assert.deepEqual(readStored(store, config), { ...entries, "github.com:team/nested": { enabled: [] } });
+});
+
+test("rootless discovery rejects unverifiable partial checkout records before reading remotes", () => {
+  const cwd = "/outer/nested";
+  const valid = `true\nfalse\n${cwd}\n--max-count=0\n`;
+  for (const [stdout, canonical, wrongIdentity] of [
+    [valid, "/other", true],
+    [valid, cwd, true],
+    [valid.replace(cwd, "/unrelated"), cwd, false],
+    [valid.replace("true\nfalse", "false\ntrue"), cwd, false],
+    [valid.replace("--max-count=0", "--max-count=1"), cwd, false],
+  ]) {
+    const { env } = createEnvironment();
+    env.fs.realpathSync = (path) => (path === cwd ? String(canonical) : path);
+    let stats = 0;
+    env.fs.directoryIdentity = () => (++stats === 1 || !wrongIdentity ? "first" : "second");
+    /** @type {string[][]} */
+    const calls = [];
+    env.execFileSync = (_file, args) => {
+      calls.push(args);
+      throw Object.assign(new Error("worktree required"), {
+        status: 128,
+        stderr: "fatal: this operation must be run in a work tree\n",
+        stdout,
+      });
     };
-    const result = await runSkillsCommand(env, ["remove", anchored, "--repo"], { cwd, agentDir: "/agent" });
-    assert.equal(swapped, true);
-    assert.equal(result.exitCode, 1, result.lines.join("\n"));
-    assert.match(result.lines.join("\n"), /working directory changed/);
-    assert.equal(remoteProbes, 0);
-    assert.deepEqual(writes, []);
-    assert.deepEqual(readStored(store, config), entries);
+    assert.throws(() => configLocation(env, "repo", cwd, "/agent"), /Git checkout discovery failed/);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]?.includes("rev-parse"));
   }
 });
 
@@ -3103,7 +3096,7 @@ test("checkout discovery rejects malformed records without retrying", () => {
   const good = checkoutRecord("/work/a", "/work/a/.git");
   for (const output of [
     good.replace("--max-count=1", "--max-count=0"),
-    good.replace("/work/a\n--max-count=1", "/work/b\n--max-count=1"),
+    good.replace("/work/a/.git\n--max-count=1", "/work/b/.git\n--max-count=1"),
     good.slice(0, -4),
   ]) {
     let probes = 0;
