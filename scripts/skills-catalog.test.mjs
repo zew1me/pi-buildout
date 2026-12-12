@@ -539,8 +539,6 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     const trustedCloneLoader = new DefaultResourceLoader({
       cwd: secondClone,
       agentDir: cloneAgentDir,
-      // An explicit decision; Pi 1.9+ loaders otherwise treat trust as implicit. Pi 1.6.0 ignores the option.
-      projectTrustIsImplicit: false,
       settingsManager: SettingsManager.create(secondClone, cloneAgentDir, { projectTrusted: true }),
     });
     await trustedCloneLoader.reload();
@@ -607,31 +605,22 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
   }
 });
 
-// Upstream Pi saves project trust implicitly when a reload finds new project resources, and a later repository-relative
-// activation would inherit that decision. The Pi 1.9+ integrations never save it, and a resource loader treats trust
-// as implicit unless its host says otherwise. Pi 1.6.0's integration does not wire either change.
-const hasImplicitTrustGuards = !version.startsWith("1.6.");
-
-test(`pi ${version}: implicit project trust never activates repository-relative skills`, async (t) => {
+// Repository-relative activations are project resources, so they follow Pi's own trust rules: they prompt at startup,
+// load whenever the project is trusted, and count when a reload saves a session's implicit trust.
+test(`pi ${version}: repository-relative skills follow Pi's normal project trust`, async () => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-implicit-trust-"));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-project-trust-"));
   const previousHome = process.env.HOME;
   const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
   try {
     const patchedPackage = join(temporaryRoot, "package");
-    if (!hasImplicitTrustGuards) {
-      t.skip(`the pi ${version} integration does not guard implicit project trust`);
-      return;
-    }
     await createPatchedPackage(patchedPackage);
     const mainSource = await readFile(join(patchedPackage, "dist/main.js"), "utf8");
-    assert.match(mainSource, /const autoTrustOnReloadCwd = undefined;/u, "reload never saves trust implicitly");
-    assert.doesNotMatch(mainSource, /\? sessionCwd/u);
     assert.match(
-      await readFile(join(patchedPackage, "dist/core/resource-loader.d.ts"), "utf8"),
-      /projectTrustIsImplicit\?: boolean;/u,
-      "TypeScript hosts can declare an explicit trust decision",
+      mainSource,
+      /!hasRepositorySkillResources\(sessionCwd\)/u,
+      "a session that starts with repository skills resolved trust then, so a reload does not save it implicitly",
     );
 
     process.env.HOME = join(temporaryRoot, "home");
@@ -647,47 +636,45 @@ test(`pi ${version}: implicit project trust never activates repository-relative 
       "example.com:pi-skills/fixture": { enabled: ["./tools/repo"] },
     });
 
-    const { InteractiveMode } = await import(
-      pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
-    );
-    const saved = InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call({
-      sessionManager: { getCwd: () => cwd },
-      autoTrustOnReloadCwd: undefined,
-      settingsManager: { isProjectTrusted: () => true },
-      runtimeHost: { services: { agentDir } },
-      showWarning: (message) => assert.fail(message),
-    });
-    assert.equal(saved, false);
-    assert.equal(await exists(join(agentDir, "trust.json")), false);
-
     const { DefaultResourceLoader } = await import(
       pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
     );
     const { SettingsManager } = await import(pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href);
-    const load = async (/** @type {{ projectTrustIsImplicit?: boolean }} */ options) => {
+    const load = async (/** @type {boolean} */ projectTrusted) => {
       const loader = new DefaultResourceLoader({
         cwd,
         agentDir,
         noExtensions: true,
-        ...options,
-        settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: true }),
+        settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
       });
       await loader.reload();
       return loader.getSkills();
     };
-
-    // An SDK host that never made a trust decision gets the implicit default.
-    for (const options of [{}, { projectTrustIsImplicit: true }]) {
-      const { skills, diagnostics } = await load(options);
-      assert.deepEqual(skills, [], JSON.stringify(options));
-      assert.ok(diagnostics.some(({ message }) => message.includes("use /trust and restart Pi")));
-    }
-    const explicit = await load({ projectTrustIsImplicit: false });
+    // However the host reached its decision, including implicit trust, a trusted project loads the entry.
     assert.deepEqual(
-      explicit.skills.map(({ name }) => name),
+      (await load(true)).skills.map(({ name }) => name),
       ["repo"],
-      "an explicit trust decision activates the entry",
     );
+    const untrusted = await load(false);
+    assert.deepEqual(untrusted.skills, []);
+    assert.ok(untrusted.diagnostics.some(({ message }) => message.includes("use /trust and restart Pi")));
+
+    // A session that started without project resources saves its implicit trust on reload once a repository
+    // skill appears, as upstream does when other project resources appear.
+    const { InteractiveMode } = await import(
+      pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
+    );
+    const host = {
+      sessionManager: { getCwd: () => cwd },
+      autoTrustOnReloadCwd: cwd,
+      settingsManager: { isProjectTrusted: () => true },
+      runtimeHost: { services: { agentDir } },
+      showWarning: (/** @type {string} */ message) => assert.fail(message),
+    };
+    assert.equal(InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call(host), true);
+    assert.equal(host.autoTrustOnReloadCwd, undefined);
+    const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
+    assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
   } finally {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;

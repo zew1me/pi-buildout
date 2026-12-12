@@ -42,10 +42,6 @@
       "source": "built"
     },
     {
-      "path": "dist/core/resource-loader.d.ts",
-      "source": "built"
-    },
-    {
       "path": "dist/core/slash-commands.js",
       "source": "built"
     },
@@ -84,5 +80,5 @@
       "source": "unchanged"
     }
   ],
-  "maxUpstreamEditedLines": 81
+  "maxUpstreamEditedLines": 72
 }

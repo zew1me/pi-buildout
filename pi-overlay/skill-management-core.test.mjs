@@ -1461,24 +1461,27 @@ test("a saved path that now expands to an empty string is removable by its exact
   assert.deepEqual(readStored(store, "/agent/skills.json").enabled, ["/opt/alpha"]);
 });
 
-test("implicit project trust does not activate checkout-relative repository entries", async () => {
+test("checkout-relative repository entries follow the project's trust, however it was granted", async () => {
   const { env, store } = createEnvironment({
     files: { "/agent/repo-skills.json": JSON.stringify({ "github.com:team/app": { enabled: ["./skills/alpha"] } }) },
   });
   env.path = posix;
   withCheckouts(env, { "/work": "/work" });
   store.set("/work/skills/alpha", "");
+  let trusted = true;
   const context = {
     cwd: "/work",
     agentDir: "/agent",
-    settingsManager: { isProjectTrusted: () => true },
+    // Pi reports a project with no trust-requiring resources as trusted; the core does not second-guess it.
+    settingsManager: { isProjectTrusted: () => trusted },
     resolvedSkillResources: [],
     resolveResourcePath: (/** @type {string} */ path) => path,
   };
   assert.deepEqual((await resolveActiveSkillPaths(env, context)).paths, ["/work/skills/alpha"]);
-  const implicit = await resolveActiveSkillPaths(env, { ...context, projectTrustIsImplicit: true });
-  assert.deepEqual(implicit.paths, []);
-  assert.deepEqual(implicit.diagnostics, [{ type: "warning", message: trustRequiredMessage, path: "./skills/alpha" }]);
+  trusted = false;
+  const untrusted = await resolveActiveSkillPaths(env, context);
+  assert.deepEqual(untrusted.paths, []);
+  assert.deepEqual(untrusted.diagnostics, [{ type: "warning", message: trustRequiredMessage, path: "./skills/alpha" }]);
 });
 
 test("hasRepositoryRelativeSkills reports entries that currently resolve inside the checkout", () => {

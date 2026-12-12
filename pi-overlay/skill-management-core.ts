@@ -937,8 +937,6 @@ export type ActiveSkillPathsContext = {
   cwd: string;
   agentDir: string;
   settingsManager?: SettingsManagerLike;
-  /** The host found no trust-requiring resources when the session began; new repository paths still need trust. */
-  projectTrustIsImplicit?: boolean;
   /** Package resources already resolved by the resource loader for its current reload. */
   resolvedSkillResources?: readonly ResolvedSkillResource[];
   resolveResourcePath: (path: string) => string;
@@ -991,9 +989,9 @@ export async function resolveActiveSkillPaths(
     if (!value) throw new Error("path expands to an empty string");
     if (entry.scope !== "repo" || isAnchoredPath(env, value)) return resolveResourcePath(value);
 
-    // Entries follow the remote across clones, but trust belongs to the current checkout. Trust the host
-    // granted only because the session started without trust-requiring resources does not cover them.
-    if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
+    // Entries follow the remote across clones, but trust belongs to the current checkout, so they load only
+    // when Pi trusts this project, as its other project resources do.
+    if (!manager.isProjectTrusted()) {
       diagnostics.push({
         type: "warning",
         message: "Repository-relative active skill requires project trust; use /trust and restart Pi",

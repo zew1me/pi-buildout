@@ -1,6 +1,5 @@
 9687c079bc0e15812668a51c9a49885ff55b3e623188bda1684c54f69ffc4334  dist/core/project-trust.js
 86a7f4c1112f11a198ce2f23b4abfd1fb534a003ce0afa226b2b6de655a32295  dist/core/resource-loader.js
-bd6440b1bfc47910e0c1517c0a81e4c306f3cd8c4385535fce3038ad45904e20  dist/core/resource-loader.d.ts
 093860b01a21d07ee53457e566f46f238d80f51634092713fae832184e7dbb88  dist/core/slash-commands.js
 4351b7e992e1b55f41c8bfcdb155d7436b3e12db9cad4d0f5e3f8d022f220c43  dist/main.js
 08503238206aad6f3a65a0d93b02954765ca371f5143cda9003e408dff172123  dist/modes/interactive/interactive-mode.js

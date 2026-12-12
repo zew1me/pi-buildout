@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { assertCleanPackage } from "./skills-patch-fixture.mjs";
 
-const version = "1.6.0";
+const version = "1.9.0";
 const baseline = createHash("sha256").update("original\n").digest("hex");
 
 test("baseline manifest errors take precedence over a missing Pi fixture", async (t) => {

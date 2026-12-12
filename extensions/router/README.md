@@ -2,7 +2,7 @@
 
 A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, OpenAI,
 Claude (through the `claude-bridge` provider) and Gemini (through the `antigravity` provider). Select it with
-`/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.6.0 or later.
+`/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.9.0 or later.
 
 ## How it decides
 

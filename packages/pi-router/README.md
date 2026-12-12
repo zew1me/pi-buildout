@@ -1,6 +1,6 @@
 # @zew1me/pi-router
 
-Pi package for the `router/auto` model router. Requires Pi 1.6.0 or later.
+Pi package for the `router/auto` model router. Requires Pi 1.9.0 or later.
 
 Install with:
 

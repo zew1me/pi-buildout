@@ -1,46 +1,33 @@
-diff --git a/dist/core/resource-loader.d.ts b/dist/core/resource-loader.d.ts
-index a8230b4..f9e4577 100644
---- a/dist/core/resource-loader.d.ts
-+++ b/dist/core/resource-loader.d.ts
-@@ -80,6 +80,7 @@ export interface DefaultResourceLoaderOptions {
-     onPackageProgress?: ProgressCallback;
-     additionalExtensionPaths?: string[];
-     additionalSkillPaths?: string[];
-+    projectTrustIsImplicit?: boolean;
-     additionalPromptTemplatePaths?: string[];
-     additionalThemePaths?: string[];
-     extensionFactories?: InlineExtension[];
-@@ -136,6 +137,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
-     private packageManager;
-     private additionalExtensionPaths;
-     private additionalSkillPaths;
-+    private readonly projectTrustIsImplicit;
-     private additionalPromptTemplatePaths;
-     private additionalThemePaths;
-     private extensionFactories;
-@@ -158,6 +160,7 @@ export declare class DefaultResourceLoader implements ResourceLoader {
-     private extensionsResult;
-     private skills;
-     private skillDiagnostics;
-+    private activeSkillDiagnostics;
-     private prompts;
-     private promptDiagnostics;
-     private themes;
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 0146422..74b623c 100644
+index 0146422..6d06fff 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
-@@ -276,7 +276,7 @@ export class DefaultResourceLoader {
+@@ -217,7 +217,6 @@ export class DefaultResourceLoader {
+     packageManager;
+     additionalExtensionPaths;
+     additionalSkillPaths;
+-    projectTrustIsImplicit;
+     additionalPromptTemplatePaths;
+     additionalThemePaths;
+     extensionFactories;
+@@ -276,7 +275,6 @@ export class DefaultResourceLoader {
          this.packageManager.setProgressCallback(options.onPackageProgress);
          this.additionalExtensionPaths = options.additionalExtensionPaths ?? [];
          this.additionalSkillPaths = options.additionalSkillPaths ?? [];
 -        this.projectTrustIsImplicit = options.projectTrustIsImplicit ?? false;
-+        this.projectTrustIsImplicit = options.projectTrustIsImplicit ?? true;
          this.additionalPromptTemplatePaths = options.additionalPromptTemplatePaths ?? [];
          this.additionalThemePaths = options.additionalThemePaths ?? [];
          this.noExtensions = options.noExtensions ?? false;
+@@ -449,7 +447,6 @@ export class DefaultResourceLoader {
+                 cwd: this.cwd,
+                 agentDir: this.agentDir,
+                 settingsManager: this.settingsManager,
+-                projectTrustIsImplicit: this.projectTrustIsImplicit,
+                 resolvedSkillResources: resolvedPaths.skills,
+                 resolveResourcePath: (p) => this.resolveResourcePath(p),
+             });
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 862de91..2d0f1be 100644
+index 862de91..5a0860f 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -245,7 +245,7 @@ function pathInside(env, root, path) {
@@ -144,6 +131,19 @@ index 862de91..2d0f1be 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
+@@ -716,9 +730,9 @@ export async function resolveActiveSkillPaths(env, context) {
+             throw new Error("path expands to an empty string");
+         if (entry.scope !== "repo" || isAnchoredPath(env, value))
+             return resolveResourcePath(value);
+-        // Entries follow the remote across clones, but trust belongs to the current checkout. Trust the host
+-        // granted only because the session started without trust-requiring resources does not cover them.
+-        if (context.projectTrustIsImplicit || !manager.isProjectTrusted()) {
++        // Entries follow the remote across clones, but trust belongs to the current checkout, so they load only
++        // when Pi trusts this project, as its other project resources do.
++        if (!manager.isProjectTrusted()) {
+             diagnostics.push({
+                 type: "warning",
+                 message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
 @@ -790,7 +804,7 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
@@ -243,10 +243,10 @@ index 9eeb0fa..ce9c6af 100644
  export async function getSkillCatalog(options) {
      return core.getSkillCatalog(env, options);
 diff --git a/dist/main.js b/dist/main.js
-index 316c7a0..4f33c0e 100644
+index 316c7a0..2e69c6a 100644
 --- a/dist/main.js
 +++ b/dist/main.js
-@@ -645,12 +645,9 @@ export async function main(cliArgs, options) {
+@@ -645,10 +645,11 @@ export async function main(cliArgs, options) {
      }
      time("createSessionManager");
      const trustStore = new ProjectTrustStore(agentDir);
@@ -254,27 +254,39 @@ index 316c7a0..4f33c0e 100644
      const hasRepositorySkillResources = (cwd) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
 -    const autoTrustOnReloadCwd = parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd) &&
 -        !hasRepositorySkillResources(sessionCwd)
--        ? sessionCwd
--        : undefined;
-+    // Trust saved implicitly on reload would also authorize repository-relative skills added later.
-+    const autoTrustOnReloadCwd = undefined;
++    const sessionCwd = sessionManager.getCwd();
++    const autoTrustOnReloadCwd = parsed.projectTrustOverride === undefined &&
++        !hasRepositorySkillResources(sessionCwd) &&
++        !hasTrustRequiringProjectResources(sessionCwd)
+         ? sessionCwd
+         : undefined;
      const trustPromptMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
-     const projectTrustByCwd = new Map();
-     const resolvedExtensionPaths = resolveCliPaths(cwd, parsed.extensions);
+@@ -674,9 +675,9 @@ export async function main(cliArgs, options) {
+         const repositorySkillResources = hasRepositorySkillResources(cwd);
+         const hasTrustRequiringResources = repositorySkillResources || hasTrustRequiringProjectResources(cwd);
+         const shouldResolveProjectTrust = parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
+-        const configuredProjectTrust = cachedProjectTrust ?? parsed.projectTrustOverride ??
+-            (shouldResolveProjectTrust ? undefined : trustStore.get(cwd));
+-        const projectTrusted = configuredProjectTrust ?? !hasTrustRequiringResources;
++        const projectTrusted = shouldResolveProjectTrust
++            ? false
++            : (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
+         const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+         const services = await createAgentSessionServices({
+             cwd,
+@@ -713,7 +714,6 @@ export async function main(cliArgs, options) {
+                 onPackageProgress,
+                 additionalExtensionPaths: resolvedExtensionPaths,
+                 additionalSkillPaths: resolvedSkillPaths?.slice(),
+-                projectTrustIsImplicit: configuredProjectTrust == null && !hasTrustRequiringResources,
+                 additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
+                 additionalThemePaths: resolvedThemePaths,
+                 noExtensions: parsed.noExtensions,
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 60f58b6..3e7a736 100644
+index 60f58b6..b1244cf 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
-@@ -31,7 +31,7 @@ import { RADIUS_PROVIDER_ID } from "../../core/radius.js";
- import { planRadiusMcpServer } from "../../core/radius-mcp.js";
- import { formatMissingSessionCwdPrompt, getMissingSessionCwdOptions, MissingSessionCwdError, } from "../../core/session-cwd.js";
- import { SessionManager, sessionEntryToContextMessages, } from "../../core/session-manager.js";
--import { handleSkillsInteractive, hasRepositoryRelativeSkills } from "../../core/skill-management.js";
-+import { handleSkillsInteractive } from "../../core/skill-management.js";
- import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.js";
- import { getSourcePackageKey } from "../../core/source-info.js";
- import { withBuiltInRenderers } from "../../core/tools/renderers/index.js";
-@@ -4652,8 +4652,7 @@ export class InteractiveMode {
+@@ -4652,14 +4652,15 @@ export class InteractiveMode {
      }
      maybeSaveImplicitProjectTrustAfterReload() {
          const cwd = this.sessionManager.getCwd();
@@ -283,9 +295,19 @@ index 60f58b6..3e7a736 100644
 +        if (this.autoTrustOnReloadCwd !== cwd) {
              return false;
          }
-         if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
+-        if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
++        const agentDir = this.runtimeHost.services.agentDir;
++        if (!this.settingsManager.isProjectTrusted() ||
++            !(hasRepositoryRelativeSkills(cwd, agentDir) || hasTrustRequiringProjectResources(cwd))) {
+             return false;
+         }
+-        const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
++        const trustStore = new ProjectTrustStore(agentDir);
+         try {
+             if (trustStore.get(cwd) !== null) {
+                 this.autoTrustOnReloadCwd = undefined;
 diff --git a/docs/skills.md b/docs/skills.md
-index 0b5a18e..3b4185a 100644
+index 0b5a18e..ff7b29a 100644
 --- a/docs/skills.md
 +++ b/docs/skills.md
 @@ -107,7 +107,7 @@ Enable repository-scoped skills with `~/.pi/agent/repo-skills.json`:
@@ -297,7 +319,7 @@ index 0b5a18e..3b4185a 100644
  
  Manage activation with either the interactive `/skills` command or the one-shot CLI:
  
-@@ -128,13 +128,15 @@ pi skills add browser-testing-with-devtools --repo
+@@ -128,13 +128,13 @@ pi skills add browser-testing-with-devtools --repo
  pi skills remove browser-testing-with-devtools --repo
  ```
  
@@ -307,12 +329,11 @@ index 0b5a18e..3b4185a 100644
 -Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed and stores any other path as an absolute path, under `~` when it is in your home directory. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
 +Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
  
- If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
+-If you add the first repository-relative skill after Pi started without a checkout trust decision, the entry is saved but stays inactive. Use `/trust` and restart Pi, or restart to be prompted for trust. Each checkout needs its own trust decision.
++A repository-relative entry is a project resource and follows Pi's project trust like the others: Pi asks for trust at startup when a checkout has one, and the entry loads only while the checkout is trusted. In an untrusted checkout the entry is saved but stays inactive; use `/trust` and restart Pi. Adding the first one to a session that started without project resources keeps that session's implicit trust, and Pi saves the trust after the reload, as it does for other project resources. Each checkout needs its own trust decision.
  
 -Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load. This flag does not let reload silently save project trust when repository-relative skills would load on a subsequent run.
 +Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
-+
-+Pi does not save project trust implicitly. When a reload finds project resources that the session started without, they load for the current session, and Pi asks for trust on the next launch; a saved decision would otherwise also authorize repository-relative skills added later. SDK hosts that create a `DefaultResourceLoader` treat project trust as implicit unless they pass `projectTrustIsImplicit: false` after making an explicit trust decision, so repository-relative skills stay inactive by default.
  
  ## Write portable frontmatter
  
