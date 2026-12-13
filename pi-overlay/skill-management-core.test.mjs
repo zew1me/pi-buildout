@@ -5622,3 +5622,25 @@ test("a partial staging write removes the temporary file without renaming the co
   assert.equal(store.has(`${config}.4242.tmp`), false);
   assert.deepEqual(writes, []);
 });
+
+test("a failed temporary-file cleanup reports separately and preserves the update error", async () => {
+  const cwd = "/work";
+  const config = "/agent/directory-skills.json";
+  const before = JSON.stringify({ [cwd]: { enabled: ["./existing"] } });
+  const { env, store, reported } = createEnvironment({
+    files: { [cwd]: "", "/work/review": "", [config]: before },
+  });
+  env.path = posix;
+  env.fs.renameSync = () => {
+    throw Object.assign(new Error("read-only file system"), { code: "EROFS" });
+  };
+  env.fs.rmSync = () => {
+    throw Object.assign(new Error("cannot unlink temp file"), { code: "EROFS" });
+  };
+  const result = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /read-only file system/);
+  assert.equal(reported.length, 1);
+  assert.match(reported[0] ?? "", /Could not remove temporary skill configuration file.*cannot unlink temp file/);
+  assert.equal(store.get(config), before);
+});

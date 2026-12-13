@@ -183,7 +183,15 @@ function writeJson(env: SkillEnvironment, path: string, value: JsonRecord, asser
     assertCurrent();
     env.fs.renameSync(tempPath, path);
   } catch (error) {
-    env.fs.rmSync(tempPath, { force: true });
+    try {
+      env.fs.rmSync(tempPath, { force: true });
+    } catch (cleanupError) {
+      env.reportError(
+        `Could not remove temporary skill configuration file ${tempPath}: ${
+          cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+        }`,
+      );
+    }
     throw error;
   }
 }
