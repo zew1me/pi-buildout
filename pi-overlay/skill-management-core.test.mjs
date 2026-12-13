@@ -4590,7 +4590,7 @@ test("ambiguous literal and expanding directory entries have distinct listed rem
   const listed = await runSkillsCommand(env, ["active"], options);
   assert.deepEqual(listed.lines, [
     "Active skills:",
-    "  directory: file:///work/%24TAG/review",
+    exactCliRow("directory", source, "literal"),
     exactCliRow("directory", source),
   ]);
   assert.equal(
@@ -4927,7 +4927,7 @@ test("explicit stored selectors can remove the unresolved expanding entry withou
   const command = `/skills remove --directory --stored-expanding -- ${source}`;
   assert.deepEqual(active.lines, [
     "Active skills:",
-    "  directory: file:///work/%24TAG",
+    `  directory: ${source} (remove with: /skills remove --directory --stored-literal -- ${source})`,
     `  directory: ${source} (remove with: ${command})`,
   ]);
   await handleSkillsInteractive(env, command, context);
@@ -5042,8 +5042,8 @@ test("active warns about malformed directory configuration without hiding other 
 });
 
 test("directory exact removal survives swapped variables and quotes apostrophes for each shell", async () => {
-  const first = "${LEFT}/owner's/it’s/SKILL.md";
-  const second = "$RIGHT/owner's/it’s/SKILL.md";
+  const first = "${LEFT}/owner's/it‘s/it’s/it‚s/it‛s/SKILL.md";
+  const second = "$RIGHT/owner's/it‘s/it’s/it‚s/it‛s/SKILL.md";
   const fixed = "fixed/SKILL.md";
   const variables = { LEFT: "left", RIGHT: "right" };
   const config = "/agent/directory-skills.json";
@@ -5051,8 +5051,8 @@ test("directory exact removal survives swapped variables and quotes apostrophes 
     variables,
     files: {
       "/work": "",
-      "/work/left/owner's/it’s/SKILL.md": "",
-      "/work/right/owner's/it’s/SKILL.md": "",
+      "/work/left/owner's/it‘s/it’s/it‚s/it‛s/SKILL.md": "",
+      "/work/right/owner's/it‘s/it’s/it‚s/it‛s/SKILL.md": "",
       "/work/fixed/SKILL.md": "",
       [config]: JSON.stringify({ "/work": { enabled: [first, second, fixed] } }),
     },
@@ -5061,8 +5061,8 @@ test("directory exact removal survives swapped variables and quotes apostrophes 
   const options = { cwd: "/work", agentDir: "/agent" };
   const active = await runSkillsCommand(env, ["active"], options);
   const command = "pi skills remove --directory --stored-expanding --";
-  const posixCommand = `${command} '\${LEFT}/owner'"'"'s/it’s/SKILL.md'`;
-  const powerShellCommand = `${command} '\${LEFT}/owner''s/it’’s/SKILL.md'`;
+  const posixCommand = `${command} '\${LEFT}/owner'"'"'s/it‘s/it’s/it‚s/it‛s/SKILL.md'`;
+  const powerShellCommand = `${command} '\${LEFT}/owner''s/it‘‘s/it’’s/it‚‚s/it‛‛s/SKILL.md'`;
   assert.equal(active.exitCode, 0);
   assert.equal(
     active.lines[1],
@@ -5086,4 +5086,33 @@ test("directory exact removal survives swapped variables and quotes apostrophes 
   const removed = await runSkillsCommand(env, ["remove", "--directory", "--stored-expanding", "--", first], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)["/work"].enabled, [second, fixed]);
+});
+
+test("a listed literal directory selector survives setting a previously unset variable", async () => {
+  const source = "$TAG/review";
+  const fixed = "blue/review";
+  const config = "/agent/directory-skills.json";
+  /** @type {Record<string, string>} */
+  const variables = {};
+  const { env, store } = createEnvironment({
+    variables,
+    files: { "/work": "", "/work/$TAG/review": "", "/work/blue/review": "" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const operand of ["file:///work/%24TAG/review", "./blue/review"]) {
+    const added = await runSkillsCommand(env, ["add", operand, "--directory"], options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+  const listed = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(listed.lines, [
+    "Active skills:",
+    exactCliRow("directory", source, "literal"),
+    "  directory: /work/blue/review",
+  ]);
+  Object.assign(variables, { TAG: "blue" });
+  const removed = await runSkillsCommand(env, ["remove", "--directory", "--stored-literal", "--", source], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [fixed]);
 });

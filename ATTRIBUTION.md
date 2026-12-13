@@ -480,6 +480,12 @@ hiding other scopes, and path-based removal hints changing meaning when variable
 commands, stores in-base literal paths relative to the base, warns without hiding other scopes, and prints exact
 selectors for expanding directory entries. The review informed behavior and tests only; no code was copied.
 
+[CodeRabbit's review of `75bfdead`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6318628947)
+identified two more PowerShell single-quote characters and a literal directory removal hint that could be reinterpreted
+when a variable was set after listing. The overlay adds the two characters to its existing quoting rule and uses exact
+selectors for directory entries containing variable syntax in either mode. The review informed behavior and tests; its
+suggested verified-URL fallback and probe code were not adopted.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

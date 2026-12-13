@@ -1566,7 +1566,7 @@ function storedRemovalCommand(
   const command = `${surface} remove --${scope} ${selector} --`;
   if (interactive) return `${source} (remove with: ${command} ${source})`;
   const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
-  const powershell = `'${source.replace(/['‘’]/g, "$&$&")}'`;
+  const powershell = `'${source.replace(/['‘’‚‛]/g, "$&$&")}'`;
   return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
 }
 
@@ -1596,7 +1596,7 @@ function entriesNeedingStoredRemoval(
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
   // A rebased directory operand can name a different activation after variables change.
   const exact = new Set(
-    entries.filter(({ scope, source, literal }) => scope === "directory" && expandsVariables(source, literal === true)),
+    entries.filter(({ scope, source }) => scope === "directory" && expandsVariables(source, false)),
   );
   for (const entry of entries) {
     const { scope, source, literal } = entry;

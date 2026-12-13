@@ -98,7 +98,7 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..6e0f3c0
+index 0000000..608fd77
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
 @@ -0,0 +1,1857 @@
@@ -1307,7 +1307,7 @@ index 0000000..6e0f3c0
 +    if (interactive)
 +        return `${source} (remove with: ${command} ${source})`;
 +    const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
-+    const powershell = `'${source.replace(/['‘’]/g, "$&$&")}'`;
++    const powershell = `'${source.replace(/['‘’‚‛]/g, "$&$&")}'`;
 +    return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
 +}
 +function hasDistinctPathModes(entries) {
@@ -1325,7 +1325,7 @@ index 0000000..6e0f3c0
 +    // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
 +    const pathGroups = new Map();
 +    // A rebased directory operand can name a different activation after variables change.
-+    const exact = new Set(entries.filter(({ scope, source, literal }) => scope === "directory" && expandsVariables(source, literal === true)));
++    const exact = new Set(entries.filter(({ scope, source }) => scope === "directory" && expandsVariables(source, false)));
 +    for (const entry of entries) {
 +        const { scope, source, literal } = entry;
 +        if (!scopesWithVariants.has(scope))

@@ -32,7 +32,7 @@ index 6d06fff..333c394 100644
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
          this.activeSkillDiagnostics = activeSkills.diagnostics;
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 5a0860f..6e0f3c0 100644
+index 5a0860f..608fd77 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -84,20 +84,103 @@ function withSkillConfigLock(env, path, fn) {
@@ -1143,7 +1143,7 @@ index 5a0860f..6e0f3c0 100644
 +    if (interactive)
 +        return `${source} (remove with: ${command} ${source})`;
 +    const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
-+    const powershell = `'${source.replace(/['‘’]/g, "$&$&")}'`;
++    const powershell = `'${source.replace(/['‘’‚‛]/g, "$&$&")}'`;
 +    return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
 +}
 +function hasDistinctPathModes(entries) {
@@ -1161,7 +1161,7 @@ index 5a0860f..6e0f3c0 100644
 +    // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
 +    const pathGroups = new Map();
 +    // A rebased directory operand can name a different activation after variables change.
-+    const exact = new Set(entries.filter(({ scope, source, literal }) => scope === "directory" && expandsVariables(source, literal === true)));
++    const exact = new Set(entries.filter(({ scope, source }) => scope === "directory" && expandsVariables(source, false)));
 +    for (const entry of entries) {
 +        const { scope, source, literal } = entry;
 +        if (!scopesWithVariants.has(scope))
