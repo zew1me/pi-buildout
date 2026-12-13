@@ -5696,3 +5696,109 @@ test("repo add aborts under the lock if the repository key changes during catalo
   assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
   assert.deepEqual(readStored(store, config)["github.com:team/beta"].enabled, ["review"]);
 });
+
+test("checkout-keyed directory and repo adds reject subdirectory catalog names but keep checkout-root names", async () => {
+  const root = "/work/app";
+  const sub = "/work/app/sub";
+  const plain = "/plain";
+  const subSkillPath = `${sub}/.agents/skills/sub-only/SKILL.md`;
+  const rootSkillPath = `${root}/.agents/skills/root-wide/SKILL.md`;
+  const cwdPiSkillPath = `${sub}/.pi/skills/cwd-pi/SKILL.md`;
+  const plainSkillPath = `${plain}/.agents/skills/plain-local/SKILL.md`;
+  const projectPkgPath = `${sub}/pkg/local-pkg/SKILL.md`;
+  const { env, store } = createEnvironment({
+    files: {
+      [root]: "",
+      [sub]: "",
+      [plain]: "",
+      [subSkillPath]: "",
+      [rootSkillPath]: "",
+      [cwdPiSkillPath]: "",
+      [plainSkillPath]: "",
+      [projectPkgPath]: "",
+    },
+  });
+  env.path = posix;
+  withCheckouts(env, { [root]: root, [sub]: root });
+  const originalExec = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (args[1] === plain) throw nonRepositoryError();
+    return originalExec(file, args, options);
+  };
+  env.loadSkillsFromDir = ({ dir }) => {
+    if (dir === `${sub}/.agents/skills`)
+      return { skills: [{ name: "sub-only", description: "", filePath: subSkillPath }] };
+    if (dir === `${root}/.agents/skills`)
+      return { skills: [{ name: "root-wide", description: "", filePath: rootSkillPath }] };
+    if (dir === `${sub}/.pi/skills`) return { skills: [{ name: "cwd-pi", description: "", filePath: cwdPiSkillPath }] };
+    if (dir === `${plain}/.agents/skills`)
+      return { skills: [{ name: "plain-local", description: "", filePath: plainSkillPath }] };
+    return { skills: [] };
+  };
+  env.resolvePackageResources = ({ cwd }) =>
+    Promise.resolve({
+      skills:
+        cwd === sub
+          ? [
+              {
+                enabled: true,
+                path: projectPkgPath,
+                metadata: { origin: "package", source: "local", scope: "project" },
+              },
+            ]
+          : [],
+    });
+  env.loadSkills = ({ skillPaths }) => ({
+    skills: skillPaths.flatMap((path) =>
+      path === projectPkgPath
+        ? [{ name: "project-pkg", description: "", filePath: projectPkgPath }]
+        : env.fs.existsSync(path)
+          ? [{ name: path.split("/").at(-1) ?? path, description: "", filePath: path }]
+          : [],
+    ),
+  });
+  const trusted = { isProjectTrusted: () => true };
+
+  // Subdirectory `.agents/skills`, `.pi/skills`, and project-scoped packages are rejected for both --directory and --repo.
+  /** @type {readonly [string, string][]} */
+  const cwdOnlyCases = [
+    ["sub-only", subSkillPath],
+    ["cwd-pi", cwdPiSkillPath],
+    ["project-pkg", projectPkgPath],
+  ];
+  for (const [name, expectedPath] of cwdOnlyCases) {
+    for (const scope of ["directory", "repo"]) {
+      const rejected = await runSkillsCommand(env, ["add", name, `--${scope}`], {
+        cwd: sub,
+        agentDir: "/agent",
+        settingsManager: trusted,
+      });
+      assert.equal(rejected.exitCode, 1);
+      assert.match(firstLine(rejected), /only discoverable from this working directory/);
+      assert.ok(firstLine(rejected).includes(expectedPath));
+    }
+  }
+  assert.equal(store.has("/agent/directory-skills.json"), false);
+  assert.equal(store.has("/agent/repo-skills.json"), false);
+
+  // Checkout-root `.agents/skills` resolves from every cwd in the checkout and remains addable by name.
+  for (const scope of ["directory", "repo"]) {
+    const added = await runSkillsCommand(env, ["add", "root-wide", `--${scope}`], {
+      cwd: sub,
+      agentDir: "/agent",
+      settingsManager: trusted,
+    });
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")[root].enabled, ["root-wide"]);
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, ["root-wide"]);
+
+  // Outside Git, a plain directory bucket belongs only to that directory, so its local catalog name is allowed.
+  const plainAdded = await runSkillsCommand(env, ["add", "plain-local", "--directory"], {
+    cwd: plain,
+    agentDir: "/agent",
+    settingsManager: trusted,
+  });
+  assert.equal(plainAdded.exitCode, 0, plainAdded.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")[plain].enabled, ["plain-local"]);
+});

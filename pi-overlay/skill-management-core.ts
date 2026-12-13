@@ -23,7 +23,7 @@ export type SettingsManagerLike = {
 type ResolvedSkillResource = {
   enabled: boolean;
   path: string;
-  metadata: { origin: string; source: string };
+  metadata: { origin: string; source: string; scope?: string };
 };
 
 type SkillCatalogOptions = {
@@ -1111,6 +1111,7 @@ type MutationTarget = {
   location: { path?: string; key?: string };
   context: EntryContext;
   checkoutRoot?: string | undefined;
+  directoryInCheckout?: boolean;
   repoIdentity?: RepoIdentity;
 };
 
@@ -1134,8 +1135,17 @@ function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, a
       repoIdentity: identity,
     };
   }
+  if (scope === "directory") {
+    const checkoutRoot = findRepoRoot(env, cwd, true);
+    const key = resolveDirectoryKey(env, cwd, { value: checkoutRoot });
+    return {
+      location: { path: env.path.join(agentDir, "directory-skills.json"), key },
+      context: { cwd, scope, root: key },
+      directoryInCheckout: checkoutRoot !== undefined,
+    };
+  }
   const location = configLocation(env, scope, cwd, agentDir);
-  return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
+  return { location, context: { cwd, scope, root: undefined } };
 }
 
 export function updatePersistedSkill(
@@ -1620,8 +1630,8 @@ export function repositoryRelativeSkillStatus(
   return present ? "present" : "absent";
 }
 
-function getProjectAgentSkillDirs(env: SkillEnvironment, cwd: string): string[] {
-  const dirs: string[] = [];
+function getProjectAgentSkillDirEntries(env: SkillEnvironment, cwd: string): { dir: string; cwdScoped: boolean }[] {
+  const dirs: { dir: string; cwdScoped: boolean }[] = [];
   const repoRoot = findRepoRoot(env, cwd);
   const resolvedCwd = env.path.resolve(cwd);
   if (!env.fs.existsSync(resolvedCwd)) return dirs;
@@ -1640,7 +1650,11 @@ function getProjectAgentSkillDirs(env: SkillEnvironment, cwd: string): string[] 
       const fromRoot = env.path.relative(stopAt, current);
       if (fromRoot === ".." || fromRoot.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(fromRoot)) break;
     }
-    dirs.push(env.path.join(current, ".agents", "skills"));
+    // Only `<checkoutRoot>/.agents/skills` is searched from every working directory in that checkout.
+    dirs.push({
+      dir: env.path.join(current, ".agents", "skills"),
+      cwdScoped: stopAt === undefined || current !== stopAt,
+    });
     if (current === stopAt) break;
     const parent = env.path.dirname(current);
     if (parent === current) break;
@@ -1649,38 +1663,71 @@ function getProjectAgentSkillDirs(env: SkillEnvironment, cwd: string): string[] 
   return dirs;
 }
 
-export function getSkillCatalogDirs(
+function getSkillCatalogDirEntries(
   env: SkillEnvironment,
   { cwd, agentDir, projectTrusted = false }: { cwd: string; agentDir: string; projectTrusted?: boolean },
-): string[] {
-  const dirs = [env.path.join(agentDir, "skills"), env.path.join(env.homedir(), ".agents", "skills")];
+): { dir: string; cwdScoped: boolean }[] {
+  const dirs: { dir: string; cwdScoped: boolean }[] = [
+    { dir: env.path.join(agentDir, "skills"), cwdScoped: false },
+    { dir: env.path.join(env.homedir(), ".agents", "skills"), cwdScoped: false },
+  ];
   if (projectTrusted) {
-    dirs.push(env.path.join(cwd, env.configDirName, "skills"), ...getProjectAgentSkillDirs(env, cwd));
+    dirs.push(
+      { dir: env.path.join(cwd, env.configDirName, "skills"), cwdScoped: true },
+      ...getProjectAgentSkillDirEntries(env, cwd),
+    );
   }
   return dirs;
 }
 
-export async function getSkillCatalog(
+export function getSkillCatalogDirs(
+  env: SkillEnvironment,
+  options: { cwd: string; agentDir: string; projectTrusted?: boolean },
+): string[] {
+  return getSkillCatalogDirEntries(env, options).map(({ dir }) => dir);
+}
+
+type CatalogSkillEntry = CatalogSkill & { cwdScoped: boolean };
+
+async function getSkillCatalogEntries(
   env: SkillEnvironment,
   { cwd, agentDir, settingsManager, resolvedSkillResources }: SkillCatalogOptions,
-): Promise<CatalogSkill[]> {
+): Promise<CatalogSkillEntry[]> {
   const manager = settingsManager ?? env.createSettingsManager(cwd, agentDir);
-  const found = new Map<string, CatalogSkill>();
-  const addSkills = (skills: CatalogSkill[]): void => {
+  const found = new Map<string, CatalogSkillEntry>();
+  const addSkills = (skills: CatalogSkill[], cwdScoped: boolean): void => {
     for (const skill of skills) {
-      if (!found.has(skill.name)) found.set(skill.name, skill);
+      if (!found.has(skill.name)) found.set(skill.name, { ...skill, cwdScoped });
     }
   };
 
-  for (const dir of getSkillCatalogDirs(env, { cwd, agentDir, projectTrusted: manager.isProjectTrusted() })) {
-    addSkills(env.loadSkillsFromDir({ dir, source: "path" }).skills);
+  for (const { dir, cwdScoped } of getSkillCatalogDirEntries(env, {
+    cwd,
+    agentDir,
+    projectTrusted: manager.isProjectTrusted(),
+  })) {
+    addSkills(env.loadSkillsFromDir({ dir, source: "path" }).skills, cwdScoped);
   }
 
   const resolved =
     resolvedSkillResources ?? (await env.resolvePackageResources({ cwd, agentDir, settingsManager: manager })).skills;
   const addResolvedSkills = (resources: ResolvedSkillResource[]): void => {
-    const paths = resources.filter((resource) => resource.enabled).map((resource) => resource.path);
-    addSkills(env.loadSkills({ cwd, agentDir, skillPaths: paths, includeDefaults: false }).skills);
+    const enabled = resources.filter((resource) => resource.enabled);
+    if (enabled.length === 0) {
+      addSkills(env.loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: false }).skills, false);
+      return;
+    }
+    // Partition into contiguous runs of project-scoped vs user-scoped resources so precedence stays identical
+    // while recording whether the winning skill only exists in this working directory's project settings.
+    let start = 0;
+    while (start < enabled.length) {
+      const cwdScoped = enabled[start]?.metadata.scope === "project";
+      let end = start + 1;
+      while (end < enabled.length && (enabled[end]?.metadata.scope === "project") === cwdScoped) end += 1;
+      const paths = enabled.slice(start, end).map((resource) => resource.path);
+      addSkills(env.loadSkills({ cwd, agentDir, skillPaths: paths, includeDefaults: false }).skills, cwdScoped);
+      start = end;
+    }
   };
 
   addResolvedSkills(resolved.filter((resource) => resource.metadata.origin === "package"));
@@ -1691,11 +1738,19 @@ export async function getSkillCatalog(
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export async function getSkillCatalog(env: SkillEnvironment, options: SkillCatalogOptions): Promise<CatalogSkill[]> {
+  return (await getSkillCatalogEntries(env, options)).map(({ name, description, filePath }) => ({
+    name,
+    description,
+    filePath,
+  }));
+}
+
 async function resolveSkillSource(
   env: SkillEnvironment,
   source: string,
   options: SkillCatalogOptions,
-): Promise<{ normalized: string; resolved: string | undefined }> {
+): Promise<{ normalized: string; resolved: string | undefined; cwdScoped?: boolean }> {
   if (looksLikePath(source)) {
     const resolvedPath = resolveSkillPath(env, source, options.cwd);
     if (!env.fs.existsSync(resolvedPath)) return { normalized: resolvedPath, resolved: undefined };
@@ -1709,10 +1764,15 @@ async function resolveSkillSource(
 
   // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
   // resolve the selected skill. A bare local folder is retained as a path only when no catalog entry wins.
-  const catalog = await getSkillCatalog(env, options);
+  const catalog = await getSkillCatalogEntries(env, options);
   const catalogSkill = catalog.find((skill) => skill.name === source);
   const normalized = containsSkills(env, resolvedPath, options) && !catalogSkill ? resolvedPath : source;
-  return { normalized, resolved: normalized === source ? catalogSkill?.filePath : resolvedPath };
+  const isCatalogName = normalized === source;
+  return {
+    normalized,
+    resolved: isCatalogName ? catalogSkill?.filePath : resolvedPath,
+    ...(isCatalogName && catalogSkill?.cwdScoped ? { cwdScoped: true } : {}),
+  };
 }
 
 function commandName(allowSession = false): string {
@@ -2109,7 +2169,7 @@ async function runMutationCommand(
   }
   const resolvedTarget = scope === "session" ? undefined : mutationTarget(env, scope, options.cwd, options.agentDir);
   const resolution = command === "add" ? await resolveSkillSource(env, source, options) : undefined;
-  if (resolution) validateSkillActivation(env, source, resolution.resolved);
+  if (resolution) validateSkillActivation(env, source, resolution, scope, resolvedTarget);
 
   if (scope === "session" || resolvedTarget === undefined) {
     // Add already resolved the path or catalog name. Do not interpret the resolved path as another operand.
@@ -2136,10 +2196,21 @@ async function runMutationCommand(
   return { exitCode: 0, lines: [`${command === "add" ? "Enabled" : "Disabled"} ${source} for ${scope} scope.`] };
 }
 
-function validateSkillActivation(env: SkillEnvironment, source: string, path: string | undefined): void {
-  if (!path) throw new Error(skillNotFoundMessage(env, source));
-  const issue = skillLoadPathIssue(path);
+function validateSkillActivation(
+  env: SkillEnvironment,
+  source: string,
+  { resolved, cwdScoped }: { resolved: string | undefined; cwdScoped?: boolean },
+  scope: SkillScope,
+  target: MutationTarget | undefined,
+): void {
+  if (!resolved) throw new Error(skillNotFoundMessage(env, source));
+  const issue = skillLoadPathIssue(resolved);
   if (issue) throw new Error(`Cannot activate ${source}: ${issue}.`);
+  if (cwdScoped && (scope === "repo" || (scope === "directory" && target?.directoryInCheckout))) {
+    throw new Error(
+      `Cannot activate catalog skill ${source} by name for ${scope} scope because it is only discoverable from this working directory; add its path instead (${resolved}).`,
+    );
+  }
 }
 
 /** Pi resolves concrete paths again with trim enabled, including paths already decoded from file URLs. */
