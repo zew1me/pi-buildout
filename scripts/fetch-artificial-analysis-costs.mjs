@@ -77,6 +77,15 @@ export const ROUTE_SLUGS = {
   "antigravity/gemini-4-carbon:high": "gemini-4-carbon",
 };
 
+/**
+ * Built-in routes without an Artificial Analysis listing, placed relative to a listed reference route.
+ * `weightFactor` multiplies the reference route's band weight before normalizing the band to max 1.
+ */
+export const RELATIVE_ROUTES = {
+  "github-copilot/mai-code-2-flash:low": { base: "openai-codex/gpt-6-luna:low", weightFactor: 1 / 0.98 },
+  "github-copilot/mai-code-2-flash:medium": { base: "openai-codex/gpt-6-luna:medium", weightFactor: 1 / 0.98 },
+};
+
 export class FetchError extends Error {}
 
 function describeStatus(response) {
@@ -140,17 +149,29 @@ export function costsByRoute(models, routeSlugs = ROUTE_SLUGS) {
 /**
  * Cost weights relative to each band: 1 for the band's cheapest route per task, halving for each (rounded)
  * doubling of cost. Bands are normalized independently and rounded to powers of two, so the snapshot holds no
- * absolute costs. Routes without a cost are left out of every band.
+ * absolute costs. Routes in `relativeRoutes` are placed relative to their reference route before renormalizing
+ * the band to max 1. Routes without a cost or relative placement are left out of every band.
  */
-export function deriveBandWeights(costs, bands) {
+export function deriveBandWeights(costs, bands, relativeRoutes = RELATIVE_ROUTES) {
   const weights = {};
   for (const [band, routes] of Object.entries(bands)) {
     const priced = routes.filter((route) => costs.has(route));
     if (priced.length === 0) continue;
     const cheapest = Math.min(...priced.map((route) => costs.get(route)));
+    const bandWeights = new Map(
+      priced.map((route) => [route, 2 ** -Math.round(Math.log2(costs.get(route) / cheapest))]),
+    );
+    for (const route of routes) {
+      if (bandWeights.has(route)) continue;
+      const relative = relativeRoutes[route];
+      const baseWeight = relative ? bandWeights.get(relative.base) : undefined;
+      if (baseWeight !== undefined) bandWeights.set(route, baseWeight * relative.weightFactor);
+    }
+    const maxWeight = Math.max(...bandWeights.values());
+    const scale = maxWeight > 1 ? 1 / maxWeight : 1;
     weights[band] = Object.fromEntries(
-      priced
-        .map((route) => [route, 2 ** -Math.round(Math.log2(costs.get(route) / cheapest))])
+      [...bandWeights]
+        .map(([route, weight]) => [route, scale === 1 ? weight : Number((weight * scale).toPrecision(12))])
         .sort(([a, wa], [b, wb]) => wb - wa || a.localeCompare(b)),
     );
   }
@@ -169,7 +190,7 @@ export function buildSnapshot(bands, { fetchedAt, intelligenceIndexVersion }) {
     intelligenceIndexVersion: intelligenceIndexVersion ?? null,
     method:
       "Derived weights only, relative within each archetype band: 1 = the band's cheapest route per task, " +
-      "halved for each rounded doubling of cost.",
+      "halved for each rounded doubling of cost, with manual relative placements normalized into the same band.",
     bands,
   };
 }
@@ -252,7 +273,9 @@ async function main() {
   for (const route of priced.unpriced) console.warn(`${name}: no cost per task for ${route}; left unweighted.`);
   const { bands, scores } = await routerBands();
   for (const route of scores.keys()) {
-    if (!(route in ROUTE_SLUGS)) console.warn(`${name}: built-in route ${route} has no slug in ROUTE_SLUGS.`);
+    if (!(route in ROUTE_SLUGS) && !(route in RELATIVE_ROUTES)) {
+      console.warn(`${name}: built-in route ${route} has no slug in ROUTE_SLUGS or entry in RELATIVE_ROUTES.`);
+    }
   }
   for (const [route, score] of priced.intelligence) {
     if (!scores.has(route)) console.warn(`${name}: ${route} is not a built-in route; check ROUTE_SLUGS.`);
