@@ -1412,7 +1412,10 @@ test("~ and variable spellings are persisted as typed and repeated adds deduplic
 
   const removed = await runSkillsCommand(env, ["remove", "$HOME/skills/alpha", "--global"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/skills.json").enabled, ["${REPOS}/app/.agents/skills/beta/SKILL.md"]);
+  assert.deepEqual(readStored(store, "/agent/skills.json").enabled, [
+    "~/skills/alpha",
+    "${REPOS}/app/.agents/skills/beta/SKILL.md",
+  ]);
 });
 
 test("a $PWD or $OLDPWD spelling is persisted as the absolute path it named", async () => {
@@ -2968,6 +2971,7 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     GIT_TRACE2_PERF: "1",
     GIT_TRACE_SETUP: "1",
     GIT_TRACE_REFS: "1",
+    GIT_TRACE_PERFORMANCE: "1",
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
   };
   for (const args of [
@@ -4643,6 +4647,54 @@ test("fixed and variable directory activations persist in either insertion order
     );
   }
 });
+
+for (const scope of /** @type {const} */ (["global", "directory", "repo"])) {
+  test(`${scope} removal preserves the other expansion class and lists exact selectors`, async () => {
+    const fixed = "/opt/review";
+    const portable = "$ROOT/review";
+    const alias = "/alias/review";
+    const config = `/agent/${scope === "global" ? "skills" : `${scope}-skills`}.json`;
+    const options = { cwd: "/work", agentDir: "/agent" };
+    const { env, store } = createEnvironment({
+      files: { "/work": "", [fixed]: "", [alias]: "" },
+      variables: { ROOT: "/opt" },
+    });
+    env.path = posix;
+    env.fs.realpathSync = (path) => (path === alias ? fixed : path);
+    withCheckouts(env, { "/work": "/work" });
+    const run = async (/** @type {string[]} */ args) => {
+      const result = await runSkillsCommand(env, args, options);
+      assert.equal(result.exitCode, 0, result.lines.join("\n"));
+      return result;
+    };
+    const saved = () => {
+      const json = readStored(store, config);
+      const bucket = scope === "global" ? json : json[scope === "repo" ? "github.com:team/app" : options.cwd];
+      return bucket?.enabled ?? [];
+    };
+    for (const [operand, remaining] of /** @type {const} */ ([
+      [fixed, portable],
+      [portable, fixed],
+      [alias, portable],
+    ])) {
+      for (const source of [fixed, portable]) await run(["add", source, `--${scope}`]);
+      assert.deepEqual(saved(), [fixed, portable]);
+      const listed = await run(["active"]);
+      for (const source of [fixed, portable]) {
+        assert.ok(
+          listed.lines.includes(
+            `  ${scope}: ${source} (remove with: pi skills remove --${scope} --stored-expanding -- '${source}')`,
+          ),
+        );
+      }
+      await run(["remove", operand, `--${scope}`]);
+      assert.deepEqual(saved(), [remaining]);
+      // A different spelling can still remove a canonical match when only one class remains.
+      await run(["remove", alias, `--${scope}`]);
+      assert.deepEqual(saved(), []);
+    }
+  });
+}
 
 test("an unverifiable expanding row does not make an ambiguous spelling safe to remove", async () => {
   const source = "$ROOT/review";

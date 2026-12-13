@@ -463,6 +463,11 @@ activations deduplicated against variable-based ones, and catalog additions look
 overlay suppresses ref tracing, checks raw ambiguity before stored lookups, distinguishes fixed and expanding paths, and
 compares catalog names without path lookups. The review informed behavior and tests only; no code was copied.
 
+[CodeRabbit's review of `24e2d64`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6317702858)
+identified performance tracing breaking strict Git diagnostics and ordinary removal conflating fixed and variable-based
+activations. The overlay suppresses performance tracing, preserves the other expansion class on removal, and lists exact
+selectors for overlapping entries. The review informed behavior and tests only; no code was copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

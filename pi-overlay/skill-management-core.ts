@@ -269,6 +269,7 @@ function git(
               GIT_TRACE: "0",
               GIT_TRACE_SETUP: "0",
               GIT_TRACE_REFS: "0",
+              GIT_TRACE_PERFORMANCE: "0",
               GIT_TRACE2: "0",
               GIT_TRACE2_EVENT: "0",
               GIT_TRACE2_PERF: "0",
@@ -1080,33 +1081,45 @@ function addPersistedEntry(
   return same || replace !== -1 ? retained : [...retained, source];
 }
 
-function removeRepoPathMatches(
+function withoutPathMatches(
   enabled: unknown[],
   source: string,
-  operandPath: string,
+  operand: PersistedIdentity,
+  sourceExpands: boolean,
   match: (entry: unknown) => { stored: string; identity: PersistedIdentity } | undefined,
-  isRelative: (source: string, literal?: boolean) => boolean,
+  isRelative?: (source: string, literal?: boolean) => boolean,
 ): unknown[] {
-  const matches = enabled.flatMap((entry, index) => {
+  let matches = enabled.flatMap((entry, index) => {
     const result = match(entry);
-    if (!result || typeof result.identity !== "object") return [];
+    if (!result) return [];
     const { stored, identity } = result;
-    return [{ index, relative: isRelative(stored, isLiteralEntry(entry)), spelling: identity.path === operandPath }];
+    const literal = isLiteralEntry(entry);
+    return [
+      {
+        index,
+        relative: isRelative?.(stored, literal),
+        spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
+        expands: expandsVariables(stored, literal),
+      },
+    ];
   });
-  let selected = matches;
-  if (new Set(matches.map(({ relative }) => relative)).size > 1) {
+  if (isRelative && new Set(matches.map(({ relative }) => relative)).size > 1) {
     const spelled = matches.filter(({ spelling }) => spelling);
-    selected =
+    matches =
       new Set(spelled.map(({ relative }) => relative)).size > 1 && looksLikePath(source)
         ? spelled.filter(({ relative }) => relative === isRelative(source))
         : spelled;
-    if (new Set(selected.map(({ relative }) => relative)).size !== 1) {
+    if (new Set(matches.map(({ relative }) => relative)).size !== 1) {
       throw new Error(
         `${source} matches both anchored and checkout-relative skills. Use a path listed by skills active.`,
       );
     }
   }
-  const remove = new Set(selected.map(({ index }) => index));
+  // Preserve canonical alias removal unless it would erase both fixed and variable-based activations.
+  if (new Set(matches.map(({ expands }) => expands)).size > 1) {
+    matches = matches.filter(({ expands }) => expands === sourceExpands);
+  }
+  const remove = new Set(matches.map(({ index }) => index));
   return enabled.filter((_, index) => !remove.has(index));
 }
 
@@ -1213,11 +1226,14 @@ function updatePersistedSkillByIdentity(
       (entry) => matchingIdentity(entry) !== undefined,
     );
     if (exact) return exact;
-    return typeof operand === "object" && scope === "repo"
-      ? removeRepoPathMatches(enabled, source, operand.path, matchingIdentity, (stored, literal) =>
-          isCheckoutRelativeSkill(env, stored, literal),
-        )
-      : enabled.filter((entry) => !matchingIdentity(entry));
+    if (typeof operand !== "object" && operand !== exactStoredSpelling) {
+      return enabled.filter((entry) => !matchingIdentity(entry));
+    }
+    const isRelative =
+      typeof operand === "object" && scope === "repo"
+        ? (stored: string, literal?: boolean) => isCheckoutRelativeSkill(env, stored, literal)
+        : undefined;
+    return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, isRelative);
   };
 
   return withSkillConfigLock(env, path, () => {
@@ -1545,8 +1561,10 @@ function storedRemovalCommand(
   return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 }
 
-function hasBothStorageModes(entries: ActiveSkillEntry[]): boolean {
-  return entries.some((entry) => entry.literal) && entries.some((entry) => !entry.literal);
+function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
+  const literal = new Set(entries.map((entry) => entry.literal === true));
+  const expanding = new Set(entries.map((entry) => expandsVariables(entry.source, entry.literal === true)));
+  return literal.size > 1 || expanding.size > 1;
 }
 
 function entriesNeedingStoredRemoval(
@@ -1555,14 +1573,18 @@ function entriesNeedingStoredRemoval(
   cwd: string,
   baseOf: (scope: SkillScope) => string | undefined,
 ): Set<ActiveSkillEntry> {
-  const scopesWithLiterals = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.scope));
-  // A canonical-path operand can remove both modes when variables are unset or expand to the same file.
+  const scopesWithVariants = new Set(
+    entries
+      .filter(({ source, literal }) => literal === true || expandsVariables(source, false))
+      .map(({ scope }) => scope),
+  );
+  // A canonical-path operand does not reliably identify which stored spelling to remove in a mixed group.
   // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
   const exact = new Set<ActiveSkillEntry>();
   for (const entry of entries) {
     const { scope, source, literal } = entry;
-    if (!scopesWithLiterals.has(scope)) continue;
+    if (!scopesWithVariants.has(scope)) continue;
     let identity: PersistedIdentity;
     try {
       identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
@@ -1578,7 +1600,7 @@ function entriesNeedingStoredRemoval(
     group.push(entry);
     pathGroups.set(key, group);
   }
-  for (const entry of [...pathGroups.values()].filter(hasBothStorageModes).flat()) exact.add(entry);
+  for (const entry of [...pathGroups.values()].filter(hasDistinctPathModes).flat()) exact.add(entry);
   return exact;
 }
 
