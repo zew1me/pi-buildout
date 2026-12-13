@@ -44,7 +44,7 @@ index f75fdca..c88bee5 100644
      }
      if (options.extensionsResult) {
 diff --git a/dist/core/resource-loader.js b/dist/core/resource-loader.js
-index 379db9e..b2adb7f 100644
+index 379db9e..333c394 100644
 --- a/dist/core/resource-loader.js
 +++ b/dist/core/resource-loader.js
 @@ -12,6 +12,7 @@ import { findGitPaths } from "./footer-data-provider.js";
@@ -79,17 +79,17 @@ index 379db9e..b2adb7f 100644
 -        const skillPaths = this.noSkills
 -            ? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
 -            : this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
-+        const activeSkills = this.noSkills
-+            ? { paths: cliEnabledSkills, diagnostics: [] }
-+            : await resolveActiveSkillPaths({
-+                cwd: this.cwd,
-+                agentDir: this.agentDir,
-+                settingsManager: this.settingsManager,
-+                cliEnabledSkills,
-+                resolvedSkillResources: resolvedPaths.skills,
-+                resolveResourcePath: (p) => this.resolveResourcePath(p),
-+            });
-+        const skillPaths = this.mergePaths(activeSkills.paths, this.additionalSkillPaths);
++        const activeSkills = await resolveActiveSkillPaths({
++            cwd: this.cwd,
++            agentDir: this.agentDir,
++            settingsManager: this.settingsManager,
++            cliEnabledSkills,
++            additionalSkillPaths: this.additionalSkillPaths,
++            noSkills: this.noSkills,
++            resolvedSkillResources: resolvedPaths.skills,
++            resolveResourcePath: (p) => this.resolveResourcePath(p),
++        });
++        const skillPaths = this.mergePaths(activeSkills.paths, []);
          this.lastSkillPaths = skillPaths;
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
 +        this.activeSkillDiagnostics = activeSkills.diagnostics;
@@ -98,10 +98,10 @@ index 379db9e..b2adb7f 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..31f5aa9
+index 0000000..9307c2d
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1759 @@
+@@ -0,0 +1,1793 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -724,6 +724,8 @@ index 0000000..31f5aa9
 +    const path = needsPrefix ? `./${relative}` : relative;
 +    if (path.search(environmentVariableReference) === -1)
 +        return path;
++    if (repo)
++        return literalPath(path);
 +    if (portable)
 +        return typed;
 +    return isFileUrl(typed) ? undefined : literalPath(path);
@@ -1260,6 +1262,28 @@ index 0000000..31f5aa9
 +    const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
 +    return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 +}
++function ambiguousRemovalEntries(env, entries, cwd, baseOf) {
++    const scopesWithLiterals = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.scope));
++    // A canonical-path operand can remove both modes when variables are unset or expand to the same file.
++    // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
++    const pathGroups = new Map();
++    for (const entry of entries) {
++        const { scope, source, literal } = entry;
++        if (!scopesWithLiterals.has(scope))
++            continue;
++        const identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
++        if (typeof identity !== "object")
++            continue;
++        const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
++        const key = `${scope}:${checkoutRelative ? "relative" : "other"}:${identity.canonical}`;
++        const group = pathGroups.get(key) ?? [];
++        group.push(entry);
++        pathGroups.set(key, group);
++    }
++    return new Set([...pathGroups.values()]
++        .filter((group) => group.some((entry) => entry.literal) && group.some((entry) => !entry.literal))
++        .flat());
++}
 +function runActiveCommand(env, rest, surface, options) {
 +    if (rest.length !== 0)
 +        throw new Error(`Usage: ${surface} active`);
@@ -1350,7 +1374,10 @@ index 0000000..31f5aa9
 +    const collisionOperand = (entry, root, absolute, relative) => entry.literal
 +        ? storedRemovalCommand(entry, surface, options.allowSession)
 +        : relativeCollisionFallback(entry.source, root, absolute, relative);
++    const ambiguousEntries = ambiguousRemovalEntries(env, entries, options.cwd, baseOf);
 +    const operand = (entry) => {
++        if (ambiguousEntries.has(entry))
++            return storedRemovalCommand(entry, surface, options.allowSession);
 +        const { source, scope, literal } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
 +            return stored(entry);
@@ -1545,8 +1572,15 @@ index 0000000..31f5aa9
 + * need invalidating without ever being reused.
 + */
 +export async function resolveActiveSkillPaths(env, context) {
++    const active = context.noSkills ? { paths: [], diagnostics: [] } : await resolvePersistedSkillPaths(env, context);
++    const paths = [...(context.cliEnabledSkills ?? []), ...active.paths];
++    for (const path of context.additionalSkillPaths ?? [])
++        paths.push(context.resolveResourcePath(path));
++    return { paths: preferMarkdownAliasPaths(env, paths), diagnostics: active.diagnostics };
++}
++async function resolvePersistedSkillPaths(env, context) {
 +    const { cwd, agentDir } = context;
-+    const paths = [...(context.cliEnabledSkills ?? [])];
++    const paths = [];
 +    const diagnostics = [];
 +    // The checkout root comes from the same lookup that selected the repository bucket, before the catalog wait
 +    // below, so a checkout that changes afterwards cannot supply the base for that bucket's entries.
@@ -1584,7 +1618,7 @@ index 0000000..31f5aa9
 +        else
 +            diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
 +    }
-+    return { paths: preferMarkdownAliasPaths(env, paths), diagnostics };
++    return { paths, diagnostics };
 +}
 +function activeEntryDiagnostic(env, entry, needsTrust) {
 +    if (needsTrust) {
@@ -2125,7 +2159,7 @@ index b27805a..2e69c6a 100644
                  additionalThemePaths: resolvedThemePaths,
                  noExtensions: parsed.noExtensions,
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 1e50b39..eb8b350 100644
+index 1e50b39..20c35f8 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -31,6 +31,7 @@ import { RADIUS_PROVIDER_ID } from "../../core/radius.js";
@@ -2148,15 +2182,17 @@ index 1e50b39..eb8b350 100644
              if (text === "/debug") {
                  this.handleDebugCommand();
                  this.editor.setText("");
-@@ -4649,10 +4655,13 @@ export class InteractiveMode {
+@@ -4649,10 +4655,15 @@ export class InteractiveMode {
          if (this.autoTrustOnReloadCwd !== cwd) {
              return false;
          }
 -        if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +        const agentDir = this.runtimeHost.services.agentDir;
 +        const skillsEnabled = !this.session.resourceLoader.noSkills;
++        const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir);
 +        if (!this.settingsManager.isProjectTrusted() ||
-+            !((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))) {
++            (!skillsEnabled && hasRepoSkills) ||
++            !(hasRepoSkills || hasTrustRequiringProjectResources(cwd))) {
              return false;
          }
 -        const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
@@ -2164,7 +2200,7 @@ index 1e50b39..eb8b350 100644
          try {
              if (trustStore.get(cwd) !== null) {
                  this.autoTrustOnReloadCwd = undefined;
-@@ -5619,6 +5628,28 @@ export class InteractiveMode {
+@@ -5619,6 +5630,28 @@ export class InteractiveMode {
      // =========================================================================
      // Command handlers
      // =========================================================================

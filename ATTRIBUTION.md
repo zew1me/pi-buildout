@@ -438,6 +438,13 @@ identified that Pi 1.10.0's MIT-licensed `package-manager.ts` admits explicitly 
 preference to the combined CLI and persisted list. The implementation did not copy the review's code or Pi's package or
 merge machinery.
 
+[CodeRabbit's review of `9d2b932`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6316486504)
+identified explicit Markdown paths shadowed by inactive spellings, loss of checkout-relative identity for paths with a
+literal dollar, ambiguous removal hints, inherited Git fixture dates, and implicit trust writes for suppressed skills.
+The overlay includes explicit and session skill paths in the existing alias selection, retains checkout-relative
+identity, uses exact removal hints for colliding modes, and restricts reload trust writes; fixture commits ignore
+inherited dates. The review informed behavior and tests only; no review code or scripts were copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

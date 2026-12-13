@@ -4636,3 +4636,65 @@ test("exact literal removal does not canonicalize the literal spelling", async (
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config).enabled, []);
 });
+
+test("in-checkout dollar paths follow another trusted checkout even when added with a variable", async () => {
+  const variables = { SKILL_ROOT: "/work/$LEAF/review", LEAF: "other" };
+  const { env, store } = createEnvironment({
+    variables,
+    files: { "/work/$LEAF/review": "", "/clone/$LEAF/review": "", "/opt/$LEAF/review": "" },
+  });
+  env.path = posix;
+  withCheckouts(env, { "/work": "/work", "/clone": "/clone" });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const config = "/agent/repo-skills.json";
+  const added = await runSkillsCommand(env, ["add", "$SKILL_ROOT", "--repo"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["github.com:team/app"].enabled, [
+    { source: "./$LEAF/review", literal: true },
+  ]);
+  let trusted = true;
+  const clone = {
+    ...options,
+    cwd: "/clone",
+    settingsManager: { isProjectTrusted: () => trusted },
+    resolveResourcePath: String,
+  };
+  assert.equal(hasRepositoryRelativeSkills(env, clone.cwd, clone.agentDir), true);
+  assert.deepEqual((await resolveActiveSkillPaths(env, clone)).paths, ["/clone/$LEAF/review"]);
+  trusted = false;
+  assert.deepEqual((await resolveActiveSkillPaths(env, clone)).paths, []);
+  variables.SKILL_ROOT = "/opt/$LEAF/review";
+  assert.equal((await runSkillsCommand(env, ["add", "$SKILL_ROOT", "--repo"], options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config)["github.com:team/app"].enabled, [
+    { source: "./$LEAF/review", literal: true },
+    "$SKILL_ROOT",
+  ]);
+  assert.deepEqual((await resolveActiveSkillPaths(env, clone)).paths, ["/opt/$LEAF/review"]);
+});
+
+test("active lists exact selectors when both stored modes currently name the same file", async () => {
+  const source = "/work/$NAME.md";
+  const literal = { source, literal: true };
+  const config = "/agent/skills.json";
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: [literal, source] }), [source]: "" },
+  });
+  env.path = posix;
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const command = (/** @type {string} */ mode) => `pi skills remove --global --stored-${mode} -- '${source}'`;
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    `  global: ${source} (remove with: ${command("literal")})`,
+    `  global: ${source} (remove with: ${command("expanding")})`,
+  ]);
+  for (const [mode, remaining] of [
+    ["literal", source],
+    ["expanding", literal],
+  ]) {
+    store.set(config, JSON.stringify({ enabled: [literal, source] }));
+    const result = await runSkillsCommand(env, ["remove", "--global", `--stored-${mode}`, "--", source], options);
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    assert.deepEqual(readStored(store, config).enabled, [remaining]);
+  }
+});

@@ -228,8 +228,10 @@ function fixtureGitEnvironment(environment = process.env) {
     "GIT_TEMPLATE_DIR",
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
   ]);
   // Windows looks up environment keys case-insensitively, including our explicit config overrides.
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !ignored.has(key.toUpperCase())));
@@ -892,6 +894,14 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
     // With --no-skills the activation never loads, so it cannot be the reason to save trust.
     assert.equal(maybeSave(), false);
     assert.equal(await exists(join(agentDir, "trust.json")), false);
+    const { hasTrustRequiringProjectResources } = await import(
+      pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href
+    );
+    await mkdir(join(cwd, ".agents", "skills"), { recursive: true });
+    assert.equal(hasTrustRequiringProjectResources(cwd), true);
+    assert.equal(maybeSave(), false, "ordinary project resources cannot authorize a suppressed activation");
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    await rm(join(cwd, ".agents"), { recursive: true });
     host.session.resourceLoader.noSkills = false;
     assert.equal(maybeSave(), true);
     assert.equal(host.autoTrustOnReloadCwd, undefined);
@@ -1003,6 +1013,11 @@ test(
         const skillFiles = async (checkout) => (await reload(true, checkout)).skills.map(({ filePath }) => filePath);
         await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
         assert.deepEqual(await skillFiles(cwd), []);
+        assert.deepEqual(
+          (await reload(true, cwd, { additionalSkillPaths: ["./review.md"] })).skills.map(({ filePath }) => filePath),
+          [join(cwd, "review.md")],
+          "an unloadable persisted spelling must not shadow an explicit Markdown path",
+        );
         if (scope === "repo") {
           await mkdir(dirname(otherSkill), { recursive: true });
           await runGit(otherCheckout, ["init", "--quiet", "--template="]);
@@ -1014,6 +1029,11 @@ test(
         const expected = scope === "repo" ? ["./review.txt", "./review.md"] : ["./review.md"];
         assert.deepEqual((await config())[key].enabled, expected);
         assert.deepEqual(await skillFiles(cwd), [join(cwd, "review.md")]);
+        assert.deepEqual(
+          (await reload(true, cwd, { additionalSkillPaths: ["./other.md"] })).skills.map(({ filePath }) => filePath),
+          [join(cwd, "review.md")],
+          "when both spellings load, keep persisted-path precedence",
+        );
         if (scope === "repo") assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
         await run("remove", "./review.txt");
         assert.deepEqual((await config())[key]?.enabled ?? [], []);

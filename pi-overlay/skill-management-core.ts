@@ -848,6 +848,7 @@ function persistedRelativeForm(
   const needsPrefix = repo || !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
   const path = needsPrefix ? `./${relative}` : relative;
   if (path.search(environmentVariableReference) === -1) return path;
+  if (repo) return literalPath(path);
   if (portable) return typed;
   return isFileUrl(typed) ? undefined : literalPath(path);
 }
@@ -1511,6 +1512,34 @@ function storedRemovalCommand(
   return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 }
 
+function ambiguousRemovalEntries(
+  env: SkillEnvironment,
+  entries: ActiveSkillEntry[],
+  cwd: string,
+  baseOf: (scope: SkillScope) => string | undefined,
+): Set<ActiveSkillEntry> {
+  const scopesWithLiterals = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.scope));
+  // A canonical-path operand can remove both modes when variables are unset or expand to the same file.
+  // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
+  const pathGroups = new Map<string, ActiveSkillEntry[]>();
+  for (const entry of entries) {
+    const { scope, source, literal } = entry;
+    if (!scopesWithLiterals.has(scope)) continue;
+    const identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
+    if (typeof identity !== "object") continue;
+    const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
+    const key = `${scope}:${checkoutRelative ? "relative" : "other"}:${identity.canonical}`;
+    const group = pathGroups.get(key) ?? [];
+    group.push(entry);
+    pathGroups.set(key, group);
+  }
+  return new Set(
+    [...pathGroups.values()]
+      .filter((group) => group.some((entry) => entry.literal) && group.some((entry) => !entry.literal))
+      .flat(),
+  );
+}
+
 function runActiveCommand(
   env: SkillEnvironment,
   rest: string[],
@@ -1610,7 +1639,10 @@ function runActiveCommand(
       ? storedRemovalCommand(entry, surface, options.allowSession)
       : relativeCollisionFallback(entry.source, root, absolute, relative);
 
+  const ambiguousEntries = ambiguousRemovalEntries(env, entries, options.cwd, baseOf);
+
   const operand = (entry: ActiveSkillEntry): string => {
+    if (ambiguousEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
     const { source, scope, literal } = entry;
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
       return stored(entry);
@@ -1845,6 +1877,9 @@ export type ActiveSkillPathsContext = {
   settingsManager?: SettingsManagerLike;
   /** CLI-enabled package paths retain precedence over loadable persisted entries. */
   cliEnabledSkills?: readonly string[];
+  /** Explicit `--skill` and session paths, in the loader's usual last position. */
+  additionalSkillPaths?: readonly string[];
+  noSkills?: boolean;
   /** Package resources already resolved by the resource loader for its current reload. */
   resolvedSkillResources?: readonly ResolvedSkillResource[];
   resolveResourcePath: (path: string) => string;
@@ -1866,8 +1901,18 @@ export async function resolveActiveSkillPaths(
   env: SkillEnvironment,
   context: ActiveSkillPathsContext,
 ): Promise<{ paths: string[]; diagnostics: SkillDiagnostic[] }> {
+  const active = context.noSkills ? { paths: [], diagnostics: [] } : await resolvePersistedSkillPaths(env, context);
+  const paths = [...(context.cliEnabledSkills ?? []), ...active.paths];
+  for (const path of context.additionalSkillPaths ?? []) paths.push(context.resolveResourcePath(path));
+  return { paths: preferMarkdownAliasPaths(env, paths), diagnostics: active.diagnostics };
+}
+
+async function resolvePersistedSkillPaths(
+  env: SkillEnvironment,
+  context: ActiveSkillPathsContext,
+): Promise<{ paths: string[]; diagnostics: SkillDiagnostic[] }> {
   const { cwd, agentDir } = context;
-  const paths = [...(context.cliEnabledSkills ?? [])];
+  const paths: string[] = [];
   const diagnostics: SkillDiagnostic[] = [];
 
   // The checkout root comes from the same lookup that selected the repository bucket, before the catalog wait
@@ -1907,7 +1952,7 @@ export async function resolveActiveSkillPaths(
     if (typeof path === "string" && issue === undefined) paths.push(path);
     else diagnostics.push(unresolvedSkillDiagnostic(env, entry, issue));
   }
-  return { paths: preferMarkdownAliasPaths(env, paths), diagnostics };
+  return { paths, diagnostics };
 }
 
 function activeEntryDiagnostic(

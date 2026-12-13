@@ -173,17 +173,17 @@ index 38b6ce9..410ba6d 100644
 -		const skillPaths = this.noSkills
 -			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
 -			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
-+		const activeSkills = this.noSkills
-+			? { paths: cliEnabledSkills, diagnostics: [] }
-+			: await resolveActiveSkillPaths({
-+					cwd: this.cwd,
-+					agentDir: this.agentDir,
-+					settingsManager: this.settingsManager,
-+					cliEnabledSkills,
-+					resolvedSkillResources: resolvedPaths.skills,
-+					resolveResourcePath: (p) => this.resolveResourcePath(p),
-+				});
-+		const skillPaths = this.mergePaths(activeSkills.paths, this.additionalSkillPaths);
++		const activeSkills = await resolveActiveSkillPaths({
++			cwd: this.cwd,
++			agentDir: this.agentDir,
++			settingsManager: this.settingsManager,
++			cliEnabledSkills,
++			additionalSkillPaths: this.additionalSkillPaths,
++			noSkills: this.noSkills,
++			resolvedSkillResources: resolvedPaths.skills,
++			resolveResourcePath: (p) => this.resolveResourcePath(p),
++		});
++		const skillPaths = this.mergePaths(activeSkills.paths, []);
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
@@ -291,16 +291,18 @@ index e41f847..6e2d0a0 100644
  			if (text === "/debug") {
  				this.handleDebugCommand();
  				this.editor.setText("");
-@@ -5632,11 +5638,16 @@ export class InteractiveMode {
+@@ -5632,11 +5638,18 @@ export class InteractiveMode {
  		if (this.autoTrustOnReloadCwd !== cwd) {
  			return false;
  		}
 -		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +		const agentDir = this.runtimeHost.services.agentDir;
 +		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
++		const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir);
 +		if (
 +			!this.settingsManager.isProjectTrusted() ||
-+			!((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))
++			(!skillsEnabled && hasRepoSkills) ||
++			!(hasRepoSkills || hasTrustRequiringProjectResources(cwd))
 +		) {
  			return false;
  		}
@@ -310,7 +312,7 @@ index e41f847..6e2d0a0 100644
  		try {
  			if (trustStore.get(cwd) !== null) {
  				this.autoTrustOnReloadCwd = undefined;
-@@ -6787,6 +6798,29 @@ export class InteractiveMode {
+@@ -6787,6 +6800,29 @@ export class InteractiveMode {
  	// Command handlers
  	// =========================================================================
  
