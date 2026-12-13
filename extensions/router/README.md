@@ -1,8 +1,8 @@
 # `router/auto`
 
 A Pi virtual model that picks a **model and reasoning effort** for each task across OpenCode Go, OpenCode, OpenAI,
-Claude (through the `claude-bridge` provider) and Gemini (through the `antigravity` provider). Select it with
-`/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.9.0 or later.
+GitHub Copilot, Claude (through the `claude-bridge` provider) and Gemini (through the `antigravity` provider). Select it
+with `/model router/auto`; choosing any other model with `/model` turns routing off. Requires Pi 1.9.0 or later.
 
 ## How it decides
 
@@ -44,10 +44,10 @@ horizon, risk, context shape, tool use and continuity), and deterministic code t
    catalog are skipped. Pi must be able to dispatch the exact effort; a lower effort does not inherit its score. **Ties
    go to the maker's own service.** Every provider is tagged `direct` (the maker's own subscription or API:
    `openai-codex`, `openai`, `claude-bridge`, `antigravity`) or `reseller` (a gateway serving other makers' models:
-   `opencode-go`, `opencode`). When two candidates in a tier score exactly the same after the quota multiplier, a
-   `direct` route is chosen over a provider with no tag, and that over a `reseller`; the configured order breaks any
-   remaining tie. This is only a tie-break: a better cost weight or quota multiplier still wins, and it applies in every
-   tier and archetype. Set your own tags with `providerKinds` in `router.json`.
+   `opencode-go`, `opencode`, `github-copilot`). When two candidates in a tier score exactly the same after the quota
+   multiplier, a `direct` route is chosen over a provider with no tag, and that over a `reseller`; the configured order
+   breaks any remaining tie. This is only a tie-break: a better cost weight or quota multiplier still wins, and it
+   applies in every tier and archetype. Set your own tags with `providerKinds` in `router.json`.
 
 | Archetype    | Tier   | Default effort for unscored routes | Relative intelligence |
 | ------------ | ------ | ---------------------------------- | --------------------- |
@@ -62,10 +62,11 @@ The [built-in model set](core/model-policy.ts) scores exact model–effort pairs
 pair can serve more than one archetype. MiMo Flash and Pro use `off` (no reasoning effort specified).
 
 For compaction and other out-of-loop (`direct`) requests, shadow mode uses the configured baseline. Active mode starts
-with the highest-ranked eligible micro route, without applying an archetype score band. In the built-in order that's
-Luna Low (score 10, below the trivial band) when it remains eligible and ranks first; quota or custom tier lists can
-change the pick. If no micro route is eligible, active mode looks in higher tiers from lowest to highest, then tries the
-baseline. If the chosen route and baseline can't be resolved, the router can use the previous model if available.
+with the highest-ranked eligible micro route, without applying an archetype score band. In the built-in order that's MAI
+Code 2 Flash Low or Luna Low (score 10, below the trivial band) when eligible and ranked first; quota or custom tier
+lists can change the pick. If no micro route is eligible, active mode looks in higher tiers from lowest to highest, then
+tries the baseline. If the chosen route and baseline can't be resolved, the router can use the previous model if
+available.
 
 On `retry`, context overflow keeps the failed model without a cooldown so Pi can compact and retry. Other failures cool
 down the failing model, or its quota group for quota and rate-limit errors. Shadow mode then retries the same model.
@@ -213,6 +214,7 @@ again.
   models and the free Jev classifier, which Pi lists under the `opencode` provider.
 - `claude-bridge` and `antigravity`: are provided by their own Pi extensions; without credentials their routes are
   skipped.
+- `github-copilot`: `/login` with GitHub Copilot (`mai-code-2-flash` only).
 - `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
 
 Routes and classifiers without credentials are skipped; `/route status` lists them.
@@ -246,18 +248,18 @@ values weigh cost more heavily, and an archetype's own `costExponent` overrides 
 or unreadable snapshot also falls back to position order.
 
 A pricier route on another provider wins once the cheaper route's quota multiplier falls below `weight ^ exponent`. This
-table assumes the 2026-12-06 snapshot, every non-Codex provider unused, and configured openai-codex budgets (see
+table assumes the 2026-12-13 snapshot, every non-Codex provider unused, and configured openai-codex budgets (see
 [Quota tipping](#quota-tipping)). Without budgets or rate-limit headers, Codex never counts as used. It was computed by
 scanning Codex use against the shipped routes; the tests assert its shape (the crossover exists, stays crossed, and
 `light_edit` crosses before `standard`), not these figures.
 
-| Band         | Exponent | First non-Codex route (weight)             | Takes over at Codex use        |
-| ------------ | -------- | ------------------------------------------ | ------------------------------ |
-| `light_edit` | 0.05     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~21 %                          |
-| `standard`   | 0.15     | `antigravity/gemini-4-hydrogen:high` (1/4) | ~45 %                          |
-| `review`     | 0.15     | `antigravity/gemini-4-neon:medium` (1/4)   | ~45 %                          |
-| `deep`       | 0.15     | `antigravity/gemini-4-neon:high` (1/4)     | ~45 %                          |
-| `trivial`    | 0.15     | `opencode-go/gpt-6-luna:medium` (1)        | any recorded use (tie on cost) |
+| Band         | Exponent | First non-Codex route (weight)               | Takes over at Codex use            |
+| ------------ | -------- | -------------------------------------------- | ---------------------------------- |
+| `light_edit` | 0.05     | `antigravity/gemini-4-hydrogen:high` (1/4)   | ~21 %                              |
+| `standard`   | 0.15     | `antigravity/gemini-4-hydrogen:high` (1/4)   | ~45 %                              |
+| `review`     | 0.15     | `antigravity/gemini-4-neon:medium` (1/4)     | ~45 %                              |
+| `deep`       | 0.15     | `antigravity/gemini-4-neon:high` (1/4)       | ~45 %                              |
+| `trivial`    | 0.15     | `github-copilot/mai-code-2-flash:medium` (1) | starts ahead (0.98 vs 1 on weight) |
 
 Before the Claude and Gemini routes were added, `light_edit` handed over at ~29 % (Kimi K3.1 Pro, 1/8), `standard` at
 ~83 % (Gemini 4 Argon, 1/16), `deep` at ~86 % (Fable, 1/32) and `review` had no non-Codex route. Gemini 4 Hydrogen and
@@ -269,14 +271,15 @@ tapped out.
 ## Built-in routes and exclusions
 
 Scores are Artificial Analysis Intelligence Index integers for the exact model and effort. Efforts follow what each
-provider accepts: Pi's catalog for `openai-codex`, `opencode-go`, `opencode` and (for `claude-bridge`) Anthropic's
-models, and the antigravity bridge's model list for `antigravity` (Hydrogen and Neon: low to xhigh; Carbon: low to
-high). Artificial Analysis' bare slug is the model's top effort. The route table has no copy of these scores in the
-tests: they check invariants (every provider has a quota group, every in-band route has a cost weight, no stale weights,
-efforts are supported, higher efforts never score lower).
+provider accepts: Pi's catalog for `openai-codex`, `opencode-go`, `opencode`, `github-copilot` and (for `claude-bridge`)
+Anthropic's models, and the antigravity bridge's model list for `antigravity` (Hydrogen and Neon: low to xhigh; Carbon:
+low to high). Artificial Analysis' bare slug is the model's top effort. `github-copilot/mai-code-2-flash` is placed
+manually at `gpt-6-luna` intelligence (10 at `low`, 18 at `medium`) with a ~2 % cost-weight edge over Luna. The route
+table has no copy of these scores in the tests: they check invariants (every provider has a quota group, every in-band
+route has a cost weight, no stale weights, efforts are supported, higher efforts never score lower).
 
-`claude-bridge` and `antigravity` have default quota groups so their usage is attributed, but no budgets or native usage
-polling yet (#134–#137).
+`claude-bridge`, `antigravity` and `github-copilot` have default quota groups so their usage is attributed, but no
+budgets or native usage polling yet (#134–#137).
 
 Scoped models that are deliberately **not** routed:
 
@@ -287,6 +290,7 @@ Scoped models that are deliberately **not** routed:
 | `opencode` free models, `*-contributor` models            | Free-tier or data-sharing terms are unsuitable for unattended routing |
 | `nemotron-3.5-*`, `minimax-m3`, `deepseek-v4-pro`         | Weak, and beaten by routed models at the same score                   |
 | `qwen3.8-flash`                                           | Artificial Analysis lists only `qwen3-8-flash-next`; unclear match    |
+| Other `github-copilot` models                             | Excluded for now; only `mai-code-2-flash` is routed                   |
 
 ## Configuration
 

@@ -89,6 +89,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
     // Attribute usage only; budgets and native usage polling are separate work (#134-#137).
     "claude-bridge": { providers: ["claude-bridge"], budgets: {} },
     antigravity: { providers: ["antigravity"], budgets: {} },
+    "github-copilot": { providers: ["github-copilot"], budgets: {} },
   },
   providerKinds: {
     "openai-codex": "direct",
@@ -97,6 +98,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
     antigravity: "direct",
     "opencode-go": "reseller",
     opencode: "reseller",
+    "github-copilot": "reseller",
   },
   modelWeights: {},
   classifiers: [

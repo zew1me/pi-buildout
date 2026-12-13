@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { defaultRoutes } from "../extensions/router/core/model-policy.ts";
 import {
   FetchError,
+  RELATIVE_ROUTES,
   ROUTE_SLUGS,
   buildSnapshot,
   costsByRoute,
@@ -105,6 +106,15 @@ describe("deriveBandWeights", () => {
     assert.deepEqual(deriveBandWeights(costs, { empty: ["missing"] }), {});
   });
 
+  it("places relative routes and renormalizes the band when one beats the AA leader", () => {
+    const derived = deriveBandWeights(
+      costs,
+      { low: ["rel", "a", "c"] },
+      { rel: { base: "a", weightFactor: 1 / 0.98 } },
+    );
+    assert.deepEqual(derived, { low: { rel: 1, a: 0.98, c: 0.245 } });
+  });
+
   it("builds a snapshot without raw costs", () => {
     const snapshot = buildSnapshot(deriveBandWeights(costs, { all: [...costs.keys()] }), {
       fetchedAt: "2026-12-05T00:00:00.000Z",
@@ -123,8 +133,18 @@ describe("route slugs and committed snapshots", () => {
     ),
   );
 
-  it("maps exactly the built-in routes", () => {
-    assert.deepEqual(new Set(Object.keys(ROUTE_SLUGS)), builtIn);
+  it("maps exactly the built-in routes across ROUTE_SLUGS and RELATIVE_ROUTES", () => {
+    const slugKeys = Object.keys(ROUTE_SLUGS);
+    const relativeKeys = Object.keys(RELATIVE_ROUTES);
+    assert.deepEqual(
+      slugKeys.filter((key) => key in RELATIVE_ROUTES),
+      [],
+    );
+    assert.deepEqual(new Set([...slugKeys, ...relativeKeys]), builtIn);
+    for (const [route, { base, weightFactor }] of Object.entries(RELATIVE_ROUTES)) {
+      assert.ok(base in ROUTE_SLUGS, `${route} base ${base} must be in ROUTE_SLUGS`);
+      assert.ok(Number.isFinite(weightFactor) && weightFactor > 0, `${route}: ${String(weightFactor)}`);
+    }
   });
 
   it("commits only weights in (0, 1] for built-in routes, with 1 in every band", () => {
@@ -141,10 +161,15 @@ describe("route slugs and committed snapshots", () => {
       for (const weights of Object.values(snapshot.bands)) {
         const values = Object.values(weights);
         assert.ok(values.includes(1));
+        const aaEntries = Object.entries(weights).filter(([route]) => !(route in RELATIVE_ROUTES));
+        const aaMax = Math.max(...aaEntries.map(([, weight]) => weight));
         for (const [route, weight] of Object.entries(weights)) {
           // Older snapshots keep routes the router has since dropped; only the newest must match the route table.
           if (file === files.at(-1)) assert.ok(builtIn.has(route), route);
-          assert.ok(weight > 0 && weight <= 1 && Number.isInteger(Math.log2(weight)), `${route}: ${String(weight)}`);
+          assert.ok(weight > 0 && weight <= 1, `${route}: ${String(weight)}`);
+          if (!(route in RELATIVE_ROUTES)) {
+            assert.ok(Number.isInteger(Math.log2(weight / aaMax)), `${route}: ${String(weight)} vs ${String(aaMax)}`);
+          }
         }
       }
     }

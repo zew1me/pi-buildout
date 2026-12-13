@@ -107,6 +107,7 @@ describe("built-in route table invariants", () => {
       }
     }
     assert.equal(DEFAULT_CONFIG.providerKinds["opencode-go"], "reseller");
+    assert.equal(DEFAULT_CONFIG.providerKinds["github-copilot"], "reseller");
     for (const provider of ["openai-codex", "claude-bridge", "antigravity"]) {
       assert.equal(DEFAULT_CONFIG.providerKinds[provider], "direct", provider);
     }
@@ -331,6 +332,21 @@ describe("relative intelligence policy", () => {
     assert.deepEqual(config.archetypes.deep.intelligenceRange, DEFAULT_CONFIG.archetypes.deep.intelligenceRange);
     assert.equal(warnings.length, 4);
   });
+  it("routes only mai-code-2-flash on github-copilot at Luna intelligence with a 2% weight edge", () => {
+    const copilotRoutes = routes.filter((route) => route.provider === "github-copilot");
+    assert.deepEqual(
+      copilotRoutes.map((r) => [r.modelId, r.effort, r.relativeIntelligence]),
+      [
+        ["mai-code-2-flash", "low", 10],
+        ["mai-code-2-flash", "medium", 18],
+      ],
+    );
+    const trivialWeights = DEFAULT_CONFIG.costWeights.trivial ?? {};
+    assert.equal(trivialWeights["github-copilot/mai-code-2-flash:medium"], 1);
+    assert.equal(trivialWeights["openai-codex/gpt-6-luna:medium"], 0.98);
+    assert.equal(run("answer", "one_reply", "low").route.provider, "github-copilot");
+    assert.equal(run("answer", "one_reply", "low").route.modelId, "mai-code-2-flash");
+  });
 });
 
 describe("built-in routes against Pi's model catalog", () => {
@@ -338,7 +354,7 @@ describe("built-in routes against Pi's model catalog", () => {
   // antigravity is not in Pi's catalog, so its efforts follow ~/.pi/agent/antigravity-bridge/models-cache.json instead.
   /** @type {Record<string, string>} */
   const catalogProvider = { "claude-bridge": "anthropic" };
-  const catalogProviders = ["openai-codex", "opencode-go", "opencode", "anthropic"];
+  const catalogProviders = ["openai-codex", "opencode-go", "opencode", "anthropic", "github-copilot"];
 
   it("only pair a model with an effort Pi supports for it", async () => {
     const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai/compat");
@@ -365,6 +381,8 @@ describe("built-in routes against Pi's model catalog", () => {
       );
     }
     // Guard against the check passing vacuously for a provider whose catalog lookup broke.
-    for (const provider of ["openai-codex", "opencode-go", "claude-bridge"]) assert.ok(checked.has(provider), provider);
+    for (const provider of ["openai-codex", "opencode-go", "claude-bridge", "github-copilot"]) {
+      assert.ok(checked.has(provider), provider);
+    }
   });
 });
