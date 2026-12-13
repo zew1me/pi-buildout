@@ -298,7 +298,7 @@ index 56962f8..e21f540 100644
 -		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +		const agentDir = this.runtimeHost.services.agentDir;
 +		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
-+		const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir);
++		const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir, skillsEnabled ? "current" : "potential");
 +		if (
 +			!this.settingsManager.isProjectTrusted() ||
 +			(!skillsEnabled && hasRepoSkills) ||

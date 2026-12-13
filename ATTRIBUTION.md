@@ -445,6 +445,12 @@ The overlay includes explicit and session skill paths in the existing alias sele
 identity, uses exact removal hints for colliding modes, and restricts reload trust writes; fixture commits ignore
 inherited dates. The review informed behavior and tests only; no review code or scripts were copied.
 
+[CodeRabbit's review of `a1fef05`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6316776443)
+identified reload trust depending on the current variable values, a new literal activation being treated as an expanding
+duplicate, and one inaccessible path aborting the active listing. The overlay checks potentially relative entries before
+persisting trust under `--no-skills`, preserves the distinct literal activation, and offers exact removal when listing
+cannot verify a path. The review informed behavior and tests only; no code or scripts were copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

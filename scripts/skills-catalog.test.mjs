@@ -830,6 +830,7 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
 
   const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-project-trust-"));
   const previousHome = process.env.HOME;
+  const previousSkillBase = process.env.PI_TEST_SKILL_BASE;
   const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
   try {
     const patchedPackage = join(temporaryRoot, "package");
@@ -901,13 +902,26 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
     assert.equal(hasTrustRequiringProjectResources(cwd), true);
     assert.equal(maybeSave(), false, "ordinary project resources cannot authorize a suppressed activation");
     assert.equal(await exists(join(agentDir, "trust.json")), false);
+    const repoConfig = join(agentDir, "repo-skills.json");
+    process.env.PI_TEST_SKILL_BASE = join(temporaryRoot, "outside");
+    await writeJson(repoConfig, { "example.com:pi-skills/fixture": { enabled: ["$PI_TEST_SKILL_BASE/repo"] } });
+    assert.equal(maybeSave(), false, "a later environment can resolve the suppressed variable path in the checkout");
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
+    await writeJson(repoConfig, { "example.com:pi-skills/fixture": { enabled: [] } });
+    assert.equal(maybeSave(), true, "ordinary project resources still save trust when no repo skill is suppressed");
+    assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
+    await rm(join(agentDir, "trust.json"));
+    host.autoTrustOnReloadCwd = cwd;
+    await writeJson(repoConfig, { "example.com:pi-skills/fixture": { enabled: ["./tools/repo"] } });
     await rm(join(cwd, ".agents"), { recursive: true });
     host.session.resourceLoader.noSkills = false;
     assert.equal(maybeSave(), true);
     assert.equal(host.autoTrustOnReloadCwd, undefined);
-    const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
     assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
   } finally {
+    if (previousSkillBase === undefined) delete process.env.PI_TEST_SKILL_BASE;
+    else process.env.PI_TEST_SKILL_BASE = previousSkillBase;
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     for (const [key, value] of previousGitEnvironment) {

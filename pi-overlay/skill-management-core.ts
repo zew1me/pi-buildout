@@ -1135,6 +1135,7 @@ function updatePersistedSkillByIdentity(
   const source = typeof storedSource === "string" ? storedSource : storedSource.source;
   const key = persistedKey(operand);
   const comparison = action === "add" ? "dedupe" : "stored";
+  const addingLiteral = action === "add" && isLiteralEntry(storedSource);
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
@@ -1150,6 +1151,8 @@ function updatePersistedSkillByIdentity(
         ? { stored, identity: key }
         : undefined;
     }
+    // A variable may name the literal path today and a different path at the next load.
+    if (addingLiteral && !literal && stored.search(environmentVariableReference) !== -1) return undefined;
     // One spelling follows the checkout and requires trust; the other works independently of the checkout.
     if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
       return undefined;
@@ -1336,12 +1339,18 @@ function readDirectoryKey(
 }
 
 /**
- * True when the repository configuration for `cwd` has an enabled entry that resolves inside the checkout.
+ * True when the repository configuration has an enabled checkout-relative entry.
+ * The potential check also considers unanchored variable spellings, since the next session can expand them differently.
  *
  * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
  * An unreadable configuration counts as none here: loading reports it and skips its entries.
  */
-export function hasRepositoryRelativeSkills(env: SkillEnvironment, cwd: string, agentDir: string): boolean {
+export function hasRepositoryRelativeSkills(
+  env: SkillEnvironment,
+  cwd: string,
+  agentDir: string,
+  mode: "current" | "potential" = "current",
+): boolean {
   let config: JsonRecord;
   try {
     config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
@@ -1354,8 +1363,8 @@ export function hasRepositoryRelativeSkills(env: SkillEnvironment, cwd: string, 
   return enabledEntries(config[key]).some((entry) => {
     const source = sourceOf(entry);
     if (!source?.trim() || !looksLikePath(source)) return false;
-    const expanded = expandSavedPath(env, source, isLiteralEntry(entry));
-    return expanded !== "" && !isAnchoredPath(env, expanded);
+    if (mode === "potential" && !isAnchoredPath(env, source.trim())) return true;
+    return isCheckoutRelativeSkill(env, source, isLiteralEntry(entry));
   });
 }
 
@@ -1482,19 +1491,15 @@ function anchoredRepoEntryPaths(
   const paths = new Set<string>();
   for (const entry of entries) {
     if (entry.scope !== "repo" || isCheckoutRelativeSkill(env, entry.source, entry.literal)) continue;
-    try {
-      const identity = persistedIdentity(
-        env,
-        entry.source,
-        { cwd, scope: "repo", root: repoRoot },
-        "stored",
-        entry.literal,
-      );
-      if (typeof identity === "object") paths.add(identity.path);
-    } catch (error) {
-      const code = errorCode(error);
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    }
+    // This comparison only uses resolved spelling, not realpath identity.
+    const spelling = persistedSpelling(
+      env,
+      entry.source,
+      { cwd, scope: "repo", root: repoRoot },
+      "stored",
+      entry.literal === true,
+    );
+    if (typeof spelling === "object") paths.add(spelling.path);
   }
   return paths;
 }
@@ -1512,7 +1517,11 @@ function storedRemovalCommand(
   return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 }
 
-function ambiguousRemovalEntries(
+function hasBothStorageModes(entries: ActiveSkillEntry[]): boolean {
+  return entries.some((entry) => entry.literal) && entries.some((entry) => !entry.literal);
+}
+
+function entriesNeedingStoredRemoval(
   env: SkillEnvironment,
   entries: ActiveSkillEntry[],
   cwd: string,
@@ -1522,10 +1531,18 @@ function ambiguousRemovalEntries(
   // A canonical-path operand can remove both modes when variables are unset or expand to the same file.
   // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
+  const exact = new Set<ActiveSkillEntry>();
   for (const entry of entries) {
     const { scope, source, literal } = entry;
     if (!scopesWithLiterals.has(scope)) continue;
-    const identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
+    let identity: PersistedIdentity;
+    try {
+      identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
+    } catch {
+      // Exact stored removal does not need a path lookup. Do not lose the other rows to a failed realpath.
+      exact.add(entry);
+      continue;
+    }
     if (typeof identity !== "object") continue;
     const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
     const key = `${scope}:${checkoutRelative ? "relative" : "other"}:${identity.canonical}`;
@@ -1533,11 +1550,8 @@ function ambiguousRemovalEntries(
     group.push(entry);
     pathGroups.set(key, group);
   }
-  return new Set(
-    [...pathGroups.values()]
-      .filter((group) => group.some((entry) => entry.literal) && group.some((entry) => !entry.literal))
-      .flat(),
-  );
+  for (const entry of [...pathGroups.values()].filter(hasBothStorageModes).flat()) exact.add(entry);
+  return exact;
 }
 
 function runActiveCommand(
@@ -1556,11 +1570,12 @@ function runActiveCommand(
   const baseOf = (scope: SkillScope): string | undefined =>
     scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
   /**
-   * A single-token `file://` operand for the stored entry, or undefined. It is offered only when `remove`
+   * A single-token `file://` operand, an exact selector if verification fails, or undefined. A URL is offered only when `remove`
    * would resolve it to the same entry key, so variable expansion and invalid or unresolvable entries keep
    * their stored spelling. `$` is encoded because the slash command expands variables before decoding URLs.
    */
-  const fileUrlOperand = ({ source, scope, literal }: ActiveSkillEntry): string | undefined => {
+  const verifiedRemovalOperand = (entry: ActiveSkillEntry): string | undefined => {
+    const { source, scope, literal } = entry;
     const root = baseOf(scope);
     if (!looksLikePath(source)) return undefined;
     const context: EntryContext = { cwd: options.cwd, scope, root };
@@ -1574,11 +1589,8 @@ function runActiveCommand(
       const candidate = persistedIdentity(env, url, context, "candidate");
       if (typeof candidate !== "object" || candidate.canonical !== identity.canonical) return undefined;
       return scope !== "repo" || candidate.path === path ? url : undefined;
-    } catch (error) {
-      // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
-      const code = errorCode(error);
-      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
-      throw error;
+    } catch {
+      return storedRemovalCommand(entry, surface, options.allowSession);
     }
   };
   // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
@@ -1592,9 +1604,9 @@ function runActiveCommand(
   }
   const stored = (entry: ActiveSkillEntry): string => {
     if (literalSpellings.get(entry.scope)?.has(entry.source)) {
-      return fileUrlOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
+      return verifiedRemovalOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
     }
-    return splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
+    return splitsInSession(entry.source) ? (verifiedRemovalOperand(entry) ?? entry.source) : entry.source;
   };
   const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
   const usableOperand = (path: string, absolute: string, allowInteractiveSpaces = false): boolean => {
@@ -1639,10 +1651,10 @@ function runActiveCommand(
       ? storedRemovalCommand(entry, surface, options.allowSession)
       : relativeCollisionFallback(entry.source, root, absolute, relative);
 
-  const ambiguousEntries = ambiguousRemovalEntries(env, entries, options.cwd, baseOf);
+  const exactRemovalEntries = entriesNeedingStoredRemoval(env, entries, options.cwd, baseOf);
 
   const operand = (entry: ActiveSkillEntry): string => {
-    if (ambiguousEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
+    if (exactRemovalEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
     const { source, scope, literal } = entry;
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
       return stored(entry);
@@ -1665,7 +1677,7 @@ function runActiveCommand(
     ) {
       return relative;
     }
-    const fallback = anchoredCollision ? undefined : fileUrlOperand(entry);
+    const fallback = anchoredCollision ? undefined : verifiedRemovalOperand(entry);
     if (fallback !== undefined) return fallback;
     if (
       usableOperand(source, absolute, anchoredCollision) &&

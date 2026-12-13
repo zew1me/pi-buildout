@@ -133,8 +133,12 @@ export function getActiveSkillEntries(options: ActiveSkillEntriesOptions): Activ
   return core.getActiveSkillEntries(env, options);
 }
 
-export function hasRepositoryRelativeSkills(cwd: string, agentDir: string): boolean {
-  return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
+export function hasRepositoryRelativeSkills(
+  cwd: string,
+  agentDir: string,
+  mode: "current" | "potential" = "current",
+): boolean {
+  return core.hasRepositoryRelativeSkills(env, cwd, agentDir, mode);
 }
 
 export async function getSkillCatalog(options: {

@@ -98,10 +98,10 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..9307c2d
+index 0000000..8041657
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1793 @@
+@@ -0,0 +1,1802 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -945,6 +945,7 @@ index 0000000..9307c2d
 +    const source = typeof storedSource === "string" ? storedSource : storedSource.source;
 +    const key = persistedKey(operand);
 +    const comparison = action === "add" ? "dedupe" : "stored";
++    const addingLiteral = action === "add" && isLiteralEntry(storedSource);
 +    const checkoutRelative = scope === "repo" && action === "add"
 +        ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
 +        : undefined;
@@ -960,6 +961,9 @@ index 0000000..9307c2d
 +                ? { stored, identity: key }
 +                : undefined;
 +        }
++        // A variable may name the literal path today and a different path at the next load.
++        if (addingLiteral && !literal && stored.search(environmentVariableReference) !== -1)
++            return undefined;
 +        // One spelling follows the checkout and requires trust; the other works independently of the checkout.
 +        if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
 +            return undefined;
@@ -1114,12 +1118,13 @@ index 0000000..9307c2d
 +    return undefined;
 +}
 +/**
-+ * True when the repository configuration for `cwd` has an enabled entry that resolves inside the checkout.
++ * True when the repository configuration has an enabled checkout-relative entry.
++ * The potential check also considers unanchored variable spellings, since the next session can expand them differently.
 + *
 + * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
 + * An unreadable configuration counts as none here: loading reports it and skips its entries.
 + */
-+export function hasRepositoryRelativeSkills(env, cwd, agentDir) {
++export function hasRepositoryRelativeSkills(env, cwd, agentDir, mode = "current") {
 +    let config;
 +    try {
 +        config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
@@ -1136,8 +1141,9 @@ index 0000000..9307c2d
 +        const source = sourceOf(entry);
 +        if (!source?.trim() || !looksLikePath(source))
 +            return false;
-+        const expanded = expandSavedPath(env, source, isLiteralEntry(entry));
-+        return expanded !== "" && !isAnchoredPath(env, expanded);
++        if (mode === "potential" && !isAnchoredPath(env, source.trim()))
++            return true;
++        return isCheckoutRelativeSkill(env, source, isLiteralEntry(entry));
 +    });
 +}
 +function getProjectAgentSkillDirs(env, cwd) {
@@ -1241,16 +1247,10 @@ index 0000000..9307c2d
 +    for (const entry of entries) {
 +        if (entry.scope !== "repo" || isCheckoutRelativeSkill(env, entry.source, entry.literal))
 +            continue;
-+        try {
-+            const identity = persistedIdentity(env, entry.source, { cwd, scope: "repo", root: repoRoot }, "stored", entry.literal);
-+            if (typeof identity === "object")
-+                paths.add(identity.path);
-+        }
-+        catch (error) {
-+            const code = errorCode(error);
-+            if (code !== "ENOENT" && code !== "ENOTDIR")
-+                throw error;
-+        }
++        // This comparison only uses resolved spelling, not realpath identity.
++        const spelling = persistedSpelling(env, entry.source, { cwd, scope: "repo", root: repoRoot }, "stored", entry.literal === true);
++        if (typeof spelling === "object")
++            paths.add(spelling.path);
 +    }
 +    return paths;
 +}
@@ -1262,16 +1262,28 @@ index 0000000..9307c2d
 +    const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
 +    return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
 +}
-+function ambiguousRemovalEntries(env, entries, cwd, baseOf) {
++function hasBothStorageModes(entries) {
++    return entries.some((entry) => entry.literal) && entries.some((entry) => !entry.literal);
++}
++function entriesNeedingStoredRemoval(env, entries, cwd, baseOf) {
 +    const scopesWithLiterals = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.scope));
 +    // A canonical-path operand can remove both modes when variables are unset or expand to the same file.
 +    // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
 +    const pathGroups = new Map();
++    const exact = new Set();
 +    for (const entry of entries) {
 +        const { scope, source, literal } = entry;
 +        if (!scopesWithLiterals.has(scope))
 +            continue;
-+        const identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
++        let identity;
++        try {
++            identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
++        }
++        catch {
++            // Exact stored removal does not need a path lookup. Do not lose the other rows to a failed realpath.
++            exact.add(entry);
++            continue;
++        }
 +        if (typeof identity !== "object")
 +            continue;
 +        const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
@@ -1280,9 +1292,9 @@ index 0000000..9307c2d
 +        group.push(entry);
 +        pathGroups.set(key, group);
 +    }
-+    return new Set([...pathGroups.values()]
-+        .filter((group) => group.some((entry) => entry.literal) && group.some((entry) => !entry.literal))
-+        .flat());
++    for (const entry of [...pathGroups.values()].filter(hasBothStorageModes).flat())
++        exact.add(entry);
++    return exact;
 +}
 +function runActiveCommand(env, rest, surface, options) {
 +    if (rest.length !== 0)
@@ -1291,11 +1303,12 @@ index 0000000..9307c2d
 +    const { entries, directoryKey, repoRoot } = readActiveSkillEntries(env, { ...options, strict: true, onWarn: (message) => warnings.push(message) }, false);
 +    const baseOf = (scope) => scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
 +    /**
-+     * A single-token `file://` operand for the stored entry, or undefined. It is offered only when `remove`
++     * A single-token `file://` operand, an exact selector if verification fails, or undefined. A URL is offered only when `remove`
 +     * would resolve it to the same entry key, so variable expansion and invalid or unresolvable entries keep
 +     * their stored spelling. `$` is encoded because the slash command expands variables before decoding URLs.
 +     */
-+    const fileUrlOperand = ({ source, scope, literal }) => {
++    const verifiedRemovalOperand = (entry) => {
++        const { source, scope, literal } = entry;
 +        const root = baseOf(scope);
 +        if (!looksLikePath(source))
 +            return undefined;
@@ -1314,12 +1327,8 @@ index 0000000..9307c2d
 +                return undefined;
 +            return scope !== "repo" || candidate.path === path ? url : undefined;
 +        }
-+        catch (error) {
-+            // A saved path can disappear between existsSync and realpathSync. The URL is only a listing convenience.
-+            const code = errorCode(error);
-+            if (code === "ENOENT" || code === "ENOTDIR")
-+                return undefined;
-+            throw error;
++        catch {
++            return storedRemovalCommand(entry, surface, options.allowSession);
 +        }
 +    };
 +    // The interactive command splits its arguments on whitespace; the CLI receives shell-quoted operands.
@@ -1334,9 +1343,9 @@ index 0000000..9307c2d
 +    }
 +    const stored = (entry) => {
 +        if (literalSpellings.get(entry.scope)?.has(entry.source)) {
-+            return fileUrlOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
++            return verifiedRemovalOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
 +        }
-+        return splitsInSession(entry.source) ? (fileUrlOperand(entry) ?? entry.source) : entry.source;
++        return splitsInSession(entry.source) ? (verifiedRemovalOperand(entry) ?? entry.source) : entry.source;
 +    };
 +    const anchoredRepoPaths = anchoredRepoEntryPaths(env, entries, options.cwd, repoRoot);
 +    const usableOperand = (path, absolute, allowInteractiveSpaces = false) => {
@@ -1374,9 +1383,9 @@ index 0000000..9307c2d
 +    const collisionOperand = (entry, root, absolute, relative) => entry.literal
 +        ? storedRemovalCommand(entry, surface, options.allowSession)
 +        : relativeCollisionFallback(entry.source, root, absolute, relative);
-+    const ambiguousEntries = ambiguousRemovalEntries(env, entries, options.cwd, baseOf);
++    const exactRemovalEntries = entriesNeedingStoredRemoval(env, entries, options.cwd, baseOf);
 +    const operand = (entry) => {
-+        if (ambiguousEntries.has(entry))
++        if (exactRemovalEntries.has(entry))
 +            return storedRemovalCommand(entry, surface, options.allowSession);
 +        const { source, scope, literal } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
@@ -1400,7 +1409,7 @@ index 0000000..9307c2d
 +            (!anchoredCollision || isCheckoutRelativeSkill(env, relative))) {
 +            return relative;
 +        }
-+        const fallback = anchoredCollision ? undefined : fileUrlOperand(entry);
++        const fallback = anchoredCollision ? undefined : verifiedRemovalOperand(entry);
 +        if (fallback !== undefined)
 +            return fallback;
 +        if (usableOperand(source, absolute, anchoredCollision) &&
@@ -1898,7 +1907,7 @@ index 0000000..9307c2d
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..d104f15
+index 0000000..b83bee9
 --- /dev/null
 +++ b/dist/core/skill-management.js
 @@ -0,0 +1,179 @@
@@ -2006,8 +2015,8 @@ index 0000000..d104f15
 +export function getActiveSkillEntries(options) {
 +    return core.getActiveSkillEntries(env, options);
 +}
-+export function hasRepositoryRelativeSkills(cwd, agentDir) {
-+    return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
++export function hasRepositoryRelativeSkills(cwd, agentDir, mode = "current") {
++    return core.hasRepositoryRelativeSkills(env, cwd, agentDir, mode);
 +}
 +export async function getSkillCatalog(options) {
 +    return core.getSkillCatalog(env, options);
@@ -2159,7 +2168,7 @@ index b27805a..2e69c6a 100644
                  additionalThemePaths: resolvedThemePaths,
                  noExtensions: parsed.noExtensions,
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 0638590..43206ef 100644
+index 0638590..266c299 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -31,6 +31,7 @@ import { RADIUS_PROVIDER_ID } from "../../core/radius.js";
@@ -2189,7 +2198,7 @@ index 0638590..43206ef 100644
 -        if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +        const agentDir = this.runtimeHost.services.agentDir;
 +        const skillsEnabled = !this.session.resourceLoader.noSkills;
-+        const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir);
++        const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir, skillsEnabled ? "current" : "potential");
 +        if (!this.settingsManager.isProjectTrusted() ||
 +            (!skillsEnabled && hasRepoSkills) ||
 +            !(hasRepoSkills || hasTrustRequiringProjectResources(cwd))) {

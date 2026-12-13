@@ -4171,21 +4171,30 @@ test("checkout-relative repository entries follow the project's trust, however i
 });
 
 test("hasRepositoryRelativeSkills reports entries that currently resolve inside the checkout", () => {
-  const { env, store } = createEnvironment({ variables: { ANCHORED: "/opt", RELATIVE: "skills" } });
+  const { env, store } = createEnvironment({ variables: { ANCHORED: "/opt", RELATIVE: "skills", EMPTY: "" } });
   withCheckouts(env, { "/work": "/work" });
   const configure = (/** @type {unknown[]} */ enabled) =>
     store.set("/agent/repo-skills.json", JSON.stringify({ "github.com:team/app": { enabled } }));
   const check = () => hasRepositoryRelativeSkills(env, "/work", "/agent");
 
+  const potential = () => hasRepositoryRelativeSkills(env, "/work", "/agent", "potential");
+
   assert.equal(check(), false, "no repository configuration");
+  assert.equal(potential(), false);
   configure([
     "/opt/alpha",
     "~/alpha",
     "catalog-name",
-    "$ANCHORED/alpha",
+    "/srv/$ANCHORED/alpha",
     { source: "/srv/$ANCHORED/alpha", literal: true },
   ]);
   assert.equal(check(), false, "anchored, catalog, and literal entries load nothing from the checkout");
+  assert.equal(potential(), false, "fixed anchors do not become checkout-relative");
+  for (const source of ["$ANCHORED/alpha", "$EMPTY"]) {
+    configure([source]);
+    assert.equal(check(), false, "not checkout-relative in this environment");
+    assert.equal(potential(), true, "the next session can expand the variable to a relative path");
+  }
   configure(["$RELATIVE/alpha"]);
   assert.equal(check(), true, "the variable currently expands to a checkout-relative path");
   configure(["./skills/alpha"]);
@@ -4557,6 +4566,49 @@ test("ambiguous literal and expanding directory entries have distinct listed rem
   assert.deepEqual(stored(), [literal]);
   assert.equal((await remove("file:///work/%24TAG/review")).exitCode, 0);
   assert.equal(stored(), undefined);
+});
+
+test("a repository literal activation persists beside an expanding entry while the variable is unset", async () => {
+  const source = "./$TAG/review";
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/app";
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ [key]: { enabled: [source] } }), "/work/$TAG/review": "" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => (input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input));
+  withCheckouts(env, { "/work": "/work" });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const add = () => runSkillsCommand(env, ["add", "--repo", "file:///work/%24TAG/review"], options);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await add();
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)[key].enabled, [source, { source, literal: true }]);
+  }
+});
+
+test("active lists other rows and offers exact removal when canonicalization fails", async () => {
+  const config = "/agent/skills.json";
+  const blocked = "/blocked/review";
+  const literal = { source: "/work/$TAG/review", literal: true };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: [literal, blocked, "catalog"] }), [blocked]: "" },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => {
+    if (path === blocked) throw Object.assign(new Error("permission changed after existsSync"), { code: "EACCES" });
+    return path;
+  };
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.equal(active.exitCode, 0);
+  assert.deepEqual(active.lines.slice(-2), [
+    `  global: ${blocked} (remove with: pi skills remove --global --stored-expanding -- '${blocked}')`,
+    "  global: catalog",
+  ]);
+  const removed = await runSkillsCommand(env, ["remove", "--global", "--stored-expanding", "--", blocked], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, [literal, "catalog"]);
 });
 
 test("active prints a stored-entry selector when literal, expanding, and anchored repo paths overlap", async () => {
