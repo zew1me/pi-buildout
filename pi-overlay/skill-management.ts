@@ -75,22 +75,46 @@ function configLockStamp(path: string) {
   }
 }
 
+function configLockStatIdentity(stat: { dev: number; ino: number; birthtimeMs: number; mtimeMs: number }): string {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}`;
+}
+
 const acquireVerifiedConfigLock: SkillEnvironment["lockSync"] = (_directory, options) => {
   const { lockfilePath } = options;
   let acquired: ReturnType<typeof configLockStamp>;
+  let probedIdentity: string | undefined;
+  let created = false;
   let locking = true;
+  const isOwnedLock = (path: string): boolean => {
+    if (acquired !== undefined) return configLockStamp(path)?.identity === acquired.identity;
+    if (probedIdentity === undefined) return false;
+    try {
+      return configLockStatIdentity(statSync(path)) === probedIdentity;
+    } catch {
+      return false;
+    }
+  };
   const release = lockfile.lockSync(lockfilePath, {
     ...options,
     stale: configLockStaleMs,
     fs: {
-      mkdirSync,
+      mkdirSync: (path: string) => {
+        mkdirSync(path);
+        if (path === lockfilePath) {
+          created = true;
+          probedIdentity = undefined;
+        }
+      },
       realpathSync,
-      statSync,
+      statSync: (path: string) => {
+        const stat = statSync(path);
+        if (created && path === lockfilePath) probedIdentity = configLockStatIdentity(stat);
+        return stat;
+      },
       utimesSync,
       rmdirSync: (path: string) => {
         // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
-        if (locking || (acquired !== undefined && configLockStamp(path)?.identity === acquired.identity))
-          rmdirSync(path);
+        if (locking || isOwnedLock(path)) rmdirSync(path);
       },
     },
   });
