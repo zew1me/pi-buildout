@@ -457,6 +457,12 @@ writes when the repository configuration cannot be read. The overlay preserves l
 either insertion order, skips unverifiable entries during ordinary removal, and blocks implicit trust under
 `--no-skills` when the configuration could not be read. No review code or scripts were copied.
 
+[CodeRabbit's review of `b2438d8`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6317313358)
+identified Git ref tracing in strict probes, ambiguous raw removal when a competing expansion cannot be verified, fixed
+activations deduplicated against variable-based ones, and catalog additions looking up unrelated saved paths. The
+overlay suppresses ref tracing, checks raw ambiguity before stored lookups, distinguishes fixed and expanding paths, and
+compares catalog names without path lookups. The review informed behavior and tests only; no code was copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

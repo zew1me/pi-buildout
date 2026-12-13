@@ -1389,20 +1389,25 @@ test("expandEnvironmentVariables expands bare and braced references and reports 
   }
 });
 
-test("~ and variable spellings are persisted as typed and deduplicate by the path they name", async () => {
+test("~ and variable spellings are persisted as typed and repeated adds deduplicate", async () => {
   const { env, store } = createEnvironment({ variables: { HOME: "/home/dev", REPOS: "/home/dev/repos" } });
   const existing = new Set(["/home/dev/skills/alpha", "/home/dev/repos/app/.agents/skills/beta/SKILL.md"]);
   env.fs.existsSync = (path) => existing.has(path) || store.has(path);
   const options = { cwd: "/work", agentDir: "/agent" };
 
-  for (const source of ["~/skills/alpha", "$HOME/skills/alpha", "${REPOS}/app/.agents/skills/beta/SKILL.md"]) {
+  for (const source of [
+    "~/skills/alpha",
+    "$HOME/skills/alpha",
+    "${REPOS}/app/.agents/skills/beta/SKILL.md",
+    "$HOME/skills/alpha",
+  ]) {
     const result = await runSkillsCommand(env, ["add", source, "--global"], options);
     assert.equal(result.exitCode, 0, result.lines.join("\n"));
   }
   assert.deepEqual(
     readStored(store, "/agent/skills.json").enabled,
-    ["~/skills/alpha", "${REPOS}/app/.agents/skills/beta/SKILL.md"],
-    "spellings are kept for expansion at load time, and an equivalent spelling is not added twice",
+    ["~/skills/alpha", "$HOME/skills/alpha", "${REPOS}/app/.agents/skills/beta/SKILL.md"],
+    "fixed and variable spellings persist separately without adding a repeated spelling twice",
   );
 
   const removed = await runSkillsCommand(env, ["remove", "$HOME/skills/alpha", "--global"], options);
@@ -2962,6 +2967,7 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     GIT_TRACE2_EVENT: "1",
     GIT_TRACE2_PERF: "1",
     GIT_TRACE_SETUP: "1",
+    GIT_TRACE_REFS: "1",
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
   };
   for (const args of [
@@ -4606,6 +4612,87 @@ test("an expanding directory activation persists beside an existing literal acti
     { source: "$TAG/review", literal: true },
     "$ROOT/review",
   ]);
+});
+
+test("fixed and variable directory activations persist in either insertion order", async () => {
+  const config = "/agent/directory-skills.json";
+  const fixed = "/opt/review";
+  const portable = "$ROOT/review";
+  const redirected = "/other/review";
+  for (const sources of [
+    [fixed, portable],
+    [portable, fixed],
+  ]) {
+    const variables = { ROOT: "/opt" };
+    const { env, store } = createEnvironment({
+      variables,
+      files: { "/work": "", [fixed]: "", [redirected]: "" },
+    });
+    env.path = posix;
+    const options = { cwd: "/work", agentDir: "/agent" };
+    for (const source of [...sources, ...sources]) {
+      const result = await runSkillsCommand(env, ["add", source, "--directory"], options);
+      assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    }
+    assert.deepEqual(readStored(store, config)["/work"].enabled, sources);
+    variables.ROOT = "/other";
+    const active = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+    assert.deepEqual(
+      active.paths,
+      sources.map((source) => (source === portable ? redirected : fixed)),
+    );
+  }
+});
+
+test("an unverifiable expanding row does not make an ambiguous spelling safe to remove", async () => {
+  const source = "$ROOT/review";
+  const literal = { source, literal: true };
+  const config = "/agent/directory-skills.json";
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ "/work": { enabled: [literal, source] } }),
+      "/work": "",
+      "/opt/review": "",
+    },
+    variables: { ROOT: "/opt" },
+  });
+  env.path = posix;
+  let lookups = 0;
+  env.fs.realpathSync = (path) => {
+    if (path === "/opt/review" && ++lookups > 1)
+      throw Object.assign(new Error("permission changed after resolving the operand"), { code: "EACCES" });
+    return path;
+  };
+  const ordinary = await runSkillsCommand(env, ["remove", source, "--directory"], options);
+  assert.equal(ordinary.exitCode, 1);
+  assert.match(firstLine(ordinary), /both a literal and an expanded skill path/);
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [literal, source]);
+  for (const [selector, remaining] of /** @type {const} */ ([
+    ["--stored-literal", [source]],
+    ["--stored-expanding", undefined],
+  ])) {
+    const result = await runSkillsCommand(env, ["remove", "--directory", selector, "--", source], options);
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)["/work"]?.enabled, remaining);
+  }
+});
+
+test("adding a catalog name does not look up unrelated saved paths", async () => {
+  const config = "/agent/skills.json";
+  const blocked = "/blocked/review";
+  const { env, store } = withCatalog([{ name: "catalog", description: "catalog skill", filePath: "/pkg/catalog" }]);
+  store.set(config, JSON.stringify({ enabled: [blocked] }));
+  store.set(blocked, "");
+  env.fs.realpathSync = (path) => {
+    if (path === blocked) throw Object.assign(new Error("permission changed after existsSync"), { code: "EACCES" });
+    return path;
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await runSkillsCommand(env, ["add", "catalog", "--global"], { cwd: "/work", agentDir: "/agent" });
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+    assert.deepEqual(readStored(store, config).enabled, [blocked, "catalog"]);
+  }
 });
 
 test("active lists other rows and offers exact removal when canonicalization fails", async () => {

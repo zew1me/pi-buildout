@@ -268,6 +268,7 @@ function git(
               LC_ALL: "C",
               GIT_TRACE: "0",
               GIT_TRACE_SETUP: "0",
+              GIT_TRACE_REFS: "0",
               GIT_TRACE2: "0",
               GIT_TRACE2_EVENT: "0",
               GIT_TRACE2_PERF: "0",
@@ -1126,12 +1127,21 @@ function withoutExactLiteralMatches(
   const differentInterpretation =
     operand === exactStoredSpelling ||
     (typeof operand === "object" && typeof candidate === "object" && candidate.path !== operand.path);
-  if (differentInterpretation && enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry))) {
+  const sameExpandingSpelling =
+    expandsVariables(source, false) && enabled.some((entry) => !isLiteralEntry(entry) && sourceOf(entry) === source);
+  if (
+    sameExpandingSpelling ||
+    (differentInterpretation && enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry)))
+  ) {
     throw new Error(
       `${source} matches both a literal and an expanded skill path. Use the operands from skills active.`,
     );
   }
   return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
+}
+
+function expandsVariables(source: string, literal: boolean): boolean {
+  return !literal && source.search(environmentVariableReference) !== -1;
 }
 
 function updatePersistedSkillByIdentity(
@@ -1149,26 +1159,27 @@ function updatePersistedSkillByIdentity(
   const source = typeof storedSource === "string" ? storedSource : storedSource.source;
   const key = persistedKey(operand);
   const adding = action === "add";
-  const sourceLiteral = isLiteralEntry(storedSource);
-  const separatesStorageModes = (stored: string, literal: boolean): boolean =>
-    adding && sourceLiteral !== literal && (literal ? source : stored).search(environmentVariableReference) !== -1;
+  const sourceExpands = expandsVariables(source, isLiteralEntry(storedSource));
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
       : undefined;
+  const canRemoveExactSpelling = (stored: string, literal: boolean): boolean =>
+    !adding &&
+    stored === source &&
+    !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal));
   const matchingIdentity = (entry: unknown): { stored: string; identity: PersistedIdentity } | undefined => {
     const stored = sourceOf(entry);
     if (key === undefined || stored === undefined) return undefined;
     const literal = isLiteralEntry(entry);
     if (key === exactStoredSpelling) {
-      return action === "remove" &&
-        stored === source &&
-        !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal))
-        ? { stored, identity: key }
-        : undefined;
+      return canRemoveExactSpelling(stored, literal) ? { stored, identity: key } : undefined;
     }
-    // A variable may name the literal path today and a different path at the next load.
-    if (separatesStorageModes(stored, literal)) return undefined;
+    // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
+    if (typeof operand !== "object") return stored === key ? { stored, identity: key } : undefined;
+    if (!looksLikePath(stored)) return undefined;
+    // A variable-based activation may point somewhere else at the next load, unlike a fixed spelling.
+    if (adding && sourceExpands !== expandsVariables(stored, literal)) return undefined;
     // One spelling follows the checkout and requires trust; the other works independently of the checkout.
     if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
       return undefined;
@@ -1183,8 +1194,7 @@ function updatePersistedSkillByIdentity(
     const { stored, identity } = found;
     if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md")) return "same";
     // Variable-based and checkout-relative repo entries can point to a different skill in another context.
-    if (checkoutRelative || (!isLiteralEntry(entry) && stored.search(environmentVariableReference) !== -1))
-      return undefined;
+    if (checkoutRelative || expandsVariables(stored, isLiteralEntry(entry))) return undefined;
     return "non-markdown";
   };
   const withoutMatches = (enabled: unknown[]): unknown[] => {
