@@ -11,7 +11,18 @@
 
 import { execFileSync } from "node:child_process";
 import chalk from "chalk";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -51,6 +62,54 @@ export type {
 
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
+const configLockStaleMs = 10_000;
+// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
+const configLockCommitMarginMs = 2_000;
+
+function configLockStamp(path: string) {
+  try {
+    const { dev, ino, birthtimeNs, mtimeNs, mtimeMs } = statSync(path, { bigint: true });
+    return { identity: `${dev}:${ino}:${birthtimeNs}:${mtimeNs}`, mtimeMs: Number(mtimeMs) };
+  } catch {
+    return undefined;
+  }
+}
+
+const acquireVerifiedConfigLock: SkillEnvironment["lockSync"] = (_directory, options) => {
+  const { lockfilePath } = options;
+  let acquired: ReturnType<typeof configLockStamp>;
+  let locking = true;
+  const release = lockfile.lockSync(lockfilePath, {
+    ...options,
+    stale: configLockStaleMs,
+    fs: {
+      mkdirSync,
+      realpathSync,
+      statSync,
+      utimesSync,
+      rmdirSync: (path: string) => {
+        // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
+        if (locking || (acquired !== undefined && configLockStamp(path)?.identity === acquired.identity))
+          rmdirSync(path);
+      },
+    },
+  });
+  acquired = configLockStamp(lockfilePath);
+  locking = false;
+  return {
+    release,
+    assertCurrent: () => {
+      if (
+        acquired === undefined ||
+        configLockStamp(lockfilePath)?.identity !== acquired.identity ||
+        Date.now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs
+      ) {
+        throw new Error("Skill configuration lock expired or changed before writing; retry the command.");
+      }
+    },
+  };
+};
+
 const env: SkillEnvironment = {
   fs: {
     directoryIdentity: (path) => {
@@ -81,6 +140,7 @@ const env: SkillEnvironment = {
       }
     },
     renameSync,
+    rmSync,
     writeFileSync,
   },
   path: { dirname, isAbsolute, join, relative, resolve, sep },
@@ -101,7 +161,7 @@ const env: SkillEnvironment = {
     return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
   },
   processId: () => process.pid,
-  lockSync: (directory, options) => lockfile.lockSync(directory, options),
+  lockSync: acquireVerifiedConfigLock,
   sleepSync: (milliseconds) => {
     Atomics.wait(lockWait, 0, 0, milliseconds);
   },

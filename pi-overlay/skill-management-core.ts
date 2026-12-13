@@ -41,6 +41,7 @@ type FileSystemSeam = {
   readFileSync: (path: string, encoding: "utf-8") => string;
   realpathSync: (path: string) => string;
   renameSync: (from: string, to: string) => void;
+  rmSync: (path: string, options: { force: true }) => void;
   writeFileSync: (path: string, data: string) => void;
 };
 
@@ -52,6 +53,8 @@ type PathSeam = {
   resolve: (...parts: string[]) => string;
   sep: string;
 };
+
+type SkillConfigLock = { assertCurrent: () => void; release: () => void };
 
 /** Everything environmental or upstream that this module needs. */
 export type SkillEnvironment = {
@@ -76,8 +79,8 @@ export type SkillEnvironment = {
   ) => string;
   /** Process id, used only to make the atomic-write temp filename unique. */
   processId: () => number;
-  /** Pi's synchronous `proper-lockfile` lock; returns the function that releases it. */
-  lockSync: (directory: string, options: { realpath: false; lockfilePath: string }) => () => void;
+  /** Pi's synchronous `proper-lockfile` lock; with a lease check before committing. */
+  lockSync: (directory: string, options: { realpath: false; lockfilePath: string }) => SkillConfigLock;
   /** Blocks the calling thread for the given time without busy-waiting. */
   sleepSync: (milliseconds: number) => void;
   /** Reports a problem that must not replace the result or error of the operation in progress. */
@@ -171,11 +174,17 @@ function readJson(env: SkillEnvironment, path: string): JsonRecord {
   }
 }
 
-function writeJson(env: SkillEnvironment, path: string, value: JsonRecord): void {
+function writeJson(env: SkillEnvironment, path: string, value: JsonRecord, assertCurrent: () => void): void {
   env.fs.mkdirSync(env.path.dirname(path), { recursive: true });
   const tempPath = `${path}.${String(env.processId())}.tmp`;
   env.fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`);
-  env.fs.renameSync(tempPath, path);
+  try {
+    assertCurrent();
+    env.fs.renameSync(tempPath, path);
+  } catch (error) {
+    env.fs.rmSync(tempPath, { force: true });
+    throw error;
+  }
 }
 
 const skillConfigLockAttempts = 100;
@@ -186,7 +195,7 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /** Follows Pi's trust-store lock: retry only while another process holds the lock. */
-function acquireSkillConfigLock(env: SkillEnvironment, path: string): () => void {
+function acquireSkillConfigLock(env: SkillEnvironment, path: string): SkillConfigLock {
   const configDir = env.path.dirname(path);
   env.fs.mkdirSync(configDir, { recursive: true });
   for (let attempt = 1; ; attempt += 1) {
@@ -204,10 +213,10 @@ function acquireSkillConfigLock(env: SkillEnvironment, path: string): () => void
  *
  * A failed release is reported rather than thrown, so it never hides the update's own result or error.
  */
-function withSkillConfigLock<T>(env: SkillEnvironment, path: string, fn: () => T): T {
-  const release = acquireSkillConfigLock(env, path);
+function withSkillConfigLock<T>(env: SkillEnvironment, path: string, fn: (assertCurrent: () => void) => T): T {
+  const { assertCurrent, release } = acquireSkillConfigLock(env, path);
   try {
-    return fn();
+    return fn(assertCurrent);
   } finally {
     try {
       release();
@@ -821,6 +830,42 @@ function relativeInside(env: SkillEnvironment, root: string, path: string): stri
  */
 type EntryContext = { cwd: string; scope: SkillScope; root: string | undefined };
 
+function verifiedRelative(env: SkillEnvironment, root: string, path: string, canonical: string): string | undefined {
+  const relative = relativeInside(env, root, path);
+  // win32.relative folds case, even on case-sensitive volumes. Verify the spelling before saving it.
+  return relative !== undefined && canonicalSkillPath(env, env.path.resolve(root, relative)) === canonical
+    ? relative
+    : undefined;
+}
+
+function persistedScopedRelative(
+  env: SkillEnvironment,
+  resolvedPath: string,
+  canonical: string,
+  context: EntryContext,
+  keepMarkdownAlias: boolean,
+  keepDirectoryAlias: boolean,
+): PersistedSkillSource | undefined {
+  if (context.root === undefined) return undefined;
+  const root = canonicalSkillPath(env, context.root);
+  const target = verifiedRelative(env, root, canonical, canonical);
+  if (target === undefined) return undefined;
+  const alias =
+    verifiedRelative(env, context.root, resolvedPath, canonical) ??
+    verifiedRelative(env, root, resolvedPath, canonical);
+  const repo = context.scope === "repo";
+  if (repo && keepMarkdownAlias && alias === undefined) {
+    throw new Error(
+      "Cannot activate a checkout skill through a Markdown alias outside its checkout; use an in-checkout alias or another scope.",
+    );
+  }
+  const relative = persistedRelativeForm(env, keepMarkdownAlias || keepDirectoryAlias ? alias : target, repo);
+  if (relative !== undefined || !repo) return relative;
+  const relativeAlias = persistedRelativeForm(env, alias, true);
+  if (relativeAlias !== undefined) return relativeAlias;
+  throw new Error(`Cannot persist ${resolvedPath} as a checkout-relative skill without changing its spelling.`);
+}
+
 /**
  * Chooses how an added path is written to configuration.
  *
@@ -839,32 +884,25 @@ function persistedForm(
   const canonical = canonicalSkillPath(env, resolvedPath);
   const keepMarkdownAlias = resolvedPath !== canonical && isMarkdownFileSpelling(env, resolvedPath);
   const keepDirectoryAlias = context.scope === "directory" && env.fs.isDirectory(resolvedPath);
-  const relativeForm = (root: string, keepDirectoryAlias = false): string | undefined => {
-    const canonicalRoot = canonicalSkillPath(env, root);
-    const relative = relativeInside(env, canonicalRoot, canonical);
-    // Do not turn an alias to a target outside the base into a base-relative entry.
-    if (relative === undefined || (!keepMarkdownAlias && !keepDirectoryAlias)) return relative;
-    const alias = relativeInside(env, root, resolvedPath) ?? relativeInside(env, canonicalRoot, resolvedPath);
-    return alias;
-  };
-  const rootRelative = context.root === undefined ? undefined : relativeForm(context.root, keepDirectoryAlias);
-  if (
-    context.scope === "repo" &&
-    context.root !== undefined &&
-    keepMarkdownAlias &&
-    rootRelative === undefined &&
-    relativeInside(env, canonicalSkillPath(env, context.root), canonical) !== undefined
-  ) {
-    throw new Error(
-      "Cannot activate a checkout skill through a Markdown alias outside its checkout; use an in-checkout alias or another scope.",
-    );
-  }
+  const relative = persistedScopedRelative(
+    env,
+    resolvedPath,
+    canonical,
+    context,
+    keepMarkdownAlias,
+    keepDirectoryAlias,
+  );
+  if (relative !== undefined) return relative;
   const typed = source.trim();
   const portable = isPortableSpelling(env, typed);
-  const relative = persistedRelativeForm(env, rootRelative, context.scope === "repo");
-  if (relative !== undefined) return relative;
   if (portable) return typed;
-  const home = keepDirectoryAlias ? relativeInside(env, env.homedir(), resolvedPath) : relativeForm(env.homedir());
+  const homeRoot = env.homedir();
+  const home = verifiedRelative(
+    env,
+    homeRoot,
+    keepDirectoryAlias || keepMarkdownAlias ? resolvedPath : canonical,
+    canonical,
+  );
   // Keep a stable alias rather than introducing a variable reference through a generated home spelling.
   const hasPortableHomePath = home?.search(environmentVariableReference) === -1 && home.trimEnd() === home;
   const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
@@ -1350,7 +1388,7 @@ function updatePersistedSkillByIdentity(
     return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, isRelative);
   };
 
-  return withSkillConfigLock(env, path, () => {
+  return withSkillConfigLock(env, path, (assertCurrent) => {
     rejectRedirectedRemovalBase(env, action, scope, location.key);
     const config = readJson(env, path);
     if (repoIdentity && configuredRepoIdentity(repoIdentity, config).key !== location.key) {
@@ -1387,7 +1425,7 @@ function updatePersistedSkillByIdentity(
       );
     }
     recheckDirectoryAdd?.();
-    writeJson(env, path, config);
+    writeJson(env, path, config, assertCurrent);
     return true;
   });
 }
@@ -1817,6 +1855,9 @@ function runActiveCommand(
     try {
       const identity = persistedIdentity(env, source, context, "stored", literal);
       if (typeof identity !== "object") return undefined;
+      if (scope === "directory" && identity.path !== identity.canonical) {
+        return storedRemovalCommand(entry, surface, options.allowSession);
+      }
       // Repository removal uses the resolved spelling to distinguish trust classes that share a real path.
       const path = scope === "repo" ? identity.path : identity.canonical;
       if (!env.path.isAbsolute(path)) return undefined;
@@ -1839,6 +1880,9 @@ function runActiveCommand(
   }
   const stored = (entry: ActiveSkillEntry): string => {
     if (literalSpellings.get(entry.scope)?.has(entry.source)) {
+      if (expandsVariables(entry.source, entry.literal === true)) {
+        return storedRemovalCommand(entry, surface, options.allowSession);
+      }
       return verifiedRemovalOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
     }
     return splitsInSession(entry.source) ? (verifiedRemovalOperand(entry) ?? entry.source) : entry.source;
@@ -1917,8 +1961,11 @@ function runActiveCommand(
   };
 
   const operand = (entry: ActiveSkillEntry): string => {
-    if (exactRemovalEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
     const { source, scope, literal } = entry;
+    if (scope === "repo" && repoRoot === undefined && isCheckoutRelativeSkill(env, source, literal)) {
+      return `${source} (requires a checkout with the same repository key)`;
+    }
+    if (exactRemovalEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
     if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
       return stored(entry);
     }

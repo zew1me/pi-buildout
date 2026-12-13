@@ -98,10 +98,10 @@ index 4764559..dccb1ad 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..5189d42
+index 0000000..124cca0
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1982 @@
+@@ -0,0 +1,2010 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -143,11 +143,18 @@ index 0000000..5189d42
 +        });
 +    }
 +}
-+function writeJson(env, path, value) {
++function writeJson(env, path, value, assertCurrent) {
 +    env.fs.mkdirSync(env.path.dirname(path), { recursive: true });
 +    const tempPath = `${path}.${String(env.processId())}.tmp`;
 +    env.fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`);
-+    env.fs.renameSync(tempPath, path);
++    try {
++        assertCurrent();
++        env.fs.renameSync(tempPath, path);
++    }
++    catch (error) {
++        env.fs.rmSync(tempPath, { force: true });
++        throw error;
++    }
 +}
 +const skillConfigLockAttempts = 100;
 +const skillConfigLockDelayMs = 20;
@@ -175,9 +182,9 @@ index 0000000..5189d42
 + * A failed release is reported rather than thrown, so it never hides the update's own result or error.
 + */
 +function withSkillConfigLock(env, path, fn) {
-+    const release = acquireSkillConfigLock(env, path);
++    const { assertCurrent, release } = acquireSkillConfigLock(env, path);
 +    try {
-+        return fn();
++        return fn(assertCurrent);
 +    }
 +    finally {
 +        try {
@@ -695,6 +702,34 @@ index 0000000..5189d42
 +        return undefined;
 +    return relative.split(env.path.sep).join("/");
 +}
++function verifiedRelative(env, root, path, canonical) {
++    const relative = relativeInside(env, root, path);
++    // win32.relative folds case, even on case-sensitive volumes. Verify the spelling before saving it.
++    return relative !== undefined && canonicalSkillPath(env, env.path.resolve(root, relative)) === canonical
++        ? relative
++        : undefined;
++}
++function persistedScopedRelative(env, resolvedPath, canonical, context, keepMarkdownAlias, keepDirectoryAlias) {
++    if (context.root === undefined)
++        return undefined;
++    const root = canonicalSkillPath(env, context.root);
++    const target = verifiedRelative(env, root, canonical, canonical);
++    if (target === undefined)
++        return undefined;
++    const alias = verifiedRelative(env, context.root, resolvedPath, canonical) ??
++        verifiedRelative(env, root, resolvedPath, canonical);
++    const repo = context.scope === "repo";
++    if (repo && keepMarkdownAlias && alias === undefined) {
++        throw new Error("Cannot activate a checkout skill through a Markdown alias outside its checkout; use an in-checkout alias or another scope.");
++    }
++    const relative = persistedRelativeForm(env, keepMarkdownAlias || keepDirectoryAlias ? alias : target, repo);
++    if (relative !== undefined || !repo)
++        return relative;
++    const relativeAlias = persistedRelativeForm(env, alias, true);
++    if (relativeAlias !== undefined)
++        return relativeAlias;
++    throw new Error(`Cannot persist ${resolvedPath} as a checkout-relative skill without changing its spelling.`);
++}
 +/**
 + * Chooses how an added path is written to configuration.
 + *
@@ -708,31 +743,15 @@ index 0000000..5189d42
 +    const canonical = canonicalSkillPath(env, resolvedPath);
 +    const keepMarkdownAlias = resolvedPath !== canonical && isMarkdownFileSpelling(env, resolvedPath);
 +    const keepDirectoryAlias = context.scope === "directory" && env.fs.isDirectory(resolvedPath);
-+    const relativeForm = (root, keepDirectoryAlias = false) => {
-+        const canonicalRoot = canonicalSkillPath(env, root);
-+        const relative = relativeInside(env, canonicalRoot, canonical);
-+        // Do not turn an alias to a target outside the base into a base-relative entry.
-+        if (relative === undefined || (!keepMarkdownAlias && !keepDirectoryAlias))
-+            return relative;
-+        const alias = relativeInside(env, root, resolvedPath) ?? relativeInside(env, canonicalRoot, resolvedPath);
-+        return alias;
-+    };
-+    const rootRelative = context.root === undefined ? undefined : relativeForm(context.root, keepDirectoryAlias);
-+    if (context.scope === "repo" &&
-+        context.root !== undefined &&
-+        keepMarkdownAlias &&
-+        rootRelative === undefined &&
-+        relativeInside(env, canonicalSkillPath(env, context.root), canonical) !== undefined) {
-+        throw new Error("Cannot activate a checkout skill through a Markdown alias outside its checkout; use an in-checkout alias or another scope.");
-+    }
-+    const typed = source.trim();
-+    const portable = isPortableSpelling(env, typed);
-+    const relative = persistedRelativeForm(env, rootRelative, context.scope === "repo");
++    const relative = persistedScopedRelative(env, resolvedPath, canonical, context, keepMarkdownAlias, keepDirectoryAlias);
 +    if (relative !== undefined)
 +        return relative;
++    const typed = source.trim();
++    const portable = isPortableSpelling(env, typed);
 +    if (portable)
 +        return typed;
-+    const home = keepDirectoryAlias ? relativeInside(env, env.homedir(), resolvedPath) : relativeForm(env.homedir());
++    const homeRoot = env.homedir();
++    const home = verifiedRelative(env, homeRoot, keepDirectoryAlias || keepMarkdownAlias ? resolvedPath : canonical, canonical);
 +    // Keep a stable alias rather than introducing a variable reference through a generated home spelling.
 +    const hasPortableHomePath = home?.search(environmentVariableReference) === -1 && home.trimEnd() === home;
 +    const fallback = hasPortableHomePath ? (home === "" ? "~" : `~/${home}`) : resolvedPath;
@@ -1113,7 +1132,7 @@ index 0000000..5189d42
 +            : undefined;
 +        return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, isRelative);
 +    };
-+    return withSkillConfigLock(env, path, () => {
++    return withSkillConfigLock(env, path, (assertCurrent) => {
 +        rejectRedirectedRemovalBase(env, action, scope, location.key);
 +        const config = readJson(env, path);
 +        if (repoIdentity && configuredRepoIdentity(repoIdentity, config).key !== location.key) {
@@ -1148,7 +1167,7 @@ index 0000000..5189d42
 +            throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
 +        }
 +        recheckDirectoryAdd?.();
-+        writeJson(env, path, config);
++        writeJson(env, path, config, assertCurrent);
 +        return true;
 +    });
 +}
@@ -1494,6 +1513,9 @@ index 0000000..5189d42
 +            const identity = persistedIdentity(env, source, context, "stored", literal);
 +            if (typeof identity !== "object")
 +                return undefined;
++            if (scope === "directory" && identity.path !== identity.canonical) {
++                return storedRemovalCommand(entry, surface, options.allowSession);
++            }
 +            // Repository removal uses the resolved spelling to distinguish trust classes that share a real path.
 +            const path = scope === "repo" ? identity.path : identity.canonical;
 +            if (!env.path.isAbsolute(path))
@@ -1520,6 +1542,9 @@ index 0000000..5189d42
 +    }
 +    const stored = (entry) => {
 +        if (literalSpellings.get(entry.scope)?.has(entry.source)) {
++            if (expandsVariables(entry.source, entry.literal === true)) {
++                return storedRemovalCommand(entry, surface, options.allowSession);
++            }
 +            return verifiedRemovalOperand(entry) ?? storedRemovalCommand(entry, surface, options.allowSession);
 +        }
 +        return splitsInSession(entry.source) ? (verifiedRemovalOperand(entry) ?? entry.source) : entry.source;
@@ -1588,9 +1613,12 @@ index 0000000..5189d42
 +        return `${source} (relative to ${root})`;
 +    };
 +    const operand = (entry) => {
++        const { source, scope, literal } = entry;
++        if (scope === "repo" && repoRoot === undefined && isCheckoutRelativeSkill(env, source, literal)) {
++            return `${source} (requires a checkout with the same repository key)`;
++        }
 +        if (exactRemovalEntries.has(entry))
 +            return storedRemovalCommand(entry, surface, options.allowSession);
-+        const { source, scope, literal } = entry;
 +        if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
 +            return stored(entry);
 +        }
@@ -2087,10 +2115,10 @@ index 0000000..5189d42
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..b83b3f5
+index 0000000..371b5cc
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,224 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -2103,7 +2131,7 @@ index 0000000..b83b3f5
 + */
 +import { execFileSync } from "node:child_process";
 +import chalk from "chalk";
-+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync, } from "node:fs";
 +import { homedir } from "node:os";
 +import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 +import { fileURLToPath, pathToFileURL } from "node:url";
@@ -2118,6 +2146,50 @@ index 0000000..b83b3f5
 +import { loadSkills, loadSkillsFromDir } from "./skills.js";
 +import * as core from "./skill-management-core.js";
 +const lockWait = new Int32Array(new SharedArrayBuffer(4));
++const configLockStaleMs = 10_000;
++// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
++const configLockCommitMarginMs = 2_000;
++function configLockStamp(path) {
++    try {
++        const { dev, ino, birthtimeNs, mtimeNs, mtimeMs } = statSync(path, { bigint: true });
++        return { identity: `${dev}:${ino}:${birthtimeNs}:${mtimeNs}`, mtimeMs: Number(mtimeMs) };
++    }
++    catch {
++        return undefined;
++    }
++}
++const acquireVerifiedConfigLock = (_directory, options) => {
++    const { lockfilePath } = options;
++    let acquired;
++    let locking = true;
++    const release = lockfile.lockSync(lockfilePath, {
++        ...options,
++        stale: configLockStaleMs,
++        fs: {
++            mkdirSync,
++            realpathSync,
++            statSync,
++            utimesSync,
++            rmdirSync: (path) => {
++                // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
++                if (locking || (acquired !== undefined && configLockStamp(path)?.identity === acquired.identity))
++                    rmdirSync(path);
++            },
++        },
++    });
++    acquired = configLockStamp(lockfilePath);
++    locking = false;
++    return {
++        release,
++        assertCurrent: () => {
++            if (acquired === undefined ||
++                configLockStamp(lockfilePath)?.identity !== acquired.identity ||
++                Date.now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs) {
++                throw new Error("Skill configuration lock expired or changed before writing; retry the command.");
++            }
++        },
++    };
++};
 +const env = {
 +    fs: {
 +        directoryIdentity: (path) => {
@@ -2151,6 +2223,7 @@ index 0000000..b83b3f5
 +            }
 +        },
 +        renameSync,
++        rmSync,
 +        writeFileSync,
 +    },
 +    path: { dirname, isAbsolute, join, relative, resolve, sep },
@@ -2168,7 +2241,7 @@ index 0000000..b83b3f5
 +        return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
 +    },
 +    processId: () => process.pid,
-+    lockSync: (directory, options) => lockfile.lockSync(directory, options),
++    lockSync: acquireVerifiedConfigLock,
 +    sleepSync: (milliseconds) => {
 +        Atomics.wait(lockWait, 0, 0, milliseconds);
 +    },

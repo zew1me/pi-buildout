@@ -106,6 +106,7 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
         if (value !== undefined) store.set(to, value);
         writes.push({ path: to, contents: value });
       },
+      rmSync: (path) => void store.delete(path),
       writeFileSync: (path, data) => store.set(path, data),
     },
     path: {
@@ -151,8 +152,11 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
     lockSync: (_directory, { lockfilePath }) => {
       const lock = { lockfilePath, held: true };
       locks.push(lock);
-      return () => {
-        lock.held = false;
+      return {
+        assertCurrent: () => undefined,
+        release: () => {
+          lock.held = false;
+        },
       };
     },
     sleepSync: (milliseconds) => sleeps.push(milliseconds),
@@ -1198,7 +1202,7 @@ function throwingRelease() {
 
 /** Takes a lock whose release fails. */
 function failingRelease() {
-  return throwingRelease;
+  return { assertCurrent: () => undefined, release: throwingRelease };
 }
 
 test("a failed lock release is reported without replacing the update's result or error", () => {
@@ -2371,15 +2375,20 @@ test("trusted catalog discovery preserves other scopes if the checkout vanishes 
     },
   });
   withCheckouts(env, { [cwd]: root });
-  let rootResolutions = 0;
+  const exec = env.execFileSync;
+  let checkoutProbes = 0;
+  let catalogRealpathFailed = false;
+  env.execFileSync = (file, args, options) => {
+    if (gitCommand(args) === "rev-parse --show-toplevel") checkoutProbes += 1;
+    return exec(file, args, options);
+  };
   env.fs.realpathSync = (path) => {
-    if (path === root) {
-      rootResolutions += 1;
-      if (rootResolutions === 2) {
-        store.delete(root);
-        store.delete(cwd);
-        throw Object.assign(new Error("checkout vanished"), { code: "ENOENT" });
-      }
+    if (path === root && checkoutProbes === 2 && !catalogRealpathFailed) {
+      assert.ok(store.has(cwd), "catalog reaches its realpath after checking cwd exists");
+      catalogRealpathFailed = true;
+      store.delete(root);
+      store.delete(cwd);
+      throw Object.assign(new Error("checkout vanished"), { code: "ENOENT" });
     }
     return path;
   };
@@ -2405,6 +2414,7 @@ test("trusted catalog discovery preserves other scopes if the checkout vanishes 
     paths: ["/skills/global", "/skills/repo"],
     diagnostics: [],
   });
+  assert.ok(catalogRealpathFailed);
   assert.equal(
     searched.some((dir) => dir.startsWith("/work") && dir.endsWith("/.agents/skills")),
     false,
@@ -2806,7 +2816,10 @@ test("a rootless repository removal explains a listed checkout-relative entry", 
   });
   const options = { cwd: "/bare", agentDir: "/agent" };
   const active = await runSkillsCommand(env, ["active"], options);
-  assert.deepEqual(active.lines, ["Active skills:", "  repo: ./skills/review"]);
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    "  repo: ./skills/review (requires a checkout with the same repository key)",
+  ]);
 
   const remove = await runSkillsCommand(env, ["remove", "./skills/review", "--repo"], options);
   assert.equal(remove.exitCode, 1);
@@ -4049,7 +4062,11 @@ test("interactive active offers a removal operand for an absolute path in a bare
   context.cwd = cwd;
   await handleSkillsInteractive(env, "/skills active", context);
   const operand = "file:///opt/team%20skills/review";
-  assert.deepEqual(calls.output[0]?.split("\n"), ["Active skills:", `  repo: ${operand}`, `  repo: ${relative}`]);
+  assert.deepEqual(calls.output[0]?.split("\n"), [
+    "Active skills:",
+    `  repo: ${operand}`,
+    `  repo: ${relative} (requires a checkout with the same repository key)`,
+  ]);
   await handleSkillsInteractive(env, `/skills remove ${operand} --repo`, context);
   assert.deepEqual(calls.warnings, []);
   assert.deepEqual(readStored(store, config)[remote].enabled, [relative]);
@@ -5427,17 +5444,17 @@ test("directory scope retains the spelling of a directory alias outside its base
   ]);
 });
 
-test("directory adds never commit a case-distinct sibling substituted by Windows path.relative", async () => {
+test("directory scope saves a case-distinct external Windows path as absolute", async () => {
   const cwd = "C:\\work\\Review";
   const candidate = "C:\\work\\review\\skill.md";
-  const { env, writes } = createEnvironment({
+  const { env, store } = createEnvironment({
     files: { [cwd]: "", [candidate]: "", [`${cwd}\\skill.md`]: "" },
   });
   env.path = win32;
   env.resolvePath = (input, base) => win32.resolve(base, input);
   const result = await runSkillsCommand(env, ["add", candidate, "--directory"], { cwd, agentDir: "C:\\agent" });
-  assert.match(firstLine(result), /Skill path changed/);
-  assert.deepEqual(writes, []);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, "C:\\agent\\directory-skills.json"), { [cwd]: { enabled: [candidate] } });
 });
 
 test("interactive active can remove a global variable path with spaces after its value changes", async () => {
@@ -5460,4 +5477,127 @@ test("interactive active can remove a global variable path with spaces after its
   await handleSkillsInteractive(env, command, context);
   assert.deepEqual(calls.errors, []);
   assert.deepEqual(readStored(store, config).enabled, [variablePath]);
+});
+
+test("a slow directory recheck cannot commit a snapshot after losing the lock", async () => {
+  const cwd = "/work";
+  const skill = "/work/review";
+  const config = "/agent/directory-skills.json";
+  const concurrent = JSON.stringify({ "/other": { enabled: ["concurrent"] } });
+  const { env, store, locks, writes } = createEnvironment({ files: { [cwd]: "", [skill]: "" } });
+  env.path = posix;
+  let replaced = false;
+  const load = env.loadSkills;
+  env.loadSkills = (options) => {
+    if (locks.at(-1)?.held) {
+      store.set(config, concurrent);
+      replaced = true;
+    }
+    return load(options);
+  };
+  const lock = env.lockSync;
+  env.lockSync = (...args) => ({
+    ...lock(...args),
+    assertCurrent: () => {
+      assert.ok(store.has(`${config}.4242.tmp`), "the staged write is checked just before rename");
+      if (replaced) throw new Error("Skill configuration lock expired or changed before writing; retry the command.");
+    },
+  });
+  const result = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /lock expired or changed/);
+  assert.equal(store.get(config), concurrent);
+  assert.equal(store.has(`${config}.4242.tmp`), false);
+  assert.deepEqual(writes, []);
+});
+
+test("an in-checkout alias to a path with trailing whitespace stays checkout-relative", async () => {
+  const cwd = "/work";
+  const clone = "/clone";
+  const alias = `${cwd}/review`;
+  const target = `${cwd}/actual `;
+  const { env, store } = createEnvironment({ files: { [alias]: "", [target]: "", [`${clone}/review`]: "" } });
+  env.path = posix;
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  withCheckouts(env, { [cwd]: cwd, [clone]: clone });
+  const agentDir = "/agent";
+  const added = await runSkillsCommand(env, ["add", "./review", "--repo"], { cwd, agentDir });
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, ["./review"]);
+  const load = (/** @type {boolean} */ trusted) =>
+    resolveActiveSkillPaths(env, {
+      cwd: clone,
+      agentDir,
+      settingsManager: { isProjectTrusted: () => trusted },
+      resolveResourcePath: (path) => path,
+    });
+  assert.deepEqual((await load(false)).paths, []);
+  assert.deepEqual((await load(true)).paths, [`${clone}/review`]);
+});
+
+test("a global expanding spelling with a literal twin uses an exact removal selector", async () => {
+  const config = "/agent/skills.json";
+  const source = "$SKILL";
+  const literal = { source, literal: true };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: [source, literal, "/opt/one"] }), "/opt/one": "" },
+    variables: { SKILL: "/opt/one" },
+  });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const listing = await runSkillsCommand(env, ["active"], options);
+  assert.ok(listing.lines.includes(exactCliRow("global", source)));
+  const removed = await runSkillsCommand(env, ["remove", "--global", "--stored-expanding", "--", source], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, [literal, "/opt/one"]);
+});
+
+test("interactive directory removal keeps an alias with spaces tied to its stored spelling", async () => {
+  const cwd = "/work";
+  const config = "/agent/directory-skills.json";
+  const alias = "/opt/front door";
+  const original = "/opt/old target";
+  const { env, store } = createEnvironment({
+    files: {
+      [cwd]: "",
+      [alias]: "",
+      [original]: "",
+      [config]: JSON.stringify({ [cwd]: { enabled: [alias, original] } }),
+    },
+  });
+  let target = original;
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  const parse = env.resolvePath;
+  env.resolvePath = (input, base, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : parse(input, base, options);
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  const command = `/skills remove --directory --stored-expanding -- ${alias}`;
+  assert.ok(calls.output[0]?.includes(`  directory: ${alias} (remove with: ${command})`));
+  target = "/opt/new target";
+  store.set(target, "");
+  await handleSkillsInteractive(env, command, context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(readStored(store, config)[cwd].enabled, [original]);
+});
+
+test("bare repo listings never print exact removal for a checkout-relative row beside a variable row", async () => {
+  const cwd = "/bare";
+  const repo = "git.example:team/app";
+  const config = "/agent/repo-skills.json";
+  const { env, store } = createEnvironment({
+    bare: cwd,
+    git: { "remote get-url origin": "https://git.example/team/app.git" },
+    variables: { SKILL: "/opt/review" },
+    files: { [config]: JSON.stringify({ [repo]: { enabled: ["./review", "$SKILL"] } }) },
+  });
+  const options = { cwd, agentDir: "/agent" };
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    "  repo: ./review (requires a checkout with the same repository key)",
+    exactCliRow("repo", "$SKILL"),
+  ]);
+  const removed = await runSkillsCommand(env, ["remove", "--repo", "--stored-expanding", "--", "$SKILL"], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[repo].enabled, ["./review"]);
 });
