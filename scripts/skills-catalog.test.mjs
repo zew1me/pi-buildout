@@ -1295,6 +1295,53 @@ test(
             (await reload(true)).skills.map(({ name }) => name),
             ["actual"],
           );
+
+          // Explicit trailing-space file URLs must be normalized once so Pi's merge does not trim them into a competing symlink.
+          if (process.platform !== "win32") {
+            const explicitDir = join(cwd, "explicit-space-test");
+            await mkdir(explicitDir);
+            const trailingDir = join(explicitDir, "review ");
+            const reviewMd = join(explicitDir, "review.md");
+            const competingLink = join(explicitDir, "review");
+            await mkdir(trailingDir);
+            await writeFile(reviewMd, "---\nname: explicit-md\ndescription: Explicit markdown skill\n---\nReview.\n");
+            await symlink(reviewMd, competingLink);
+            const trailingUrl = `${pathToFileURL(explicitDir).href}/review%20`;
+            const loadedExplicit = await reload(true, cwd, {
+              noSkills: true,
+              additionalSkillPaths: [trailingUrl, reviewMd],
+            });
+            assert.deepEqual(
+              loadedExplicit.skills.map(({ name }) => name),
+              ["explicit-md"],
+            );
+          }
+
+          // Subdirectory `.agents/skills` cannot be activated by bare name for checkout-scoped directory or repo buckets.
+          const nestedDir = join(cwd, "nested-sub");
+          await writeSkill(join(nestedDir, ".agents", "skills", "sub-only"), "sub-only", "subdirectory skill");
+          await writeSkill(join(cwd, ".agents", "skills", "root-wide"), "root-wide", "checkout root skill");
+          const { ProjectTrustStore } = await import(
+            pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href
+          );
+          const trustStore = new ProjectTrustStore(agentDir);
+          trustStore.set(nestedDir, true);
+          trustStore.set(cwd, true);
+          for (const targetScope of ["directory", "repo"]) {
+            const rejected = await runPatchedCli(patchedPackage, ["skills", "add", "sub-only", `--${targetScope}`], {
+              cwd: nestedDir,
+              agentDir,
+            });
+            assert.equal(rejected.code, 1, rejected.stdout);
+            assert.match(rejected.stderr, /only discoverable from this working directory/);
+          }
+          const acceptedRoot = await runPatchedCli(patchedPackage, ["skills", "add", "root-wide", "--directory"], {
+            cwd: nestedDir,
+            agentDir,
+          });
+          assert.equal(acceptedRoot.code, 0, acceptedRoot.stderr);
+          assert.ok((await reload(true, cwd)).skills.some(({ name }) => name === "root-wide"));
+          assert.ok((await reload(true, nestedDir)).skills.some(({ name }) => name === "root-wide"));
         }
       }
     } finally {

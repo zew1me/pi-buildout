@@ -513,6 +513,12 @@ identified lock expiry during synchronous scanning, alias and case-sensitive pat
 and missing fixture controls. The review informed behavior and tests; no review code or automated fixes were copied. No
 license was declared in the review.
 
+[CodeRabbit's review of `2c51207d`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6320168099)
+identified partial staging-file cleanup, cleanup-error masking, probed lock-ownership retention when the initial stamp
+fails, under-lock repository key rechecks, subdirectory catalog-name scoping, colliding fixed aliases in
+`skills active`, global alias removal instructions, and single-pass explicit-path normalization. The review informed
+behavior and tests; no review code or automated fixes were copied. No license was declared in the review.
+
 [`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-lockfile) (MIT, installed release) was consulted for
 its `lockSync` filesystem adapter, mtime-based expiry and release behavior. The overlay keeps its public locking API,
 checks the lease before atomic rename, and guards cleanup against an observed replacement; it does not copy the lock
