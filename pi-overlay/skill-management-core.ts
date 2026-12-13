@@ -1935,7 +1935,7 @@ function runActiveCommand(
     try {
       const identity = persistedIdentity(env, source, context, "stored", literal);
       if (typeof identity !== "object") return undefined;
-      if (scope === "directory" && identity.path !== identity.canonical) {
+      if ((scope === "directory" || scope === "global") && identity.path !== identity.canonical) {
         return storedRemovalCommand(entry, surface, options.allowSession);
       }
       // Repository removal uses the resolved spelling to distinguish trust classes that share a real path.

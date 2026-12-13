@@ -5873,3 +5873,36 @@ test("active prints exact removal selectors for fixed directory and global alias
   assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
   assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/back.md", "/outside/solo.md"]);
 });
+
+test("interactive global removal keeps an alias with spaces tied to its stored spelling while preserving plain URLs", async () => {
+  const config = "/agent/skills.json";
+  const alias = "/outside/team review";
+  const other = "/outside/other";
+  const plain = "/outside/plain review";
+  let aliasTarget = "/outside/target-a";
+  let otherTarget = "/outside/target-b";
+  const { env, store } = createEnvironment({
+    files: {
+      [alias]: "",
+      [other]: "",
+      [plain]: "",
+      "/outside/target-a": "",
+      "/outside/target-b": "",
+      [config]: JSON.stringify({ enabled: [alias, other, plain] }),
+    },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => (path === alias ? aliasTarget : path === other ? otherTarget : path);
+  const parse = env.resolvePath;
+  env.resolvePath = (input, base, options) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : parse(input, base, options);
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  const command = `/skills remove --global --stored-expanding -- ${alias}`;
+  assert.ok(calls.output[0]?.includes(`  global: ${alias} (remove with: ${command})`));
+  assert.ok(calls.output[0]?.includes("  global: file:///outside/plain%20review"));
+  [aliasTarget, otherTarget] = [otherTarget, aliasTarget];
+  await handleSkillsInteractive(env, command, context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(readStored(store, config).enabled, [other, plain]);
+});
