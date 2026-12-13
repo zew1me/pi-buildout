@@ -18,7 +18,7 @@ import {
   resolveDirectoryKey,
   resolveRepoKey,
   handleSkillsInteractive,
-  hasRepositoryRelativeSkills,
+  repositoryRelativeSkillStatus,
   runSkillsCommand,
   scopeFromArgs,
   sourceOf,
@@ -26,6 +26,9 @@ import {
   updatePersistedSkill,
   usage,
 } from "./skill-management-core.ts";
+
+/** @type {(...args: Parameters<typeof repositoryRelativeSkillStatus>) => boolean} */
+const hasRepositoryRelativeSkills = (...args) => repositoryRelativeSkillStatus(...args) !== "absent";
 
 // The fake environment models POSIX paths, so decode its file URLs as POSIX on every host.
 /** @param {string} url */
@@ -406,6 +409,37 @@ test("Git checkout keys preserve trailing whitespace in the root", () => {
   assert.equal(resolveRepoKey(spaced.env, "/home/dev/app /src"), "local:~/app");
 });
 
+test("a whitespace checkout never writes or resolves relative entries in its sibling's legacy repo bucket", async () => {
+  const plain = "/home/dev/app";
+  const spaced = `${plain} `;
+  const config = "/agent/repo-skills.json";
+  const { env, store, writes } = createEnvironment({
+    files: { [`${plain}/review.md`]: "", [`${spaced}/review.md`]: "", "/opt/anchored.md": "" },
+  });
+  env.path.resolve = posix.resolve;
+  const git = env.execFileSync;
+  env.execFileSync = (file, args, options) =>
+    args.includes("--show-toplevel") ? checkoutOutput(args, args[1] ?? "") : git(file, args, options);
+  const cmd = (/** @type {string} */ cwd) =>
+    runSkillsCommand(env, ["add", "./review.md", "--repo"], { cwd, agentDir: "/agent" });
+  assert.match(firstLine(await cmd(spaced)), /unambiguous checkout root/);
+  assert.deepEqual(writes, []);
+  assert.equal((await cmd(plain)).exitCode, 0);
+  assert.equal(updatePersistedSkill(env, "add", "/opt/anchored.md", "repo", { cwd: spaced, agentDir: "/agent" }), true);
+  assert.deepEqual(readStored(store, config), { "local:~/app": { enabled: ["./review.md", "/opt/anchored.md"] } });
+  const load = async (/** @type {string} */ cwd) =>
+    (
+      await resolveActiveSkillPaths(env, {
+        cwd,
+        agentDir: "/agent",
+        settingsManager: { isProjectTrusted: () => true },
+        resolveResourcePath: (path) => path,
+      })
+    ).paths;
+  assert.deepEqual(await load(plain), [`${plain}/review.md`, "/opt/anchored.md"]);
+  assert.deepEqual(await load(spaced), ["/opt/anchored.md"]);
+});
+
 test("resolveDirectoryKey keys a base reached through a symlink by its real path", () => {
   const { env } = createEnvironment({ files: { "/private/tmp/scratch": "" } });
   env.fs.realpathSync = (path) => (path === "/tmp/scratch" ? "/private/tmp/scratch" : path);
@@ -638,7 +672,7 @@ test("repo active lists an exact selector when a variable expands to a colliding
   reset();
   const rootOptions = { cwd: "/work", agentDir: "/agent" };
   const active = await runSkillsCommand(env, ["active"], rootOptions);
-  const expected = ["Active skills:", exactCliRow("repo", relative), `  repo: ${anchored}`];
+  const expected = ["Active skills:", exactCliRow("repo", relative), exactCliRow("repo", anchored)];
   const selector = ["remove", "--repo", "--stored-expanding", "--", relative];
   assert.deepEqual(active.lines, expected);
   variables.REL = anchored;
@@ -655,6 +689,25 @@ test("repo active lists an exact selector when a variable expands to a colliding
   const subRemoved = await runSkillsCommand(env, selector, subOptions);
   assert.equal(subRemoved.exitCode, 0, subRemoved.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[key].enabled, [anchored]);
+});
+
+test("a fixed repo path keeps its exact selector when a variable later redirects to it", async () => {
+  const config = "/agent/repo-skills.json";
+  const key = "github.com:team/repo";
+  const variables = { SKILL_PATH: "/other/review" };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ [key]: { enabled: ["./review", "$SKILL_PATH"] } }) },
+    git: { "rev-parse --show-toplevel": "/work", "remote get-url origin": "https://github.com/team/repo.git" },
+    variables,
+  });
+  env.path.resolve = posix.resolve;
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const list = await runSkillsCommand(env, ["active"], options);
+  assert.equal(list.lines[1], exactCliRow("repo", "./review"));
+  variables.SKILL_PATH = "/work/review";
+  const result = await runSkillsCommand(env, ["remove", "--repo", "--stored-expanding", "--", "./review"], options);
+  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[key].enabled, ["$SKILL_PATH"]);
 });
 
 test("interactive repo active and removal support colliding paths with non-scope -- components", async () => {
@@ -773,7 +826,7 @@ test("interactive repo active preserves a saved variable operand with flag-like 
   assert.deepEqual(calls.output[0]?.split("\n"), [
     "Active skills:",
     `  repo: ${operand} (remove with: ${command})`,
-    `  repo: ${anchored}`,
+    `  repo: ${anchored} (remove with: /skills remove --repo --stored-expanding -- ${anchored})`,
   ]);
   await handleSkillsInteractive(env, command, context);
   assert.deepEqual(calls.warnings, []);
@@ -848,6 +901,29 @@ test("directory add refuses to switch its captured target when a parent checkout
   });
   assert.equal(missing.exitCode, 1);
   assert.match(missing.lines.join("\n"), /Directory scope base is unavailable: \/work\/sub/);
+});
+
+test("directory add leaves the activation list unchanged when its alias retargets under the lock", async () => {
+  const cwd = "/work";
+  const config = "/agent/directory-skills.json";
+  const before = JSON.stringify({ [cwd]: { enabled: ["./a"] } });
+  const { env, store, writes } = createEnvironment({
+    files: { [cwd]: "", "/work/a": "", "/work/b": "", "/work/link": "", [config]: before },
+  });
+  env.path.resolve = posix.resolve;
+  let target = "/work/a";
+  env.fs.realpathSync = (path) => (path === "/work/link" ? target : path);
+  const lock = env.lockSync;
+  env.lockSync = (...args) => {
+    const release = lock(...args);
+    target = "/work/b";
+    return release;
+  };
+  const result = await runSkillsCommand(env, ["add", "./link", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /Skill path changed.*retry/);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
 });
 
 test("worktrees of one repository share repository entries but keep separate directory entries", () => {
@@ -2479,6 +2555,7 @@ test("Windows keyed scopes reject drive-less roots and incomplete UNC paths but 
   const cwd = String.raw`D:\work`;
   const agentDir = String.raw`C:\agent`;
   const source = String.raw`\skills\review`;
+  const lineSeparator = "/c/skills/re\u2028view";
   const incomplete = ["//skills", "\\\\skills\\", "///skills/review"];
   const [shell, unc] = ["/c/skills/review", String.raw`\\server\share\review`];
   const config = win32.join(agentDir, "directory-skills.json");
@@ -2504,6 +2581,11 @@ test("Windows keyed scopes reject drive-less roots and incomplete UNC paths but 
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 1);
   assert.match(added.lines.join("\n"), /without a drive.*absolute/);
+  for (const scope of ["--repo", "--directory"]) {
+    const result = await runSkillsCommand(env, ["add", lineSeparator, scope], options);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.lines.join("\n"), /without a drive/);
+  }
   for (const scope of ["--repo", "--directory"])
     for (const input of incomplete) {
       const result = await runSkillsCommand(env, ["add", input, scope], options);
@@ -2841,6 +2923,8 @@ test("repository scope uses Git metadata outside the configured worktree", async
   const childEnv = {
     ...withoutRepositoryGitEnvironment(process.env, process.platform === "win32"),
     GIT_CONFIG_NOSYSTEM: "1",
+    HOME: area,
+    XDG_CONFIG_HOME: area,
     GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
   };
   for (const args of [
@@ -2895,6 +2979,8 @@ for (const name of [
       const childEnv = {
         ...withoutRepositoryGitEnvironment(process.env, false),
         GIT_CONFIG_NOSYSTEM: "1",
+        HOME: area,
+        XDG_CONFIG_HOME: area,
         GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
       };
       for (const args of [
@@ -2956,7 +3042,7 @@ test("a successful rootless Git record pins repo removal without enabling direct
   const options = { cwd, agentDir: "/agent" };
   const loaded = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
   assert.deepEqual(loaded.paths, [source]);
-  assert.match(loaded.diagnostics[0]?.message ?? "", /Ignoring directory skills:.*worktree/);
+  assert.deepEqual(loaded.diagnostics, []);
   const removed = await runSkillsCommand(env, ["remove", source, "--repo"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)["github.com:team/bare"].enabled, []);
@@ -3035,6 +3121,8 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
     GIT_TRACE_SETUP: "1",
     GIT_TRACE_REFS: "1",
     GIT_TRACE_PERFORMANCE: "1",
+    HOME: cwd,
+    XDG_CONFIG_HOME: cwd,
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
   };
   for (const args of [
@@ -3068,6 +3156,8 @@ test("repo removal works inside Git metadata without treating it as a checkout r
   const childEnv = {
     ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
     GIT_CONFIG_NOSYSTEM: "1",
+    HOME: root,
+    XDG_CONFIG_HOME: root,
     GIT_CONFIG_GLOBAL: join(root, "nonexistent-config"),
     GIT_TRACE: "1",
   };
@@ -3178,6 +3268,8 @@ test("repo mutations consider origin when Git tracing precedes the missing-upstr
   const childEnv = {
     ...withoutRepositoryGitEnvironment(process.env, sep === "\\"),
     GIT_CONFIG_NOSYSTEM: "1",
+    HOME: cwd,
+    XDG_CONFIG_HOME: cwd,
     GIT_CONFIG_GLOBAL: join(cwd, "nonexistent-config"),
     GIT_TRACE: "1",
   };
@@ -3189,9 +3281,21 @@ test("repo mutations consider origin when Git tracing precedes the missing-upstr
   const { env, store } = createEnvironment();
   env.path.isAbsolute = isAbsolute;
   env.path.sep = sep;
-  env.execFileSync = (file, args, { env: overrides, ...options }) =>
-    execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  let upstreamStderr;
+  env.execFileSync = (file, args, { env: overrides, ...options }) => {
+    const isUpstream = args.at(-2) === "get-url" && args.at(-1) === "upstream";
+    try {
+      return execFileSync(file, args, {
+        ...options,
+        env: { ...childEnv, ...overrides, ...(isUpstream ? { GIT_TRACE: "1" } : {}) },
+      });
+    } catch (error) {
+      if (isUpstream && error instanceof Error && "stderr" in error) upstreamStderr = error.stderr;
+      throw error;
+    }
+  };
   assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd, agentDir: "/agent" }), true);
+  assert.match(String(upstreamStderr), /trace: .*git remote get-url upstream/);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json"), { "github.com:team/traced": { enabled: ["alpha"] } });
 });
 
@@ -4273,7 +4377,7 @@ test("hasRepositoryRelativeSkills reports entries that currently resolve inside 
   configure(["./skills/alpha"]);
   assert.equal(check(), true);
   store.set("/agent/repo-skills.json", "{");
-  assert.equal(check(), false, "unreadable configuration loads nothing");
+  assert.equal(repositoryRelativeSkillStatus(env, "/work", "/agent"), "unknown");
   assert.equal(potential(), true, "a repaired configuration can contain suppressed entries");
 });
 
@@ -4297,7 +4401,8 @@ test("the potential repository trust check distinguishes missing keys from faile
         throw Object.assign(new Error("Git probe failed"), { code });
       return git(file, args, options);
     };
-    assert.equal(check(), true, `cannot rule out a suppressed skill after ${which} failure`);
+    assert.equal(repositoryRelativeSkillStatus(env, "/work", "/agent"), "unknown", `startup ${which} failure`);
+    assert.equal(repositoryRelativeSkillStatus(env, "/work", "/agent", "potential"), "unknown");
   }
   store.delete(config);
   assert.equal(check(), false, "missing configuration is enough without a Git probe");
@@ -4379,7 +4484,7 @@ test("an unreadable skill configuration is an error, not an empty configuration"
     return read(path, encoding);
   };
 
-  assert.equal(hasRepositoryRelativeSkills(env, "/work", "/agent"), false, "startup skips what it cannot read");
+  assert.equal(repositoryRelativeSkillStatus(env, "/work", "/agent"), "unknown");
   assert.equal(hasRepositoryRelativeSkills(env, "/work", "/agent", "potential"), true);
 
   /** @type {string[]} */
@@ -4982,7 +5087,7 @@ test("active prints a stored-entry selector when literal, expanding, and anchore
   assert.deepEqual(listed.lines, [
     "Active skills:",
     `  repo: ${source} (remove with: /skills remove --repo --stored-literal -- ${source})`,
-    `  repo: ${anchored}`,
+    `  repo: ${anchored} (remove with: /skills remove --repo --stored-expanding -- ${anchored})`,
     `  repo: ${source} (remove with: /skills remove --repo --stored-expanding -- ${source})`,
   ]);
   assert.equal((await runSkillsCommand(env, ["remove", "--repo", "--", source], options)).exitCode, 1);

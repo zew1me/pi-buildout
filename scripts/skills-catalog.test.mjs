@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   access,
+  chmod,
   copyFile,
   cp,
   mkdir,
@@ -15,7 +16,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -320,7 +321,10 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
   const agentDir = join(fixtureRoot, "agent");
   const previousHome = process.env.HOME;
   // In-process loaders inherit this process's environment rather than testEnvironment().
-  const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
+  const previousGitEnvironment = [...repositoryGitEnvironment, "GIT_CEILING_DIRECTORIES"].map((key) => [
+    key,
+    process.env[key],
+  ]);
 
   try {
     process.env.HOME = join(fixtureRoot, "home");
@@ -645,6 +649,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       "init",
     ]);
     await runGit(mainCheckout, ["worktree", "add", "--quiet", "--detach", featureWorktree, "HEAD"]);
+    process.env.GIT_CEILING_DIRECTORIES = await realpath(worktreeRoot);
     const plainDirectory = join(worktreeRoot, "plain");
     for (const base of [mainCheckout, featureWorktree, plainDirectory]) {
       await writeSkill(join(base, ".agents", "skills", "local"), "directory-skill", "directory fixture");
@@ -843,7 +848,8 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       process.env.HOME = previousHome;
     }
     for (const [key, value] of previousGitEnvironment) {
-      if (value !== undefined) process.env[key] = value;
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
     await rm(temporaryRoot, { recursive: true, force: true });
   }
@@ -895,6 +901,54 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
       await loader.reload();
       return loader.getSkills();
     };
+    if (process.platform !== "win32") {
+      // Fail only the strict checkout probes. The later best-effort skill read still finds the repository.
+      const bin = join(temporaryRoot, "git-wrapper");
+      const gitWrapper = join(bin, "git");
+      const gitLog = join(temporaryRoot, "git-wrapper.log");
+      await mkdir(bin);
+      await writeFile(
+        gitWrapper,
+        `#!/bin/sh
+case " $* " in
+  *" --is-inside-git-dir "*)
+    if [ "$GIT_TRACE_SETUP" = 0 ]; then
+      printf 'strict failed\\n' >> "$PI_TEST_GIT_LOG"
+      exit 42
+    fi
+    printf 'read succeeded\\n' >> "$PI_TEST_GIT_LOG"
+    ;;
+esac
+PATH=$PI_TEST_REAL_PATH
+export PATH
+exec git "$@"
+`,
+      );
+      await chmod(gitWrapper, 0o755);
+      const rpcArgs = ["--no-session", "--no-extensions"];
+      const rpc = async (args, env = {}) => {
+        const result = await runPatchedEntrypoint(patchedPackage, "rpc-entry.js", args, {
+          cwd,
+          agentDir,
+          env,
+          request: { id: "trust-probe", type: "get_commands" },
+        });
+        assert.equal(result.code, 0, result.stderr);
+        const reply = JSON.parse(result.stdout);
+        assert.equal(reply.success, true, result.stdout);
+        return reply.data.commands.filter(({ source }) => source === "skill").map(({ name }) => name);
+      };
+      const realPath = process.env.PATH ?? "";
+      const env = {
+        PATH: `${bin}${delimiter}${realPath}`,
+        PI_TEST_REAL_PATH: realPath,
+        PI_TEST_GIT_LOG: gitLog,
+        GIT_TRACE_SETUP: "",
+      };
+      assert.deepEqual(await rpc(rpcArgs, env), [], "failed startup checkout probes must not imply trust");
+      assert.match(await readFile(gitLog, "utf8"), /strict failed[\s\S]*read succeeded/u);
+      assert.deepEqual(await rpc([...rpcArgs, "--approve"], env), ["skill:repo"], "explicit trust still applies");
+    }
     // However the host reached its decision, including implicit trust, a trusted project loads the entry.
     assert.deepEqual(
       (await load(true)).skills.map(({ name }) => name),
@@ -967,7 +1021,10 @@ test(
   async () => {
     await assertCleanPackage(packageRoot, patchDirectory, version);
     const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-alias-"));
+    const previousHome = process.env.HOME;
     try {
+      const home = join(await realpath(temporaryRoot), "home");
+      process.env.HOME = home;
       const patchedPackage = join(temporaryRoot, "package");
       await createPatchedPackage(patchedPackage);
       const { DefaultResourceLoader } = await import(
@@ -976,8 +1033,8 @@ test(
       const { SettingsManager } = await import(
         pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href
       );
-      const cwd = join(await realpath(temporaryRoot), "checkout");
-      await mkdir(cwd);
+      const cwd = join(home, "checkout");
+      await mkdir(cwd, { recursive: true });
       await runGit(cwd, ["init", "--quiet", "--template="]);
       await runGit(cwd, ["remote", "add", "origin", "https://example.com/org/aliases.git"]);
       const target = join(cwd, "review.txt");
@@ -1078,7 +1135,12 @@ test(
           "when both spellings load, keep persisted-path precedence",
         );
         if (scope === "repo") assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
-        await run("remove", "./review.txt");
+        await run("remove", "./review.md");
+        if (scope === "repo") {
+          assert.deepEqual((await config())[key].enabled, ["./review.txt"]);
+          assert.deepEqual(await skillFiles(otherCheckout), [otherSkill]);
+          await run("remove", "./review.txt");
+        }
         assert.deepEqual((await config())[key]?.enabled ?? [], []);
         assert.deepEqual((await reload(true)).skills, []);
 
@@ -1088,12 +1150,23 @@ test(
         await copyFile(target, externalTarget);
         await symlink(externalTarget, external);
         await run("add", "./external.md");
-        assert.deepEqual((await config())[key].enabled, [external]);
+        assert.deepEqual((await config())[key].enabled, ["~/checkout/external.md"]);
         assert.deepEqual(
           (await reload(false)).skills.map(({ filePath }) => filePath),
           [external],
         );
         await rm(external);
+        if (scope === "repo") {
+          const outsideAlias = join(dirname(cwd), "inward.md");
+          await symlink(target, outsideAlias);
+          const refused = await runPatchedCli(patchedPackage, ["skills", "add", outsideAlias, "--repo"], {
+            cwd,
+            agentDir,
+          });
+          assert.equal(refused.code, 1, refused.stdout);
+          assert.match(refused.stderr, /Markdown alias outside its checkout/);
+          assert.deepEqual((await config())[key].enabled, ["~/checkout/external.md"]);
+        }
 
         if (scope === "directory") {
           const front = join(cwd, "front");
@@ -1136,34 +1209,28 @@ test(
             ["review-alias"],
           );
           await run("remove", "./review-alias");
+          const externalHome = join(home, "outside");
+          await mkdir(externalHome);
+          await writeFile(join(externalHome, "SKILL.md"), "---\ndescription: External directory alias\n---\nReview.\n");
+          await rm(directoryAlias);
+          await symlink(externalHome, directoryAlias, "dir");
+          await run("add", "./review-alias");
+          assert.deepEqual((await config())[key].enabled, ["~/checkout/review-alias"]);
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ name }) => name),
+            ["review-alias"],
+          );
+          await run("remove", "./review-alias");
           await run("add", "./actual");
           assert.deepEqual(
             (await reload(true)).skills.map(({ name }) => name),
             ["actual"],
           );
         }
-
-        if (scope === "repo") {
-          // Keep both trust classes, but do not let the earlier, unloadable relative spelling shadow the alias.
-          const anchored = join(dirname(cwd), "anchored.md");
-          await symlink(target, anchored);
-          await writeJson(configPath, { [key]: { enabled: ["./review.txt"] } });
-          await run("add", anchored);
-          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
-          const untrustedAlias = await reload(false);
-          assert.deepEqual(
-            untrustedAlias.skills.map(({ filePath }) => filePath),
-            [anchored],
-          );
-          assert.ok(untrustedAlias.diagnostics.some(({ message }) => message.includes("requires project trust")));
-          assert.deepEqual(
-            (await reload(true)).skills.map(({ filePath }) => filePath),
-            [anchored],
-          );
-          assert.deepEqual((await config())[key].enabled, ["./review.txt", anchored]);
-        }
       }
     } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
       await rm(temporaryRoot, { recursive: true, force: true });
     }
   },

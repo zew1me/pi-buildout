@@ -210,7 +210,7 @@ index dbd72f5..68df590 100644
  import type { InlineExtension } from "./core/extensions/types.ts";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
  import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
-+import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
++import { handleSkillsCli, repositoryRelativeSkillStatus } from "./core/skill-management.ts";
  import { ModelRuntime } from "./core/model-runtime.ts";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
  import type { ProgressEvent } from "./core/package-manager.ts";
@@ -230,7 +230,7 @@ index dbd72f5..68df590 100644
  	time("createSessionManager");
  
  	const trustStore = new ProjectTrustStore(agentDir);
-+	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
++	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && repositoryRelativeSkillStatus(cwd, agentDir) !== "absent";
  	const sessionCwd = sessionManager.getCwd();
  	const autoTrustOnReloadCwd =
 -		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
@@ -275,7 +275,7 @@ index 69f1f71..d931664 100644
  	type UsageEntry,
  } from "../../core/session-manager.ts";
  import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
-+import { handleSkillsInteractive, hasRepositoryRelativeSkills } from "../../core/skill-management.ts";
++import { handleSkillsInteractive, repositoryRelativeSkillStatus } from "../../core/skill-management.ts";
  import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
  import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
  import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -298,11 +298,11 @@ index 69f1f71..d931664 100644
 -		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +		const agentDir = this.runtimeHost.services.agentDir;
 +		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
-+		const hasRepoSkills = hasRepositoryRelativeSkills(cwd, agentDir, skillsEnabled ? "current" : "potential");
++		const repoSkills = repositoryRelativeSkillStatus(cwd, agentDir, skillsEnabled ? "current" : "potential");
 +		if (
 +			!this.settingsManager.isProjectTrusted() ||
-+			(!skillsEnabled && hasRepoSkills) ||
-+			!(hasRepoSkills || hasTrustRequiringProjectResources(cwd))
++			(repoSkills === "unknown" || (!skillsEnabled && repoSkills === "present")) ||
++			!(repoSkills === "present" || hasTrustRequiringProjectResources(cwd))
 +		) {
  			return false;
  		}

@@ -49,7 +49,7 @@ for (const version of overlayVersions()) {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
     assert.match(
       added,
-      /import \{ handleSkillsInteractive, hasRepositoryRelativeSkills \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
+      /import \{ handleSkillsInteractive, repositoryRelativeSkillStatus \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
     );
     assert.match(added, /async handleSkillsCommand\(text\)/u);
     assert.match(added, /await handleSkillsInteractive\(text, \{/u);
@@ -74,7 +74,7 @@ for (const version of overlayVersions()) {
     const added = addedLinesFor(patchText, "dist/main.js");
     assert.match(
       added,
-      /import \{ handleSkillsCli(?:, hasRepositoryRelativeSkills)? \} from "\.\/core\/skill-management\.js"/u,
+      /import \{ handleSkillsCli(?:, repositoryRelativeSkillStatus)? \} from "\.\/core\/skill-management\.js"/u,
     );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);

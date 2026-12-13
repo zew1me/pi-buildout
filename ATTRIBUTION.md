@@ -495,12 +495,20 @@ where expansion can change removal, and applies strict Git discovery only to the
 isolate both user config roots. The review and Pi's published loader behavior informed these changes and tests; no
 review code, automated fixes, or loader implementation was copied. No license was declared in the review.
 
+[CodeRabbit's full review of `fd64148b`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6319326631)
+identified inconclusive startup trust discovery, a collision in legacy local repository keys, checkout aliases that
+could lose their trust gate or removal identity, and Git fixture gaps. The overlay now distinguishes unknown trust
+discovery from absence, keeps anchored legacy entries but refuses ambiguous relative writes, preserves directory alias
+names, rechecks canonical identity under the directory lock, and avoids broad alias removal. The review informed
+behavior and tests; no review code or automated fixes were copied. No license was declared in the review.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed
 `src/utils/paths.ts`, identical in every retained release (checked against the 1.0.3 through 1.6.0 baselines), so
-spellings Pi converts to drive paths stay accepted. Only the match condition was adopted; the conversion itself is still
-performed by Pi's resolver and was not copied.
+spellings Pi converts to drive paths stay accepted. The full-string match was rechecked at Pi 1.10.0
+(`23b38e60d3506a7fefc2b31db65e680f4d7a8350`) to exclude suffixes with line separators. Only the match condition was
+adopted; the conversion itself is still performed by Pi's resolver and was not copied.
 
 `pi-overlay/versions/<version>/replacements/dist/bundle/cli-runtime.js` and `rpc-entry.js` are original hand-written
 wrappers, not derived from upstream's generated bundle output. They replace Pi's esbuild-produced bundled entrypoints so
