@@ -5802,3 +5802,74 @@ test("checkout-keyed directory and repo adds reject subdirectory catalog names b
   assert.equal(plainAdded.exitCode, 0, plainAdded.lines.join("\n"));
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")[plain].enabled, ["plain-local"]);
 });
+
+test("active prints exact removal selectors for fixed directory and global aliases that now share a target", async () => {
+  const cwd = "/work";
+  const dirConfig = "/agent/directory-skills.json";
+  const globalConfig = "/agent/skills.json";
+  let frontTarget = "/work/other.md";
+  let globalFrontTarget = "/outside/other.md";
+  const { env, store } = createEnvironment({
+    files: {
+      [cwd]: "",
+      "/work/front.md": "",
+      "/work/back.md": "",
+      "/work/other.md": "",
+      "/work/solo.md": "",
+      "/outside/front.md": "",
+      "/outside/back.md": "",
+      "/outside/other.md": "",
+      "/outside/solo.md": "",
+    },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => {
+    if (path === "/work/front.md") return frontTarget;
+    if (path === "/outside/front.md") return globalFrontTarget;
+    return path;
+  };
+  const options = { cwd, agentDir: "/agent" };
+  for (const args of [
+    ["add", "./front.md", "--directory"],
+    ["add", "./back.md", "--directory"],
+    ["add", "./solo.md", "--directory"],
+    ["add", "/outside/front.md", "--global"],
+    ["add", "/outside/back.md", "--global"],
+    ["add", "/outside/solo.md", "--global"],
+  ]) {
+    const added = await runSkillsCommand(env, args, options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+
+  // Retarget both front aliases to their respective back files.
+  frontTarget = "/work/back.md";
+  globalFrontTarget = "/outside/back.md";
+
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.equal(active.exitCode, 0);
+  assert.deepEqual(active.lines, [
+    "Active skills:",
+    exactCliRow("global", "/outside/front.md"),
+    exactCliRow("global", "/outside/back.md"),
+    "  global: /outside/solo.md",
+    exactCliRow("directory", "./front.md"),
+    exactCliRow("directory", "./back.md"),
+    "  directory: /work/solo.md",
+  ]);
+
+  const removedDir = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-expanding", "--", "./front.md"],
+    options,
+  );
+  assert.equal(removedDir.exitCode, 0, removedDir.lines.join("\n"));
+  assert.deepEqual(readStored(store, dirConfig)[cwd].enabled, ["./back.md", "./solo.md"]);
+
+  const removedGlobal = await runSkillsCommand(
+    env,
+    ["remove", "--global", "--stored-expanding", "--", "/outside/front.md"],
+    options,
+  );
+  assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
+  assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/back.md", "/outside/solo.md"]);
+});

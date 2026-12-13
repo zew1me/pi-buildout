@@ -1850,11 +1850,8 @@ function hasVariableRepoPath(entry: ActiveSkillEntry): boolean {
   return isRepoPath(entry) && expandsVariables(entry.source, entry.literal ?? false);
 }
 
-function hasStoredRemovalCollision(key: string, group: ActiveSkillEntry[]): boolean {
-  return (
-    hasDistinctPathModes(group) ||
-    (key.startsWith("repo:relative:") && new Set(group.map(({ source }) => source)).size > 1)
-  );
+function hasStoredRemovalCollision(group: ActiveSkillEntry[]): boolean {
+  return hasDistinctPathModes(group) || new Set(group.map(({ source }) => source)).size > 1;
 }
 
 function entriesNeedingStoredRemoval(
@@ -1863,11 +1860,6 @@ function entriesNeedingStoredRemoval(
   cwd: string,
   baseOf: (scope: SkillScope) => string | undefined,
 ): Set<ActiveSkillEntry> {
-  const scopesWithVariants = new Set(
-    entries
-      .filter(({ source, literal }) => literal === true || expandsVariables(source, false))
-      .map(({ scope }) => scope),
-  );
   // A canonical-path operand does not reliably identify which stored spelling to remove in a mixed group.
   // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
   // A resolved operand can name a different activation after variables change.
@@ -1880,7 +1872,7 @@ function entriesNeedingStoredRemoval(
   );
   const repoHasVariablePaths = entries.some(hasVariableRepoPath);
   if (repoHasVariablePaths) for (const entry of entries.filter(isRepoPath)) exact.add(entry);
-  markStoredRemovalCollisions(env, entries, cwd, baseOf, scopesWithVariants, exact);
+  markStoredRemovalCollisions(env, entries, cwd, baseOf, exact);
   return exact;
 }
 
@@ -1889,14 +1881,12 @@ function markStoredRemovalCollisions(
   entries: ActiveSkillEntry[],
   cwd: string,
   baseOf: (scope: SkillScope) => string | undefined,
-  scopesWithVariants: Set<SkillScope>,
   exact: Set<ActiveSkillEntry>,
 ): void {
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
   for (const entry of entries) {
     const { scope, source, literal } = entry;
     if (scope === "repo" && exact.has(entry)) continue;
-    if (!(scopesWithVariants.has(scope) || scope === "repo")) continue;
     let identity: PersistedIdentity;
     try {
       identity = persistedIdentity(env, source, { cwd, scope, root: baseOf(scope) }, "stored", literal);
@@ -1912,11 +1902,9 @@ function markStoredRemovalCollisions(
     group.push(entry);
     pathGroups.set(key, group);
   }
-  [...pathGroups]
-    .filter(([key, group]) => hasStoredRemovalCollision(key, group))
-    .forEach(([, group]) => {
-      group.forEach((entry) => exact.add(entry));
-    });
+  [...pathGroups.values()].filter(hasStoredRemovalCollision).forEach((group) => {
+    group.forEach((entry) => exact.add(entry));
+  });
 }
 
 function runActiveCommand(
