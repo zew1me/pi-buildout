@@ -981,6 +981,20 @@ function persistedIdentity(
   return { path, canonical: persistedCanonicalPath(env, path, kind === "stored" || kind === "dedupe") };
 }
 
+function storedIdentityForRemoval(
+  env: SkillEnvironment,
+  source: string,
+  context: EntryContext,
+  literal: boolean,
+): PersistedIdentity {
+  try {
+    return persistedIdentity(env, source, context, "stored", literal);
+  } catch {
+    // Leave unverifiable saved entries alone. They can be removed by exact stored spelling instead.
+    return undefined;
+  }
+}
+
 function persistedCanonicalPath(env: SkillEnvironment, path: string, fromConfig: boolean): string {
   try {
     return canonicalSkillPath(env, path);
@@ -1134,8 +1148,10 @@ function updatePersistedSkillByIdentity(
 
   const source = typeof storedSource === "string" ? storedSource : storedSource.source;
   const key = persistedKey(operand);
-  const comparison = action === "add" ? "dedupe" : "stored";
-  const addingLiteral = action === "add" && isLiteralEntry(storedSource);
+  const adding = action === "add";
+  const sourceLiteral = isLiteralEntry(storedSource);
+  const separatesStorageModes = (stored: string, literal: boolean): boolean =>
+    adding && sourceLiteral !== literal && (literal ? source : stored).search(environmentVariableReference) !== -1;
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
@@ -1152,11 +1168,13 @@ function updatePersistedSkillByIdentity(
         : undefined;
     }
     // A variable may name the literal path today and a different path at the next load.
-    if (addingLiteral && !literal && stored.search(environmentVariableReference) !== -1) return undefined;
+    if (separatesStorageModes(stored, literal)) return undefined;
     // One spelling follows the checkout and requires trust; the other works independently of the checkout.
     if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
       return undefined;
-    const identity = persistedIdentity(env, stored, context, comparison, literal);
+    const identity = adding
+      ? persistedIdentity(env, stored, context, "dedupe", literal)
+      : storedIdentityForRemoval(env, stored, context, literal);
     return persistedKey(identity) === key ? { stored, identity } : undefined;
   };
   const match = (entry: unknown): PersistedMatch => {
@@ -1343,7 +1361,7 @@ function readDirectoryKey(
  * The potential check also considers unanchored variable spellings, since the next session can expand them differently.
  *
  * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
- * An unreadable configuration counts as none here: loading reports it and skips its entries.
+ * Loading skips unreadable configuration, but an implicit trust decision would outlive its repair.
  */
 export function hasRepositoryRelativeSkills(
   env: SkillEnvironment,
@@ -1355,7 +1373,7 @@ export function hasRepositoryRelativeSkills(
   try {
     config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
   } catch {
-    return false;
+    return mode === "potential";
   }
   if (Object.keys(config).length === 0) return false;
   const key = resolveRepoKey(env, cwd);

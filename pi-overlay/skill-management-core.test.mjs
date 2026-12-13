@@ -4201,6 +4201,7 @@ test("hasRepositoryRelativeSkills reports entries that currently resolve inside 
   assert.equal(check(), true);
   store.set("/agent/repo-skills.json", "{");
   assert.equal(check(), false, "unreadable configuration loads nothing");
+  assert.equal(potential(), true, "a repaired configuration can contain suppressed entries");
 });
 
 test("/skills ignores a command result once its session has been replaced", async () => {
@@ -4261,6 +4262,7 @@ test("an unreadable skill configuration is an error, not an empty configuration"
   };
 
   assert.equal(hasRepositoryRelativeSkills(env, "/work", "/agent"), false, "startup skips what it cannot read");
+  assert.equal(hasRepositoryRelativeSkills(env, "/work", "/agent", "potential"), true);
 
   /** @type {string[]} */
   const warnings = [];
@@ -4587,6 +4589,25 @@ test("a repository literal activation persists beside an expanding entry while t
   }
 });
 
+test("an expanding directory activation persists beside an existing literal activation", async () => {
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    files: { "/work": "", "/work/$TAG/review": "", "/work/blue/review": "" },
+    variables: { ROOT: "/work/$TAG" },
+  });
+  env.path = posix;
+  env.resolvePath = (input, cwd) => posix.resolve(cwd, input);
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const source of ["./$TAG/review", "$ROOT/review", "$ROOT/review"]) {
+    const result = await runSkillsCommand(env, ["add", source, "--directory"], options);
+    assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  }
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [
+    { source: "$TAG/review", literal: true },
+    "$ROOT/review",
+  ]);
+});
+
 test("active lists other rows and offers exact removal when canonicalization fails", async () => {
   const config = "/agent/skills.json";
   const blocked = "/blocked/review";
@@ -4606,9 +4627,12 @@ test("active lists other rows and offers exact removal when canonicalization fai
     `  global: ${blocked} (remove with: pi skills remove --global --stored-expanding -- '${blocked}')`,
     "  global: catalog",
   ]);
+  const removedCatalog = await runSkillsCommand(env, ["remove", "catalog", "--global"], options);
+  assert.equal(removedCatalog.exitCode, 0, removedCatalog.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, [literal, blocked]);
   const removed = await runSkillsCommand(env, ["remove", "--global", "--stored-expanding", "--", blocked], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
-  assert.deepEqual(readStored(store, config).enabled, [literal, "catalog"]);
+  assert.deepEqual(readStored(store, config).enabled, [literal]);
 });
 
 test("active prints a stored-entry selector when literal, expanding, and anchored repo paths overlap", async () => {

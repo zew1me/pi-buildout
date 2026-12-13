@@ -908,8 +908,11 @@ test(`pi ${version}: repository-relative skills follow Pi's normal project trust
     assert.equal(maybeSave(), false, "a later environment can resolve the suppressed variable path in the checkout");
     assert.equal(await exists(join(agentDir, "trust.json")), false);
     const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
-    await writeJson(repoConfig, { "example.com:pi-skills/fixture": { enabled: [] } });
-    assert.equal(maybeSave(), true, "ordinary project resources still save trust when no repo skill is suppressed");
+    await writeFile(repoConfig, "{");
+    assert.equal(maybeSave(), false, "an unparseable config may contain suppressed skills once repaired");
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    await rm(repoConfig);
+    assert.equal(maybeSave(), true, "ordinary project resources still save trust when the repo config is absent");
     assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
     await rm(join(agentDir, "trust.json"));
     host.autoTrustOnReloadCwd = cwd;
