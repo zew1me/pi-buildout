@@ -745,14 +745,14 @@ function scopedDriveRelativeIssue(
 ): string | undefined {
   if (env.path.sep !== "\\" || (scope !== "repo" && scope !== "directory")) return undefined;
   const value = expandSavedPath(env, source, literal);
-  if (/^[A-Za-z]:(?![\\/])/.test(value))
-    return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
-  if (/^[\\/](?![\\/])/.test(value) && !isWindowsShellDrivePath(value))
-    return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
-  // Inspect the UNC spelling before Pi's resolver can supply the current drive. Let the normal resolver
-  // report malformed URLs; successful decoding can still yield a UNC host without a share.
   const path = isFileUrl(value) ? resolvePathWithUrlCheck(value, env.fromFileUrl) : value;
-  if (typeof path === "string" && /^[\\/]{2}/.test(path) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(path))
+  if (typeof path !== "string") return undefined; // The ordinary resolver reports malformed URLs.
+  if (/^[A-Za-z]:(?![\\/])/.test(path))
+    return "drive-relative paths are not supported in this scope; use a base-relative or fully absolute path";
+  if (/^[\\/](?![\\/])/.test(path) && (path !== value || !isWindowsShellDrivePath(path)))
+    return "paths without a drive are not supported in this scope; use a base-relative or fully absolute path";
+  // Inspect UNC paths before Pi's resolver can supply the current drive.
+  if (/^[\\/]{2}/.test(path) && !/^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(path))
     return "incomplete UNC paths are not supported in this scope; use a fully qualified server and share";
   return undefined;
 }
@@ -807,16 +807,19 @@ function persistedForm(
   context: EntryContext,
 ): PersistedSkillSource {
   const canonical = canonicalSkillPath(env, resolvedPath);
-  const keepMarkdownAlias =
-    resolvedPath !== canonical && resolvedPath.endsWith(".md") && !env.fs.isDirectory(resolvedPath);
-  const relativeForm = (root: string): string | undefined => {
+  const keepMarkdownAlias = resolvedPath !== canonical && isMarkdownFileSpelling(env, resolvedPath);
+  const relativeForm = (root: string, keepDirectoryAlias = false): string | undefined => {
     const canonicalRoot = canonicalSkillPath(env, root);
     const relative = relativeInside(env, canonicalRoot, canonical);
     // Do not turn an alias to a target outside the base into a base-relative entry.
-    if (relative === undefined || !keepMarkdownAlias) return relative;
-    return relativeInside(env, root, resolvedPath) ?? relativeInside(env, canonicalRoot, resolvedPath);
+    if (relative === undefined || (!keepMarkdownAlias && !keepDirectoryAlias)) return relative;
+    const alias = relativeInside(env, root, resolvedPath) ?? relativeInside(env, canonicalRoot, resolvedPath);
+    return keepMarkdownAlias ? alias : (alias ?? relative);
   };
-  const rootRelative = context.root === undefined ? undefined : relativeForm(context.root);
+  const rootRelative =
+    context.root === undefined
+      ? undefined
+      : relativeForm(context.root, context.scope === "directory" && env.fs.isDirectory(resolvedPath));
   const typed = source.trim();
   const portable = isPortableSpelling(env, typed);
   const relative = persistedRelativeForm(env, rootRelative, context.scope === "repo");
@@ -1004,8 +1007,8 @@ function persistedCanonicalPath(env: SkillEnvironment, path: string, fromConfig:
 }
 
 /** Pi follows a symlink for stat, but checks `.md` on the supplied spelling for files, not directories. */
-function isMarkdownPathAlias(env: SkillEnvironment, path: string, canonical: string): boolean {
-  return path.endsWith(".md") && !canonical.endsWith(".md") && !env.fs.isDirectory(path);
+function isMarkdownFileSpelling(env: SkillEnvironment, path: string): boolean {
+  return path.endsWith(".md") && !env.fs.isDirectory(path);
 }
 
 function canonicalSkillPath(env: SkillEnvironment, path: string): string {
@@ -1020,7 +1023,7 @@ type MutationTarget = { location: { path?: string; key?: string }; context: Entr
  *
  * Formatting the path, matching existing entries, and selecting the bucket must all use the same base: if a
  * checkout were created or removed between separate lookups, a path could be written relative to one base
- * under the key of another. A directory key is its base, so it is looked up only once.
+ * under the key of another. Before writing, a directory add may verify the captured key but never switch buckets.
  */
 function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, agentDir: string): MutationTarget {
   if (scope === "repo") {
@@ -1040,6 +1043,7 @@ export function updatePersistedSkill(
   scope: SkillScope,
   options: { cwd: string; agentDir: string },
   resolvedTarget: MutationTarget = mutationTarget(env, scope, options.cwd, options.agentDir),
+  validatedPath?: string,
 ): boolean {
   const spelling = typeof source === "string" ? source : source.source;
   const literal = typeof source !== "string";
@@ -1050,9 +1054,23 @@ export function updatePersistedSkill(
   const context = action === "add" ? resolvedTarget.context : { ...resolvedTarget.context, root: undefined };
   const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
   const needsMarkdownSpelling =
-    action === "add" && typeof identity === "object" && isMarkdownPathAlias(env, identity.path, identity.canonical);
+    action === "add" && typeof identity === "object" && isMarkdownFileSpelling(env, identity.path);
   return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, {
     needsMarkdownSpelling,
+    ...(scope === "directory" && validatedPath !== undefined
+      ? {
+          recheckDirectoryAdd: () => {
+            const previous = resolvedTarget.location.key;
+            if (resolveDirectoryKey(env, options.cwd) !== previous) {
+              throw new Error("Directory scope base changed while adding the skill; retry the command.");
+            }
+            const path = typeof identity === "object" ? identity.path : validatedPath;
+            if (!containsSkills(env, path, options)) {
+              throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
+            }
+          },
+        }
+      : {}),
   });
 }
 
@@ -1167,7 +1185,11 @@ function updatePersistedSkillByIdentity(
   scope: SkillScope,
   { location, context }: MutationTarget,
   operand: PersistedIdentity,
-  { needsMarkdownSpelling = false, selector }: { needsMarkdownSpelling?: boolean; selector?: StoredSelector } = {},
+  {
+    needsMarkdownSpelling = false,
+    selector,
+    recheckDirectoryAdd,
+  }: { needsMarkdownSpelling?: boolean; selector?: StoredSelector; recheckDirectoryAdd?: () => void } = {},
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
@@ -1210,7 +1232,9 @@ function updatePersistedSkillByIdentity(
     const found = matchingIdentity(entry);
     if (!found) return undefined;
     const { stored, identity } = found;
-    if (!needsMarkdownSpelling || typeof identity !== "object" || identity.path.endsWith(".md")) return "same";
+    if (!needsMarkdownSpelling || typeof identity !== "object" || isMarkdownFileSpelling(env, identity.path)) {
+      return "same";
+    }
     // Variable-based and checkout-relative repo entries can point to a different skill in another context.
     if (checkoutRelative || expandsVariables(stored, isLiteralEntry(entry))) return undefined;
     return "non-markdown";
@@ -1274,6 +1298,7 @@ function updatePersistedSkillByIdentity(
         `Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`,
       );
     }
+    recheckDirectoryAdd?.();
     writeJson(env, path, config);
     return true;
   });
@@ -1408,13 +1433,24 @@ export function hasRepositoryRelativeSkills(
     return mode === "potential";
   }
   if (Object.keys(config).length === 0) return false;
-  const key = resolveRepoKey(env, cwd);
+  let key: string | undefined;
+  try {
+    key =
+      mode === "potential" ? resolveRepoKey(env, cwd, findCheckout(env, cwd, "repo"), true) : resolveRepoKey(env, cwd);
+  } catch {
+    // A failed probe is not evidence that a suppressed checkout-relative activation is absent.
+    return mode === "potential";
+  }
   if (!key) return false;
   return enabledEntries(config[key]).some((entry) => {
     const source = sourceOf(entry);
     if (!source?.trim() || !looksLikePath(source)) return false;
-    if (mode === "potential" && !isAnchoredPath(env, source.trim())) return true;
-    return isCheckoutRelativeSkill(env, source, isLiteralEntry(entry));
+    const literal = isLiteralEntry(entry);
+    if (mode === "potential" && !isAnchoredPath(env, source.trim())) {
+      // Skip intrinsically invalid spellings, but an expanding entry can be valid with a different environment.
+      return !scopedDriveRelativeIssue(env, "repo", source, true);
+    }
+    return !scopedDriveRelativeIssue(env, "repo", source, literal) && isCheckoutRelativeSkill(env, source, literal);
   });
 }
 
@@ -1594,9 +1630,11 @@ function entriesNeedingStoredRemoval(
   // A canonical-path operand does not reliably identify which stored spelling to remove in a mixed group.
   // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
-  // A rebased directory operand can name a different activation after variables change.
+  // Keyed-scope path operands can name a different activation after variables change.
   const exact = new Set(
-    entries.filter(({ scope, source }) => scope === "directory" && expandsVariables(source, false)),
+    entries.filter(
+      ({ scope, source }) => (scope === "directory" || scope === "repo") && expandsVariables(source, false),
+    ),
   );
   for (const entry of entries) {
     const { scope, source, literal } = entry;
@@ -1719,20 +1757,11 @@ function runActiveCommand(
 
   const exactRemovalEntries = entriesNeedingStoredRemoval(env, entries, options.cwd, baseOf);
 
-  const operand = (entry: ActiveSkillEntry): string => {
-    if (exactRemovalEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
-    const { source, scope, literal } = entry;
-    if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
-      return stored(entry);
+  const rebasedOperand = (entry: ActiveSkillEntry, root: string, absolute: string): string => {
+    const { source, scope } = entry;
+    if (absolute.search(environmentVariableReference) !== -1) {
+      return storedRemovalCommand(entry, surface, options.allowSession);
     }
-    const value = expandSavedPath(env, source, literal);
-    if (value === "" || isAnchoredPath(env, value)) return stored(entry);
-    const root = baseOf(scope);
-    if (root === undefined) return source;
-
-    // `remove` resolves an operand against cwd, not the base of a stored entry. Show a path that names
-    // the same target from this cwd, or label the stored spelling with its base if it cannot round-trip.
-    const absolute = env.path.resolve(root, value);
     // When an anchored repo entry also resolves to this path, an anchored operand would select that entry.
     const anchoredCollision = scope === "repo" && anchoredRepoPaths.has(absolute);
     if (!anchoredCollision && usableOperand(absolute, absolute)) return absolute;
@@ -1754,6 +1783,23 @@ function runActiveCommand(
     const collisionFallback = anchoredCollision ? collisionOperand(entry, root, absolute, relative) : undefined;
     if (collisionFallback !== undefined) return collisionFallback;
     return `${source} (relative to ${root})`;
+  };
+
+  const operand = (entry: ActiveSkillEntry): string => {
+    if (exactRemovalEntries.has(entry)) return storedRemovalCommand(entry, surface, options.allowSession);
+    const { source, scope, literal } = entry;
+    if (scope === "global" || !looksLikePath(source) || scopedDriveRelativeIssue(env, scope, source, literal)) {
+      return stored(entry);
+    }
+    const value = expandSavedPath(env, source, literal);
+    if (value === "" || isAnchoredPath(env, value)) return stored(entry);
+    const root = baseOf(scope);
+    if (root === undefined) return source;
+
+    // `remove` resolves an operand against cwd, not the base of a stored entry. Show a path that names
+    // the same target from this cwd, or label the stored spelling with its base if it cannot round-trip.
+    const absolute = env.path.resolve(root, value);
+    return rebasedOperand(entry, root, absolute);
   };
   return {
     exitCode: 0,
@@ -1870,6 +1916,7 @@ async function runMutationCommand(
         scope,
         options,
         resolvedTarget,
+        resolution.resolved,
       )
     : removePersistedSkill(env, source, scope, resolvedTarget, selector);
   if (!updated) throw new Error(notEnabledMessage(env, source, scope, resolvedTarget));
@@ -2066,16 +2113,13 @@ function preferMarkdownAliasPaths(env: SkillEnvironment, paths: string[]): strin
       return path;
     }
   };
-  const aliased = new Set<string>();
-  for (const path of paths) {
-    if (!path.endsWith(".md")) continue;
-    const canonical = realPathOrSpelling(path);
-    if (isMarkdownPathAlias(env, path, canonical)) aliased.add(canonical);
-  }
+  const markdownFiles = new Set(paths.filter((path) => isMarkdownFileSpelling(env, path)).map(realPathOrSpelling));
   // The input already passed trust checks. This changes neither saved entries nor other path precedence.
-  return aliased.size === 0
+  return markdownFiles.size === 0
     ? paths
-    : paths.filter((path) => path.endsWith(".md") || !aliased.has(realPathOrSpelling(path)));
+    : paths.filter(
+        (path) => path.endsWith(".md") || !markdownFiles.has(realPathOrSpelling(path)) || env.fs.isDirectory(path),
+      );
 }
 
 /** Relative repo paths follow the checkout and are usable only when that checkout is trusted. */

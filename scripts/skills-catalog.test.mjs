@@ -217,10 +217,12 @@ async function writeJson(path, value) {
 
 // Fixture repositories must not read the caller's Git configuration, which can register hooks or templates
 // that reject or alter fixture commits. Only fixture setup is isolated; the CLI under test keeps the caller's.
-function fixtureGitEnvironment(environment = process.env) {
+function fixtureGitEnvironment(configHome, environment = process.env) {
   const ignored = new Set([
     ...repositoryGitEnvironment,
     "GIT_CONFIG",
+    "HOME",
+    "XDG_CONFIG_HOME",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
@@ -235,13 +237,21 @@ function fixtureGitEnvironment(environment = process.env) {
   ]);
   // Windows looks up environment keys case-insensitively, including our explicit config overrides.
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !ignored.has(key.toUpperCase())));
-  return { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  return {
+    ...env,
+    HOME: configHome,
+    XDG_CONFIG_HOME: configHome,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
 }
 
 test("fixture Git ignores mixed-case repository, config, template, and identity overrides", () => {
   assert.deepEqual(
-    fixtureGitEnvironment({
+    fixtureGitEnvironment("fixture-config", {
       PATH: "fixture-path",
+      Home: "foreign-home",
+      Xdg_Config_Home: "foreign-xdg",
       Git_Dir: "other-git-dir",
       Git_Config: "other-config",
       Git_Config_Count: "1",
@@ -254,23 +264,39 @@ test("fixture Git ignores mixed-case repository, config, template, and identity 
       Git_Committer_Name: "",
       Git_Committer_Email: "outside@example.invalid",
     }),
-    { PATH: "fixture-path", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" },
+    {
+      PATH: "fixture-path",
+      HOME: "fixture-config",
+      XDG_CONFIG_HOME: "fixture-config",
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
   );
 });
 
 async function runGit(cwd, args) {
-  await new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, { cwd, env: fixtureGitEnvironment(), stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
+  // Older Git does not honor GIT_CONFIG_GLOBAL, so redirect both user configuration roots.
+  const configHome = await mkdtemp(join(tmpdir(), "pi-skills-git-config-"));
+  try {
+    await new Promise((resolvePromise, reject) => {
+      const child = spawn("git", args, {
+        cwd,
+        env: fixtureGitEnvironment(configHome),
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString();
+      });
+      child.once("error", reject);
+      child.once("close", (code) => {
+        if (code === 0) resolvePromise();
+        else reject(new Error(`git exited with code ${String(code)}: ${stderr.trim()}`));
+      });
     });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) resolvePromise();
-      else reject(new Error(`git exited with code ${String(code)}: ${stderr.trim()}`));
-    });
-  });
+  } finally {
+    await rm(configHome, { recursive: true, force: true });
+  }
 }
 
 async function addSkillsConcurrently(patchedPackage, sources, scope, options) {
@@ -1082,6 +1108,38 @@ test(
           assert.deepEqual(
             (await reload(true)).skills.map(({ name, baseDir, filePath }) => ({ name, baseDir, filePath })),
             [{ name: "front", baseDir: front, filePath: frontAlias }],
+          );
+          const txtAlias = join(cwd, "non-markdown.txt");
+          await symlink(renamedTarget, txtAlias);
+          await writeJson(configPath, { [key]: { enabled: ["./non-markdown.txt"] } });
+          assert.deepEqual((await reload(true)).skills, []);
+          const explicit = await reload(true, cwd, { additionalSkillPaths: [renamedTarget] });
+          assert.deepEqual(
+            explicit.skills.map(({ filePath }) => filePath),
+            [renamedTarget],
+          );
+          await run("add", "./front/review.md");
+          assert.deepEqual((await config())[key].enabled, ["front/review.md"]);
+          await run("add", "./assets/review.md");
+          assert.deepEqual((await config())[key].enabled, ["front/review.md"], "two Markdown spellings still dedupe");
+          await run("remove", "./assets/review.md");
+
+          const actual = join(cwd, "actual");
+          const directoryAlias = join(cwd, "review-alias");
+          await mkdir(actual);
+          await writeFile(join(actual, "SKILL.md"), "---\ndescription: Directory alias skill\n---\nReview.\n");
+          await symlink(actual, directoryAlias, "dir");
+          await run("add", "./review-alias");
+          assert.deepEqual((await config())[key].enabled, ["./review-alias"]);
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ name }) => name),
+            ["review-alias"],
+          );
+          await run("remove", "./review-alias");
+          await run("add", "./actual");
+          assert.deepEqual(
+            (await reload(true)).skills.map(({ name }) => name),
+            ["actual"],
           );
         }
 

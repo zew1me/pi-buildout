@@ -486,6 +486,15 @@ when a variable was set after listing. The overlay adds the two characters to it
 selectors for directory entries containing variable syntax in either mode. The review informed behavior and tests; its
 suggested verified-URL fallback and probe code were not adopted.
 
+[CodeRabbit's full review of `d0a549db`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6319094398)
+identified lock-time changes to directory activations, aliases that change a skill's fallback name, non-Markdown
+spellings shadowing usable files, unstable removal hints, ambiguous Git failures in the trust guard, Windows
+drive-relative URL spellings, and fixture config leakage on older Git. The overlay revalidates directory adds before
+saving, preserves in-base aliases, prefers usable Markdown spellings without moving directories, lists exact selectors
+where expansion can change removal, and applies strict Git discovery only to the potential trust check. The Git fixtures
+isolate both user config roots. The review and Pi's published loader behavior informed these changes and tests; no
+review code, automated fixes, or loader implementation was copied. No license was declared in the review.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed
