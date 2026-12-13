@@ -1119,7 +1119,8 @@ type MutationTarget = {
  *
  * Formatting the path, matching existing entries, and selecting the bucket must all use the same base: if a
  * checkout were created or removed between separate lookups, a path could be written relative to one base
- * under the key of another. Before writing, a directory add may verify the captured key but never switch buckets.
+ * under the key of another. Before writing, a directory or repository add may verify the captured target but
+ * never switch buckets.
  */
 function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, agentDir: string): MutationTarget {
   if (scope === "repo") {
@@ -1173,6 +1174,21 @@ export function updatePersistedSkill(
       : undefined;
   return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, {
     needsMarkdownSpelling,
+    ...(action === "add" && scope === "repo" && validatedPath !== undefined
+      ? {
+          recheckRepoAdd: (config: JsonRecord) => {
+            const currentCheckout = findCheckout(env, options.cwd, "repo");
+            const currentIdentity = resolveRepoIdentity(env, options.cwd, currentCheckout, true);
+            const currentSelected = currentIdentity && configuredRepoIdentity(currentIdentity, config);
+            if (
+              currentSelected?.key !== resolvedTarget.location.key ||
+              repoSkillBase(currentSelected, currentCheckout.value) !== resolvedTarget.context.root
+            ) {
+              throw new Error("Repository scope bucket changed while adding the skill; retry the command.");
+            }
+          },
+        }
+      : {}),
     ...(scope === "directory" && validatedPath !== undefined
       ? {
           recheckDirectoryAdd: () => {
@@ -1321,7 +1337,13 @@ function updatePersistedSkillByIdentity(
     needsMarkdownSpelling = false,
     selector,
     recheckDirectoryAdd,
-  }: { needsMarkdownSpelling?: boolean; selector?: StoredSelector; recheckDirectoryAdd?: () => void } = {},
+    recheckRepoAdd,
+  }: {
+    needsMarkdownSpelling?: boolean;
+    selector?: StoredSelector;
+    recheckDirectoryAdd?: () => void;
+    recheckRepoAdd?: (config: JsonRecord) => void;
+  } = {},
 ): boolean {
   const path = location.path;
   if (path === undefined) throw new Error(`Scope ${scope} has no persisted configuration.`);
@@ -1403,6 +1425,7 @@ function updatePersistedSkillByIdentity(
     if (repoIdentity && configuredRepoIdentity(repoIdentity, config).key !== location.key) {
       throw new Error("Repository scope bucket changed while waiting to write; retry the command.");
     }
+    recheckRepoAdd?.(config);
     const existing = location.key === undefined ? config : config[location.key];
     const target: JsonRecord = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
 

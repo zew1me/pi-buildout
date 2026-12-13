@@ -2847,8 +2847,8 @@ test("a rootless repository removal explains a listed checkout-relative entry", 
   assert.equal(atRoot.exitCode, 0, atRoot.lines.join("\n"));
 });
 
-test("a repository add selects its bucket and its stored path from one checkout lookup", async () => {
-  const { env, store } = createEnvironment({ files: { "/work/outer/sub/skills/review": "" } });
+test("a repository add aborts under the lock if the checkout changes before writing", async () => {
+  const { env, store, writes } = createEnvironment({ files: { "/work/outer/sub/skills/review": "" } });
   env.path.resolve = posix.resolve;
   let lookups = 0;
   env.execFileSync = (_file, args) => {
@@ -2865,11 +2865,28 @@ test("a repository add selects its bucket and its stored path from one checkout 
     cwd: "/work/outer/sub",
     agentDir: "/agent",
   });
-  assert.equal(result.exitCode, 0, result.lines.join("\n"));
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /Repository scope bucket changed while adding the skill; retry the command\./);
+  assert.equal(store.has("/agent/repo-skills.json"), false);
+  assert.deepEqual(writes, []);
+  assert.equal(lookups, 2);
+
+  // When the checkout stays unchanged across the lock recheck, the captured bucket and root are written.
+  lookups = 0;
+  env.execFileSync = (_file, args) => {
+    const command = gitCommand(args);
+    if (command === "remote get-url upstream") return "git@github.com:team/outer.git";
+    if (command === "rev-parse --show-toplevel") return checkoutOutput(args, "/work/outer");
+    throw nonRepositoryError();
+  };
+  const stable = await runSkillsCommand(env, ["add", "skills/review", "--repo"], {
+    cwd: "/work/outer/sub",
+    agentDir: "/agent",
+  });
+  assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
   assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/outer"].enabled, [
     "./sub/skills/review",
   ]);
-  assert.equal(lookups, 1);
 });
 
 test("remote lookups stay in the captured checkout even with a path-list separator in its parent", (t) => {
@@ -5643,4 +5660,39 @@ test("a failed temporary-file cleanup reports separately and preserves the updat
   assert.equal(reported.length, 1);
   assert.match(reported[0] ?? "", /Could not remove temporary skill configuration file.*cannot unlink temp file/);
   assert.equal(store.get(config), before);
+});
+
+test("repo add aborts under the lock if the repository key changes during catalog resolution", async () => {
+  const cwd = "/work/app";
+  const config = "/agent/repo-skills.json";
+  let originUrl = "https://github.com/team/alpha.git";
+  const { env, store, writes } = createEnvironment({
+    files: { [cwd]: "", "/pkg/review": "" },
+    catalog: ["review"],
+  });
+  env.path = posix;
+  env.execFileSync = (_file, args) => {
+    const command = args.slice(2).join(" ");
+    if (command.startsWith("rev-parse --is-inside-git-dir")) {
+      return `false\ntrue\n${cwd}/.git\n--max-count=0\n${cwd}\n${cwd}/.git\n--max-count=1\n${cwd}\n`;
+    }
+    if (command.endsWith("remote get-url -- origin")) return `${originUrl}\n`;
+    throw Object.assign(new Error("missing"), { status: 2, stderr: "error: No such remote 'upstream'\n" });
+  };
+  const resolvePackages = env.resolvePackageResources;
+  env.resolvePackageResources = async (options) => {
+    originUrl = "https://github.com/team/beta.git";
+    return await resolvePackages(options);
+  };
+  const changed = await runSkillsCommand(env, ["add", "review", "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(changed.exitCode, 1);
+  assert.match(firstLine(changed), /Repository scope bucket changed while adding the skill; retry the command\./);
+  assert.equal(store.has(config), false);
+  assert.deepEqual(writes, []);
+
+  // When the repository key stays stable across catalog resolution, the captured bucket is written normally.
+  env.resolvePackageResources = resolvePackages;
+  const stable = await runSkillsCommand(env, ["add", "review", "--repo"], { cwd, agentDir: "/agent" });
+  assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["github.com:team/beta"].enabled, ["review"]);
 });
