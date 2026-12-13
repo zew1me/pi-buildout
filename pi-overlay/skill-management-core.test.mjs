@@ -5601,3 +5601,24 @@ test("bare repo listings never print exact removal for a checkout-relative row b
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[repo].enabled, ["./review"]);
 });
+
+test("a partial staging write removes the temporary file without renaming the config", async () => {
+  const cwd = "/work";
+  const config = "/agent/directory-skills.json";
+  const before = JSON.stringify({ [cwd]: { enabled: ["./existing"] } });
+  const { env, store, writes } = createEnvironment({
+    files: { [cwd]: "", "/work/review": "", [config]: before },
+  });
+  env.path = posix;
+  const write = env.fs.writeFileSync;
+  env.fs.writeFileSync = (path, data) => {
+    write(path, data.slice(0, 8));
+    throw Object.assign(new Error("file too large"), { code: "EFBIG" });
+  };
+  const result = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /file too large/);
+  assert.equal(store.get(config), before);
+  assert.equal(store.has(`${config}.4242.tmp`), false);
+  assert.deepEqual(writes, []);
+});

@@ -177,8 +177,9 @@ function readJson(env: SkillEnvironment, path: string): JsonRecord {
 function writeJson(env: SkillEnvironment, path: string, value: JsonRecord, assertCurrent: () => void): void {
   env.fs.mkdirSync(env.path.dirname(path), { recursive: true });
   const tempPath = `${path}.${String(env.processId())}.tmp`;
-  env.fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`);
+  const content = `${JSON.stringify(value, null, 2)}\n`;
   try {
+    env.fs.writeFileSync(tempPath, content);
     assertCurrent();
     env.fs.renameSync(tempPath, path);
   } catch (error) {
