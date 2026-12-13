@@ -27,9 +27,15 @@ restoring it to `PACKAGE_KINDS` in `scripts/release-packages.mjs`.
 The `quality` workflow in `.github/workflows/check.yml` runs checks and packs all five packages for pull requests and
 pushes to `main`. Only a **push to `zew1me/pi-buildout`'s `main`** can publish, after both jobs succeed.
 
-- Each push compares the final tree with the push event's `before` commit. Changed extension runtime files or package
-  files release that package; patch files and the installer release the patch package. Changes to the staging script,
-  license or attribution release all packages. Tests alone do not trigger extension releases.
+- Each push compares the final tree with the push event's `before` commit. A package is selected when its shipped
+  extension source, runtime JSON, patch artifacts, installer, or package metadata changes. A local package's runtime
+  dependencies (including optional and peer declarations) propagate changes transitively using the old and new
+  manifests. The shared license and attribution are shipped in every archive, so changes to them select every public
+  package.
+- Tests, unrelated docs, a root development lockfile change, and packaging-tool refactors alone do not trigger an npm
+  release. If a build-only change intentionally alters what a package ships, bump that package's version template
+  explicitly. External peer versions are resolved by the consumer, not embedded in these packages.
+- CI still checks all five archives. The credentialed publish job is skipped entirely if the release plan is empty.
 - CI generates `X.Y.(Z+1)-alpha.RUN` from each stable `X.Y.Z` manifest template, or `X.Y.Z-alpha.RUN` from an alpha
   `alpha.0` template. `RUN` is the GitHub workflow run number, fixed on reruns. Packages advance independently. Change a
   template core deliberately when a new compatibility line is needed; do not commit CI-generated versions. Migrate other

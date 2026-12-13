@@ -19,6 +19,34 @@ test("maps runtime and common release inputs to affected packages", () => {
   assert.deepEqual(affectedPackages(["README.md"]), []);
 });
 
+test("selects shipped runtime data but not unpacked tests or unrelated build inputs", () => {
+  assert.deepEqual(affectedPackages(["extensions/subagents/data/nested/agents.json"]), ["subagents"]);
+  assert.deepEqual(affectedPackages(["extensions/subagents/data/example.test.json"]), []);
+  assert.deepEqual(affectedPackages(["extensions/subagents/fixtures/agents.json"]), []);
+  assert.deepEqual(
+    affectedPackages([
+      "packages/pi-subagents/test-fixture.ts",
+      "package-lock.json",
+      "scripts/stage-release-package.mjs",
+      "scripts/release-inputs.mjs",
+    ]),
+    [],
+  );
+  assert.deepEqual(affectedPackages(["patches/pi-1/README.md", "patches/other/diff.patch"]), []);
+  assert.deepEqual(affectedPackages(["patches/pi-1/file.sha256", "patches/pi-1/file-absent"]), ["skills-patch"]);
+});
+
+test("propagates through local runtime dependencies without releasing private or unrelated packages", () => {
+  const manifests = new Map([
+    ["clear", [{ optionalDependencies: { "@zew1me/pi-router": "*" } }, {}]],
+    ["effort", [{ peerDependencies: { "@zew1me/pi-clear": "^0.1.0" } }]],
+    ["router", [{ dependencies: { "@zew1me/pi-effort": "^0.1.0" } }]],
+    ["subagents", [{ devDependencies: { "@zew1me/pi-effort": "*" } }]],
+  ]);
+  assert.deepEqual(affectedPackages(["extensions/router/index.ts"], manifests), ["clear", "effort"]);
+  assert.deepEqual(affectedPackages(["extensions/subagents/data/events.json"], manifests), ["subagents"]);
+});
+
 test("prepares only changed packages for the existing release plan", (t) => {
   const root = mkdtempSync(join(tmpdir(), "auto-release-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -36,6 +64,7 @@ test("prepares only changed packages for the existing release plan", (t) => {
       JSON.stringify({
         name: `@zew1me/pi-${kind}`,
         version: "0.1.0",
+        ...(kind === "subagents" ? { dependencies: { "@zew1me/pi-markdown-backlinks": "^0.1.0" } } : {}),
         publishConfig: { registry: "https://registry.npmjs.org/", access: "public" },
       }),
     );
@@ -67,6 +96,18 @@ test("prepares only changed packages for the existing release plan", (t) => {
   git("add", ".");
   git("commit", "-m", "quoted filename");
   assert.deepEqual(prepare(secondBase, "124", root), ["clear"]);
+
+  git("checkout", "--", "packages/pi-clear/package.json");
+  const thirdBase = git("rev-parse", "HEAD");
+  mkdirSync(join(root, "extensions", "markdown-backlinks", "data"), { recursive: true });
+  writeFileSync(join(root, "extensions", "markdown-backlinks", "data", "settings.json"), "{}");
+  git("add", ".");
+  git("commit", "-m", "changed bundled data");
+  assert.deepEqual(prepare(thirdBase, "125", root), ["markdown-backlinks", "subagents"]);
+  assert.deepEqual(
+    planReleases(thirdBase, root).map(({ name }) => name),
+    ["@zew1me/pi-markdown-backlinks", "@zew1me/pi-subagents"],
+  );
 });
 
 test("validates all alpha templates before writing any manifest", (t) => {

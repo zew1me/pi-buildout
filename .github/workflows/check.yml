@@ -51,6 +51,8 @@ jobs:
         run: npm run audit
 
   packages:
+    outputs:
+      has-releases: ${{ steps.release-plan.outputs.has-releases }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -65,6 +67,7 @@ jobs:
       - name: Use repository-pinned npm
         run: npm install --global npm@11.17.0 --registry=https://registry.npmjs.org/
       - name: Prepare and preview changed package releases
+        id: release-plan
         env:
           # A pull request previews against its base; its previous head is gone after a force-push.
           RELEASE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -83,7 +86,9 @@ jobs:
 
   publish:
     needs: [check, packages]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'zew1me/pi-buildout'
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'zew1me/pi-buildout' &&
+      needs.packages.outputs.has-releases == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
