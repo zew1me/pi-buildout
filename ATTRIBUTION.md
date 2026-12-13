@@ -468,6 +468,12 @@ identified performance tracing breaking strict Git diagnostics and ordinary remo
 activations. The overlay suppresses performance tracing, preserves the other expansion class on removal, and lists exact
 selectors for overlapping entries. The review informed behavior and tests only; no code was copied.
 
+[CodeRabbit's review of `3744ba2`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6318153258)
+identified additions blocked by an unrelated inaccessible saved path and distinct variable spellings being deduplicated
+when they point to the same file. The overlay skips unverifiable saved rows during deduplication, retains distinct
+variable spellings, and makes ambiguous removal fail safely. The review informed behavior and tests only; no code was
+copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

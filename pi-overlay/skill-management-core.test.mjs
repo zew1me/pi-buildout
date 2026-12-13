@@ -4649,6 +4649,55 @@ test("fixed and variable directory activations persist in either insertion order
 });
 
 for (const scope of /** @type {const} */ (["global", "directory", "repo"])) {
+  test(`${scope} keeps distinct variable spellings while their paths coincide`, async () => {
+    const fixed = "/opt/review";
+    const redirected = "/other/review";
+    const alias = "/alias/review";
+    const sources = /** @type {const} */ (["$ROOT/review", "${ALT}/review"]);
+    const variables = { ROOT: "/opt", ALT: "/opt" };
+    const config = `/agent/${scope === "global" ? "skills" : `${scope}-skills`}.json`;
+    const options = { cwd: "/work", agentDir: "/agent" };
+    const { env, store } = createEnvironment({
+      variables,
+      files: { "/work": "", [fixed]: "", [redirected]: "", [alias]: "" },
+    });
+    env.path = posix;
+    env.fs.realpathSync = (path) => (path === alias ? fixed : path);
+    withCheckouts(env, { "/work": "/work" });
+    const run = async (/** @type {string[]} */ args) => {
+      const result = await runSkillsCommand(env, args, options);
+      assert.equal(result.exitCode, 0, result.lines.join("\n"));
+      return result;
+    };
+    const saved = () => {
+      const json = readStored(store, config);
+      return (scope === "global" ? json : json[scope === "repo" ? "github.com:team/app" : options.cwd])?.enabled;
+    };
+    for (const source of [...sources, ...sources]) await run(["add", source, `--${scope}`]);
+    assert.deepEqual(saved(), sources);
+    const load = () => resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+    assert.deepEqual(new Set((await load()).paths), new Set([fixed]));
+    variables.ALT = "/other";
+    assert.deepEqual((await load()).paths, [fixed, redirected]);
+    variables.ALT = "/opt";
+    const listed = await run(["active"]);
+    for (const source of sources) {
+      assert.ok(
+        listed.lines.includes(
+          `  ${scope}: ${source} (remove with: pi skills remove --${scope} --stored-expanding -- '${source}')`,
+        ),
+      );
+    }
+    const ambiguous = await runSkillsCommand(env, ["remove", alias, `--${scope}`], options);
+    assert.equal(ambiguous.exitCode, 1);
+    assert.match(firstLine(ambiguous), /matches multiple variable-based skills/);
+    assert.deepEqual(saved(), sources);
+    await run(["remove", sources[0], `--${scope}`]);
+    assert.deepEqual(saved(), sources.slice(1));
+    await run(["remove", `--${scope}`, "--stored-expanding", "--", sources[1]]);
+    assert.deepEqual(saved() ?? [], []);
+  });
+
   test(`${scope} removal preserves the other expansion class and lists exact selectors`, async () => {
     const fixed = "/opt/review";
     const portable = "$ROOT/review";
@@ -4728,6 +4777,40 @@ test("an unverifiable expanding row does not make an ambiguous spelling safe to 
     assert.equal(result.exitCode, 0, result.lines.join("\n"));
     assert.deepEqual(readStored(store, config)["/work"]?.enabled, remaining);
   }
+});
+
+test("adding a path skips unverifiable saved rows but still deduplicates and validates the new operand", async () => {
+  const config = "/agent/skills.json";
+  const blocked = "/blocked/review";
+  const existing = "/opt/review";
+  const alias = "/alias/review";
+  const healthy = "/healthy/review";
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: JSON.stringify({ enabled: [blocked, existing] }),
+      [blocked]: "",
+      [existing]: "",
+      [alias]: "",
+      [healthy]: "",
+    },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => {
+    if (path === blocked) throw Object.assign(new Error("permission changed after existsSync"), { code: "EACCES" });
+    return path === alias ? existing : path;
+  };
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const run = (/** @type {string} */ source) => runSkillsCommand(env, ["add", source, "--global"], options);
+  const duplicate = await run(alias);
+  assert.equal(duplicate.exitCode, 0, duplicate.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, [blocked, existing]);
+  const valid = await run(healthy);
+  assert.equal(valid.exitCode, 0, valid.lines.join("\n"));
+  assert.deepEqual(readStored(store, config).enabled, [blocked, existing, healthy]);
+  const denied = await run(blocked);
+  assert.equal(denied.exitCode, 1);
+  assert.match(firstLine(denied), /permission changed after existsSync/);
+  assert.deepEqual(readStored(store, config).enabled, [blocked, existing, healthy]);
 });
 
 test("adding a catalog name does not look up unrelated saved paths", async () => {

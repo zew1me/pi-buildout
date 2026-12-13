@@ -98,10 +98,10 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..c6d5f21
+index 0000000..543aeb8
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1843 @@
+@@ -0,0 +1,1858 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -838,9 +838,9 @@ index 0000000..c6d5f21
 +    const { path } = spelling;
 +    return { path, canonical: persistedCanonicalPath(env, path, kind === "stored" || kind === "dedupe") };
 +}
-+function storedIdentityForRemoval(env, source, context, literal) {
++function comparableStoredIdentity(env, source, context, literal, kind) {
 +    try {
-+        return persistedIdentity(env, source, context, "stored", literal);
++        return persistedIdentity(env, source, context, kind, literal);
 +    }
 +    catch {
 +        // Leave unverifiable saved entries alone. They can be removed by exact stored spelling instead.
@@ -921,6 +921,7 @@ index 0000000..c6d5f21
 +        return [
 +            {
 +                index,
++                stored,
 +                relative: isRelative?.(stored, literal),
 +                spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
 +                expands: expandsVariables(stored, literal),
@@ -940,6 +941,13 @@ index 0000000..c6d5f21
 +    // Preserve canonical alias removal unless it would erase both fixed and variable-based activations.
 +    if (new Set(matches.map(({ expands }) => expands)).size > 1) {
 +        matches = matches.filter(({ expands }) => expands === sourceExpands);
++    }
++    if (new Set(matches.filter(({ expands }) => expands).map(({ stored }) => stored)).size > 1) {
++        const exact = matches.filter(({ expands, stored }) => expands && stored === source);
++        if (exact.length === 0) {
++            throw new Error(`${source} matches multiple variable-based skills. Use the operands from skills active.`);
++        }
++        matches = exact;
 +    }
 +    const remove = new Set(matches.map(({ index }) => index));
 +    return enabled.filter((_, index) => !remove.has(index));
@@ -979,6 +987,15 @@ index 0000000..c6d5f21
 +    const canRemoveExactSpelling = (stored, literal) => !adding &&
 +        stored === source &&
 +        !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal));
++    const canDeduplicate = (stored, literal) => {
++        if (sourceExpands !== expandsVariables(stored, literal))
++            return false;
++        // Only the same variable spelling is a repeat, regardless of where other spellings point today.
++        if (sourceExpands)
++            return stored === source;
++        // One spelling follows the checkout and requires trust; the other works independently of the checkout.
++        return checkoutRelative === undefined || isCheckoutRelativeSkill(env, stored, literal) === checkoutRelative;
++    };
 +    const matchingIdentity = (entry) => {
 +        const stored = sourceOf(entry);
 +        if (key === undefined || stored === undefined)
@@ -992,15 +1009,11 @@ index 0000000..c6d5f21
 +            return stored === key ? { stored, identity: key } : undefined;
 +        if (!looksLikePath(stored))
 +            return undefined;
-+        // A variable-based activation may point somewhere else at the next load, unlike a fixed spelling.
-+        if (adding && sourceExpands !== expandsVariables(stored, literal))
++        if (adding && !canDeduplicate(stored, literal))
 +            return undefined;
-+        // One spelling follows the checkout and requires trust; the other works independently of the checkout.
-+        if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
-+            return undefined;
-+        const identity = adding
-+            ? persistedIdentity(env, stored, context, "dedupe", literal)
-+            : storedIdentityForRemoval(env, stored, context, literal);
++        if (adding && sourceExpands)
++            return { stored, identity: operand };
++        const identity = comparableStoredIdentity(env, stored, context, literal, adding ? "dedupe" : "stored");
 +        return persistedKey(identity) === key ? { stored, identity } : undefined;
 +    };
 +    const match = (entry) => {
@@ -1301,8 +1314,10 @@ index 0000000..c6d5f21
 +}
 +function hasDistinctPathModes(entries) {
 +    const literal = new Set(entries.map((entry) => entry.literal === true));
-+    const expanding = new Set(entries.map((entry) => expandsVariables(entry.source, entry.literal === true)));
-+    return literal.size > 1 || expanding.size > 1;
++    const expanding = entries.filter(({ source, literal }) => expandsVariables(source, literal === true));
++    return (literal.size > 1 ||
++        (expanding.length > 0 && expanding.length < entries.length) ||
++        new Set(expanding.map(({ source }) => source)).size > 1);
 +}
 +function entriesNeedingStoredRemoval(env, entries, cwd, baseOf) {
 +    const scopesWithVariants = new Set(entries

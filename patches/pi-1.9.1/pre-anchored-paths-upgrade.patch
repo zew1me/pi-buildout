@@ -49,7 +49,7 @@ index 0146422..333c394 100644
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
          this.activeSkillDiagnostics = activeSkills.diagnostics;
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 862de91..c6d5f21 100644
+index 862de91..543aeb8 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -84,20 +84,103 @@ function withSkillConfigLock(env, path, fn) {
@@ -436,18 +436,11 @@ index 862de91..c6d5f21 100644
  function isAnchoredPath(env, value) {
 -    return env.path.isAbsolute(value) || isTildePath(env, value) || value.startsWith("file://");
 +    return env.path.isAbsolute(value) || isHomeRelativePath(env, value) || isFileUrl(value);
- }
--/** The checkout root for `cwd`; relative repository entries resolve against it. */
--function findRepoRoot(env, cwd) {
--    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
++}
 +function isFileUrl(value) {
 +    // Match Pi's decoder; `file:review/skill` is a regular relative path.
 +    return value.startsWith("file://");
- }
--/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
--function pathInside(env, root, path) {
--    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
--    const relative = env.path.relative(real(root), real(path));
++}
 +const invalidFileUrl = Symbol("invalid file URL");
 +/** Distinguish URL syntax errors from unexpected resolver failures. */
 +function resolvePathWithUrlCheck(value, resolve) {
@@ -468,7 +461,10 @@ index 862de91..c6d5f21 100644
 +            return invalidFileUrl;
 +        throw error;
 +    }
-+}
+ }
+-/** The checkout root for `cwd`; relative repository entries resolve against it. */
+-function findRepoRoot(env, cwd) {
+-    return git(env, cwd, ["rev-parse", "--show-toplevel"]);
 +/**
 + * Why a Windows keyed-scope entry cannot be resolved the same way by every process, or undefined.
 + *
@@ -493,7 +489,11 @@ index 862de91..c6d5f21 100644
 +/** Git Bash, MSYS, Cygwin, and WSL drive paths (`/c/work`), which Pi's resolver converts to `C:\work`. */
 +function isWindowsShellDrivePath(value) {
 +    return !value.includes("\\") && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(value);
-+}
+ }
+-/** `path` relative to `root` with `/` separators, comparing real paths, or undefined when it lies outside. */
+-function pathInside(env, root, path) {
+-    const real = (value) => (env.fs.existsSync(value) ? env.fs.realpathSync(value) : value);
+-    const relative = env.path.relative(real(root), real(path));
 +function resolveAtSkillBase(env, value, base, resolve) {
 +    return base !== undefined && !isAnchoredPath(env, value) ? env.path.resolve(base, value) : resolve(value);
 +}
@@ -541,9 +541,7 @@ index 862de91..c6d5f21 100644
 +    if (relative !== undefined)
 +        return relative;
 +    if (portable)
-         return typed;
--    const home = pathInside(env, env.homedir(), resolvedPath);
--    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
++        return typed;
 +    const home = relativeForm(env.homedir());
 +    // Keep a stable alias rather than introducing a variable reference through a generated home spelling.
 +    const hasPortableHomePath = home?.search(environmentVariableReference) === -1 && home.trimEnd() === home;
@@ -552,7 +550,9 @@ index 862de91..c6d5f21 100644
 +        typed.search(environmentVariableReference) === -1 &&
 +        fallback.search(environmentVariableReference) !== -1 &&
 +        resolveSkillPath(env, typed, context.cwd) === resolvedPath)
-+        return typed;
+         return typed;
+-    const home = pathInside(env, env.homedir(), resolvedPath);
+-    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
 +    if (fallback.trimEnd() !== fallback)
 +        throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
 +    return literalPath(fallback);
@@ -611,7 +611,7 @@ index 862de91..c6d5f21 100644
      return {
          type: "warning",
          message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-@@ -332,96 +694,302 @@ function containsSkills(env, path, options) {
+@@ -332,96 +694,315 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -638,7 +638,7 @@ index 862de91..c6d5f21 100644
 +    const fromConfig = kind === "stored" || kind === "dedupe";
 +    // Stored relative repo paths name a checkout, not the cwd of a bare repo or other rootless caller.
 +    if (fromConfig && context.scope === "repo" && context.root === undefined && !isAnchoredPath(env, value))
-+        return undefined;
+         return undefined;
 +    const resolve = (path) => env.resolvePath(path, context.cwd, { trim: true });
 +    const path = resolveAtSkillBase(env, value, context.root, (input) => kind === "insertion" ? resolve(input) : resolvePathWithUrlCheck(input, resolve));
 +    if (path === invalidFileUrl)
@@ -648,7 +648,7 @@ index 862de91..c6d5f21 100644
 +    if (reason && kind === "insertion")
 +        throw new Error(`Cannot persist ${source}: ${reason}.`);
 +    if (reason && kind === "dedupe")
-         return undefined;
++        return undefined;
 +    return { path };
 +}
 +function persistedIdentity(env, source, context, kind, literal = false) {
@@ -658,19 +658,22 @@ index 862de91..c6d5f21 100644
 +    const { path } = spelling;
 +    return { path, canonical: persistedCanonicalPath(env, path, kind === "stored" || kind === "dedupe") };
 +}
-+function storedIdentityForRemoval(env, source, context, literal) {
++function comparableStoredIdentity(env, source, context, literal, kind) {
      try {
 -        const path = context.scope === "repo" && context.repoRoot !== undefined && !isAnchoredPath(env, value)
 -            ? env.path.resolve(context.repoRoot, value)
 -            : env.resolvePath(value, context.cwd, { trim: true });
 -        return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
-+        return persistedIdentity(env, source, context, "stored", literal);
++        return persistedIdentity(env, source, context, kind, literal);
      }
      catch {
 +        // Leave unverifiable saved entries alone. They can be removed by exact stored spelling instead.
-+        return undefined;
-+    }
-+}
+         return undefined;
+     }
+ }
+-/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
+-function resolvedPathOption(source) {
+-    return looksLikePath(source) ? { resolvedPath: source } : {};
 +function persistedCanonicalPath(env, path, fromConfig) {
 +    try {
 +        return canonicalSkillPath(env, path);
@@ -706,7 +709,9 @@ index 862de91..c6d5f21 100644
 +    }
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: scope === "directory" ? location.key : undefined } };
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir)) {
 +    const spelling = typeof source === "string" ? source : source.source;
 +    const literal = typeof source !== "string";
@@ -745,6 +750,7 @@ index 862de91..c6d5f21 100644
 +        return [
 +            {
 +                index,
++                stored,
 +                relative: isRelative?.(stored, literal),
 +                spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
 +                expands: expandsVariables(stored, literal),
@@ -765,12 +771,19 @@ index 862de91..c6d5f21 100644
 +    if (new Set(matches.map(({ expands }) => expands)).size > 1) {
 +        matches = matches.filter(({ expands }) => expands === sourceExpands);
 +    }
++    if (new Set(matches.filter(({ expands }) => expands).map(({ stored }) => stored)).size > 1) {
++        const exact = matches.filter(({ expands, stored }) => expands && stored === source);
++        if (exact.length === 0) {
++            throw new Error(`${source} matches multiple variable-based skills. Use the operands from skills active.`);
++        }
++        matches = exact;
++    }
 +    const remove = new Set(matches.map(({ index }) => index));
 +    return enabled.filter((_, index) => !remove.has(index));
 +}
 +function withoutExactLiteralMatches(env, enabled, source, context, operand, matchesExpanded) {
 +    if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source))
-         return undefined;
++        return undefined;
 +    const candidate = persistedSpelling(env, source, { ...context, root: undefined }, "candidate", true);
 +    if (!isAnchoredPath(env, source)) {
 +        const stored = persistedSpelling(env, source, context, "stored", true);
@@ -783,17 +796,12 @@ index 862de91..c6d5f21 100644
 +    if (sameExpandingSpelling ||
 +        (differentInterpretation && enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry)))) {
 +        throw new Error(`${source} matches both a literal and an expanded skill path. Use the operands from skills active.`);
-     }
++    }
 +    return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
- }
--/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
--function resolvedPathOption(source) {
--    return looksLikePath(source) ? { resolvedPath: source } : {};
++}
 +function expandsVariables(source, literal) {
 +    return !literal && source.search(environmentVariableReference) !== -1;
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +function updatePersistedSkillByIdentity(env, action, storedSource, scope, { location, context }, operand, { needsMarkdownSpelling = false, selector } = {}) {
      const path = location.path;
      if (path === undefined)
@@ -802,15 +810,6 @@ index 862de91..c6d5f21 100644
 -        cwd: options.cwd,
 -        scope,
 -        repoRoot: scope === "repo" ? findRepoRoot(env, options.cwd) : undefined,
--    };
--    // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
--    const { resolvedPath } = options;
--    const key = resolvedPath === undefined
--        ? normalizePersistedSource(env, sourceOf(source), context, isLiteralEntry(source))
--        : env.fs.existsSync(resolvedPath)
--            ? env.fs.realpathSync(resolvedPath)
--            : resolvedPath;
--    const matchesPath = (entry) => {
 +    const source = typeof storedSource === "string" ? storedSource : storedSource.source;
 +    const key = persistedKey(operand);
 +    const adding = action === "add";
@@ -821,6 +820,23 @@ index 862de91..c6d5f21 100644
 +    const canRemoveExactSpelling = (stored, literal) => !adding &&
 +        stored === source &&
 +        !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal));
++    const canDeduplicate = (stored, literal) => {
++        if (sourceExpands !== expandsVariables(stored, literal))
++            return false;
++        // Only the same variable spelling is a repeat, regardless of where other spellings point today.
++        if (sourceExpands)
++            return stored === source;
++        // One spelling follows the checkout and requires trust; the other works independently of the checkout.
++        return checkoutRelative === undefined || isCheckoutRelativeSkill(env, stored, literal) === checkoutRelative;
+     };
+-    // Expand only raw spellings, not a command's already-resolved path, which can contain literal `$`.
+-    const { resolvedPath } = options;
+-    const key = resolvedPath === undefined
+-        ? normalizePersistedSource(env, sourceOf(source), context, isLiteralEntry(source))
+-        : env.fs.existsSync(resolvedPath)
+-            ? env.fs.realpathSync(resolvedPath)
+-            : resolvedPath;
+-    const matchesPath = (entry) => {
 +    const matchingIdentity = (entry) => {
          const stored = sourceOf(entry);
 -        return key === undefined
@@ -837,15 +853,11 @@ index 862de91..c6d5f21 100644
 +            return stored === key ? { stored, identity: key } : undefined;
 +        if (!looksLikePath(stored))
 +            return undefined;
-+        // A variable-based activation may point somewhere else at the next load, unlike a fixed spelling.
-+        if (adding && sourceExpands !== expandsVariables(stored, literal))
++        if (adding && !canDeduplicate(stored, literal))
 +            return undefined;
-+        // One spelling follows the checkout and requires trust; the other works independently of the checkout.
-+        if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
-+            return undefined;
-+        const identity = adding
-+            ? persistedIdentity(env, stored, context, "dedupe", literal)
-+            : storedIdentityForRemoval(env, stored, context, literal);
++        if (adding && sourceExpands)
++            return { stored, identity: operand };
++        const identity = comparableStoredIdentity(env, stored, context, literal, adding ? "dedupe" : "stored");
 +        return persistedKey(identity) === key ? { stored, identity } : undefined;
 +    };
 +    const match = (entry) => {
@@ -973,7 +985,7 @@ index 862de91..c6d5f21 100644
      const entries = [];
      const safeRead = (path) => {
          try {
-@@ -434,7 +1002,7 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -434,7 +1015,7 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
              return {};
          }
      };
@@ -982,7 +994,7 @@ index 862de91..c6d5f21 100644
          for (const entry of enabledEntries(config)) {
              const source = sourceOf(entry);
              if (source === undefined)
-@@ -445,54 +1013,88 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
+@@ -445,54 +1026,88 @@ export function getActiveSkillEntries(env, { cwd, agentDir, strict = false, onWa
                  onWarn?.(`Ignoring an empty active skill path in ${scope} scope`);
          }
      };
@@ -1095,7 +1107,7 @@ index 862de91..c6d5f21 100644
      for (;;) {
          if (stopAt !== undefined) {
              const fromRoot = env.path.relative(stopAt, current);
-@@ -540,7 +1142,13 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
+@@ -540,7 +1155,13 @@ export async function getSkillCatalog(env, { cwd, agentDir, settingsManager, res
  async function resolveSkillSource(env, source, options) {
      if (looksLikePath(source)) {
          const resolvedPath = resolveSkillPath(env, source, options.cwd);
@@ -1110,7 +1122,7 @@ index 862de91..c6d5f21 100644
      }
      const resolvedPath = env.resolvePath(source, options.cwd, { trim: true });
      // Build the catalog once, then use it both to prefer catalog names over same-named local folders and to
-@@ -555,7 +1163,7 @@ function commandName(allowSession = false) {
+@@ -555,7 +1176,7 @@ function commandName(allowSession = false) {
  }
  export function usage(allowSession = false) {
      const command = commandName(allowSession);
@@ -1119,7 +1131,7 @@ index 862de91..c6d5f21 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -563,18 +1171,198 @@ export function usage(allowSession = false) {
+@@ -563,18 +1184,200 @@ export function usage(allowSession = false) {
          `  ${command} search <query>`,
          `  ${command} add <skill-or-path> ${scopes}`,
          `  ${command} remove <skill-or-path> ${scopes}`,
@@ -1149,8 +1161,10 @@ index 862de91..c6d5f21 100644
 +}
 +function hasDistinctPathModes(entries) {
 +    const literal = new Set(entries.map((entry) => entry.literal === true));
-+    const expanding = new Set(entries.map((entry) => expandsVariables(entry.source, entry.literal === true)));
-+    return literal.size > 1 || expanding.size > 1;
++    const expanding = entries.filter(({ source, literal }) => expandsVariables(source, literal === true));
++    return (literal.size > 1 ||
++        (expanding.length > 0 && expanding.length < entries.length) ||
++        new Set(expanding.map(({ source }) => source)).size > 1);
 +}
 +function entriesNeedingStoredRemoval(env, entries, cwd, baseOf) {
 +    const scopesWithVariants = new Set(entries
@@ -1321,7 +1335,7 @@ index 862de91..c6d5f21 100644
          activeEntries: entries,
      };
  }
-@@ -593,73 +1381,112 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -593,73 +1396,112 @@ async function runCatalogCommand(env, command, rest, surface, options) {
      };
  }
  /** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
@@ -1486,7 +1500,7 @@ index 862de91..c6d5f21 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -683,97 +1510,138 @@ export async function runSkillsCommand(env, args, options) {
+@@ -683,97 +1525,138 @@ export async function runSkillsCommand(env, args, options) {
   *
   * Entries are either paths, which must exist, or catalog names, which are looked up by name. Path entries
   * are expanded here, each time skills load, rather than when they are added: `~` and `$NAME` take the current
@@ -1687,7 +1701,7 @@ index 862de91..c6d5f21 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -790,51 +1658,145 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -790,51 +1673,145 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -1867,7 +1881,7 @@ index 862de91..c6d5f21 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -844,7 +1806,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
+@@ -844,7 +1821,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
   * API of its own.
   */
  export async function handleSkillsInteractive(env, text, context) {
@@ -1876,7 +1890,7 @@ index 862de91..c6d5f21 100644
      if (args.length === 1 && args[0] === "reload") {
          await context.reload();
          return;
-@@ -865,7 +1827,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -865,7 +1842,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {

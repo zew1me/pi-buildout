@@ -983,14 +983,15 @@ function persistedIdentity(
   return { path, canonical: persistedCanonicalPath(env, path, kind === "stored" || kind === "dedupe") };
 }
 
-function storedIdentityForRemoval(
+function comparableStoredIdentity(
   env: SkillEnvironment,
   source: string,
   context: EntryContext,
   literal: boolean,
+  kind: "stored" | "dedupe",
 ): PersistedIdentity {
   try {
-    return persistedIdentity(env, source, context, "stored", literal);
+    return persistedIdentity(env, source, context, kind, literal);
   } catch {
     // Leave unverifiable saved entries alone. They can be removed by exact stored spelling instead.
     return undefined;
@@ -1097,6 +1098,7 @@ function withoutPathMatches(
     return [
       {
         index,
+        stored,
         relative: isRelative?.(stored, literal),
         spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
         expands: expandsVariables(stored, literal),
@@ -1118,6 +1120,13 @@ function withoutPathMatches(
   // Preserve canonical alias removal unless it would erase both fixed and variable-based activations.
   if (new Set(matches.map(({ expands }) => expands)).size > 1) {
     matches = matches.filter(({ expands }) => expands === sourceExpands);
+  }
+  if (new Set(matches.filter(({ expands }) => expands).map(({ stored }) => stored)).size > 1) {
+    const exact = matches.filter(({ expands, stored }) => expands && stored === source);
+    if (exact.length === 0) {
+      throw new Error(`${source} matches multiple variable-based skills. Use the operands from skills active.`);
+    }
+    matches = exact;
   }
   const remove = new Set(matches.map(({ index }) => index));
   return enabled.filter((_, index) => !remove.has(index));
@@ -1181,6 +1190,13 @@ function updatePersistedSkillByIdentity(
     !adding &&
     stored === source &&
     !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal));
+  const canDeduplicate = (stored: string, literal: boolean): boolean => {
+    if (sourceExpands !== expandsVariables(stored, literal)) return false;
+    // Only the same variable spelling is a repeat, regardless of where other spellings point today.
+    if (sourceExpands) return stored === source;
+    // One spelling follows the checkout and requires trust; the other works independently of the checkout.
+    return checkoutRelative === undefined || isCheckoutRelativeSkill(env, stored, literal) === checkoutRelative;
+  };
   const matchingIdentity = (entry: unknown): { stored: string; identity: PersistedIdentity } | undefined => {
     const stored = sourceOf(entry);
     if (key === undefined || stored === undefined) return undefined;
@@ -1191,14 +1207,9 @@ function updatePersistedSkillByIdentity(
     // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
     if (typeof operand !== "object") return stored === key ? { stored, identity: key } : undefined;
     if (!looksLikePath(stored)) return undefined;
-    // A variable-based activation may point somewhere else at the next load, unlike a fixed spelling.
-    if (adding && sourceExpands !== expandsVariables(stored, literal)) return undefined;
-    // One spelling follows the checkout and requires trust; the other works independently of the checkout.
-    if (checkoutRelative !== undefined && isCheckoutRelativeSkill(env, stored, literal) !== checkoutRelative)
-      return undefined;
-    const identity = adding
-      ? persistedIdentity(env, stored, context, "dedupe", literal)
-      : storedIdentityForRemoval(env, stored, context, literal);
+    if (adding && !canDeduplicate(stored, literal)) return undefined;
+    if (adding && sourceExpands) return { stored, identity: operand };
+    const identity = comparableStoredIdentity(env, stored, context, literal, adding ? "dedupe" : "stored");
     return persistedKey(identity) === key ? { stored, identity } : undefined;
   };
   const match = (entry: unknown): PersistedMatch => {
@@ -1563,8 +1574,12 @@ function storedRemovalCommand(
 
 function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
   const literal = new Set(entries.map((entry) => entry.literal === true));
-  const expanding = new Set(entries.map((entry) => expandsVariables(entry.source, entry.literal === true)));
-  return literal.size > 1 || expanding.size > 1;
+  const expanding = entries.filter(({ source, literal }) => expandsVariables(source, literal === true));
+  return (
+    literal.size > 1 ||
+    (expanding.length > 0 && expanding.length < entries.length) ||
+    new Set(expanding.map(({ source }) => source)).size > 1
+  );
 }
 
 function entriesNeedingStoredRemoval(
