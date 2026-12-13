@@ -2294,14 +2294,22 @@ export type ActiveSkillPathsContext = {
  * most once per call: every caller resolves a whole entry list in one pass, so a longer-lived cache would only
  * need invalidating without ever being reused.
  */
+type ActiveSkillCandidate = { output: string; resolved: string };
+
 export async function resolveActiveSkillPaths(
   env: SkillEnvironment,
   context: ActiveSkillPathsContext,
 ): Promise<{ paths: string[]; diagnostics: SkillDiagnostic[] }> {
   const active = context.noSkills ? { paths: [], diagnostics: [] } : await resolvePersistedSkillPaths(env, context);
-  const paths = [...(context.cliEnabledSkills ?? []), ...active.paths];
-  for (const path of context.additionalSkillPaths ?? []) paths.push(context.resolveResourcePath(path));
-  return { paths: preferMarkdownAliasPaths(env, paths), diagnostics: active.diagnostics };
+  const candidates: ActiveSkillCandidate[] = [
+    ...(context.cliEnabledSkills ?? []).map((path) => ({ output: path, resolved: path })),
+    ...active.paths.map((path) => ({ output: path, resolved: path })),
+    ...(context.additionalSkillPaths ?? []).map((path) => ({
+      output: path,
+      resolved: context.resolveResourcePath(path),
+    })),
+  ];
+  return { paths: preferMarkdownAliasPaths(env, candidates), diagnostics: active.diagnostics };
 }
 
 async function resolvePersistedSkillPaths(
@@ -2375,8 +2383,8 @@ function activeEntryDiagnostic(
 }
 
 /** Avoid having Pi's canonical merge hide an eligible Markdown alias behind an unusable spelling. */
-function preferMarkdownAliasPaths(env: SkillEnvironment, paths: string[]): string[] {
-  if (!paths.some((path) => !path.endsWith(".md"))) return paths;
+function preferMarkdownAliasPaths(env: SkillEnvironment, candidates: ActiveSkillCandidate[]): string[] {
+  if (!candidates.some(({ resolved }) => !resolved.endsWith(".md"))) return candidates.map(({ output }) => output);
   const realPathOrSpelling = (path: string): string => {
     try {
       return env.fs.realpathSync(path);
@@ -2385,13 +2393,22 @@ function preferMarkdownAliasPaths(env: SkillEnvironment, paths: string[]): strin
       return path;
     }
   };
-  const markdownFiles = new Set(paths.filter((path) => isMarkdownFileSpelling(env, path)).map(realPathOrSpelling));
+  const markdownFiles = new Set(
+    candidates
+      .filter(({ resolved }) => isMarkdownFileSpelling(env, resolved))
+      .map(({ resolved }) => realPathOrSpelling(resolved)),
+  );
   // The input already passed trust checks. This changes neither saved entries nor other path precedence.
-  return markdownFiles.size === 0
-    ? paths
-    : paths.filter(
-        (path) => path.endsWith(".md") || !markdownFiles.has(realPathOrSpelling(path)) || env.fs.isDirectory(path),
-      );
+  return (
+    markdownFiles.size === 0
+      ? candidates
+      : candidates.filter(
+          ({ resolved }) =>
+            resolved.endsWith(".md") ||
+            !markdownFiles.has(realPathOrSpelling(resolved)) ||
+            env.fs.isDirectory(resolved),
+        )
+  ).map(({ output }) => output);
 }
 
 /** Relative repo paths follow the checkout and are usable only when that checkout is trusted. */

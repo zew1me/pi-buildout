@@ -5906,3 +5906,38 @@ test("interactive global removal keeps an alias with spaces tied to its stored s
   assert.deepEqual(calls.errors, []);
   assert.deepEqual(readStored(store, config).enabled, [other, plain]);
 });
+
+test("resolveActiveSkillPaths keeps surviving explicit operands raw so Pi normalizes them only once", async () => {
+  const cwd = "/work";
+  const dirWithSpace = "/tmp/review ";
+  const symlink = "/tmp/review";
+  const markdown = "/tmp/review.md";
+  const aliasTxt = "/tmp/alias.txt";
+  const { env } = createEnvironment({
+    files: { [dirWithSpace]: "", [symlink]: "", [markdown]: "", [aliasTxt]: "" },
+  });
+  env.fs.isDirectory = (path) => path === dirWithSpace;
+  env.fs.realpathSync = (path) => (path === symlink || path === aliasTxt ? markdown : path);
+  const resolveResourcePath = (/** @type {string} */ input) =>
+    input.startsWith("file://") ? posixPathFromUrl(input) : posix.resolve(cwd, input.trim());
+
+  // A trailing-space file URL stays raw so mergePaths decodes it once without trimming it into /tmp/review.
+  const kept = await resolveActiveSkillPaths(env, {
+    cwd,
+    agentDir: "/agent",
+    noSkills: true,
+    additionalSkillPaths: ["file:///tmp/review%20", "/tmp/review.md"],
+    resolveResourcePath,
+  });
+  assert.deepEqual(kept, { paths: ["file:///tmp/review%20", "/tmp/review.md"], diagnostics: [] });
+
+  // Competing non-Markdown explicit aliases are still filtered using their resolved targets while preserving raw spellings.
+  const preferred = await resolveActiveSkillPaths(env, {
+    cwd,
+    agentDir: "/agent",
+    noSkills: true,
+    additionalSkillPaths: ["../tmp/alias.txt", "../tmp/review.md"],
+    resolveResourcePath,
+  });
+  assert.deepEqual(preferred, { paths: ["../tmp/review.md"], diagnostics: [] });
+});
