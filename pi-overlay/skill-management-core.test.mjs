@@ -52,6 +52,12 @@ function checkoutRecord(root, gitDir) {
   return `false\ntrue\n${gitDir}\n--max-count=0\n${root}\n${gitDir}\n--max-count=1\n${root}\n`;
 }
 
+/** @param {string} scope @param {string} source @param {string} [mode] */
+function exactCliRow(scope, source, mode = "expanding") {
+  const command = `pi skills remove --${scope} --stored-${mode} -- '${source}'`;
+  return `  ${scope}: ${source} (POSIX shell: ${command}; PowerShell: ${command})`;
+}
+
 /**
  * Builds a fake {@link SkillEnvironment}. Nothing here touches the real filesystem or runs git, so the tests
  * stay deterministic and side-effect free.
@@ -1588,10 +1594,11 @@ test("a directory path is persisted relative to its base and resolves from any s
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/home/dev/app"].enabled, ["~/shared/gamma"]);
 });
 
-test("directory-relative persistence preserves a literal tilde and avoids expanding a variable twice", async () => {
+test("directory-relative persistence freezes literal tilde and dollar paths inside the base", async () => {
+  const variables = { SKILL_PATH: "/work/$LITERAL/skill", LITERAL: "different" };
   const { env, store } = createEnvironment({
-    files: { "/work": "", "/work/~/skill": "", "/work/$LITERAL/skill": "" },
-    variables: { SKILL_PATH: "/work/$LITERAL/skill", LITERAL: "different" },
+    files: { "/work": "", "/work/~/skill": "", "/work/$LITERAL/skill": "", "/work/different/skill": "" },
+    variables,
   });
   env.path.resolve = posix.resolve;
   const options = { cwd: "/work", agentDir: "/agent" };
@@ -1599,17 +1606,23 @@ test("directory-relative persistence preserves a literal tilde and avoids expand
     const result = await runSkillsCommand(env, ["add", source, "--directory"], options);
     assert.equal(result.exitCode, 0, result.lines.join("\n"));
   }
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["./~/skill", "$SKILL_PATH"]);
+  const literal = { source: "$LITERAL/skill", literal: true };
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["./~/skill", literal]);
+  variables.SKILL_PATH = "/work/different/skill";
   assert.deepEqual(await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path }), {
     paths: ["/work/~/skill", "/work/$LITERAL/skill"],
     diagnostics: [],
   });
-  const removed = await runSkillsCommand(env, ["remove", "$SKILL_PATH", "--directory"], options);
+  const removed = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-literal", "--", literal.source],
+    options,
+  );
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["./~/skill"]);
 });
 
-test("a generated relative spelling with an unset variable keeps the typed variable spelling", async () => {
+test("an unset variable in an in-base directory path is saved literally", async () => {
   const { env, store } = createEnvironment({
     files: { "/work": "", "/work/$LITERAL/skill": "" },
     variables: { SKILL_PATH: "/work/$LITERAL/skill" },
@@ -1620,7 +1633,9 @@ test("a generated relative spelling with an unset variable keeps the typed varia
     agentDir: "/agent",
   });
   assert.equal(result.exitCode, 0, result.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["$SKILL_PATH"]);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [
+    { source: "$LITERAL/skill", literal: true },
+  ]);
 });
 
 test("an alias does not turn into a generated home spelling with an unset variable", async () => {
@@ -1757,7 +1772,7 @@ test("persisted removal matches malformed file URLs by exact spelling only", asy
   assert.deepEqual(readStored(store, config), {});
 });
 
-test("a file URL keeps a literal variable encoded even when the variable is set only on a later load", async () => {
+test("an in-base file URL stays literal even when its decoded variable is set on a later load", async () => {
   const literal = "/work/$LITERAL/review";
   const expanded = "/work/other/review";
   const source = "file:///work/%24LITERAL/review";
@@ -1772,7 +1787,9 @@ test("a file URL keeps a literal variable encoded even when the variable is set 
     resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
   });
   assert.deepEqual(loaded, { paths: [literal], diagnostics: [] });
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [source]);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [
+    { source: "$LITERAL/review", literal: true },
+  ]);
   assert.equal((await runSkillsCommand(env, ["remove", expanded, "--directory"], options)).exitCode, 1);
   assert.equal((await runSkillsCommand(env, ["remove", source, "--directory"], options)).exitCode, 0);
 });
@@ -1791,7 +1808,9 @@ test("an explicit file URL remains usable for a persisted path with a literal va
   const options = { cwd: "/work", agentDir: "/agent" };
   const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
   assert.equal(added.exitCode, 0, added.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [source]);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, [
+    { source: "$LITERAL/review", literal: true },
+  ]);
   const loaded = await resolveActiveSkillPaths(env, {
     ...options,
     resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
@@ -3800,7 +3819,7 @@ test("active still lists other skills when a saved path disappears during URL fo
 });
 
 test("persisted absolute paths with whitespace are listed as operands that remove the same entry", async () => {
-  const [spaced, literal, plain] = ["/opt/team skills/review", "/opt/$UNSET/review notes", "/opt/plain/review"];
+  const [spaced, literal, plain] = ["/opt/team skills/review", "/opt/review notes", "/opt/plain/review"];
   const { env, store } = createEnvironment({
     files: {
       "/work": "",
@@ -3823,7 +3842,7 @@ test("persisted absolute paths with whitespace are listed as operands that remov
   assert.deepEqual(lines, [
     "  global: file:///opt/team%20skills/review",
     `  global: ${plain}`,
-    "  directory: file:///opt/%24UNSET/review%20notes",
+    "  directory: file:///opt/review%20notes",
   ]);
   for (const line of [lines[0], lines[2]]) {
     const [scope, operand] = (line ?? "").trim().split(": ");
@@ -4572,9 +4591,12 @@ test("ambiguous literal and expanding directory entries have distinct listed rem
   assert.deepEqual(listed.lines, [
     "Active skills:",
     "  directory: file:///work/%24TAG/review",
-    "  directory: file:///opt/review",
+    exactCliRow("directory", source),
   ]);
-  assert.equal((await remove("file:///opt/review")).exitCode, 0);
+  assert.equal(
+    (await runSkillsCommand(env, ["remove", "--directory", "--stored-expanding", "--", source], options)).exitCode,
+    0,
+  );
   assert.deepEqual(stored(), [literal]);
   assert.equal((await remove("file:///work/%24TAG/review")).exitCode, 0);
   assert.equal(stored(), undefined);
@@ -4599,23 +4621,30 @@ test("a repository literal activation persists beside an expanding entry while t
   }
 });
 
-test("an expanding directory activation persists beside an existing literal activation", async () => {
+test("a portable directory activation outside the base coexists with a literal-dollar activation", async () => {
   const config = "/agent/directory-skills.json";
+  const fixed = "/opt/$TAG/review";
+  const portable = "$ROOT/review";
+  const variables = { ROOT: "/opt/$TAG", TAG: "blue" };
   const { env, store } = createEnvironment({
-    files: { "/work": "", "/work/$TAG/review": "", "/work/blue/review": "" },
-    variables: { ROOT: "/work/$TAG" },
+    files: { "/work": "", [fixed]: "", "/opt/blue/review": "" },
+    variables,
   });
   env.path = posix;
-  env.resolvePath = (input, cwd) => posix.resolve(cwd, input);
+  env.resolvePath = (path, cwd) => (path.startsWith("file://") ? posixPathFromUrl(path) : posix.resolve(cwd, path));
   const options = { cwd: "/work", agentDir: "/agent" };
-  for (const source of ["./$TAG/review", "$ROOT/review", "$ROOT/review"]) {
+  const url = "file:///opt/%24TAG/review";
+  for (const source of [url, portable, portable]) {
     const result = await runSkillsCommand(env, ["add", source, "--directory"], options);
     assert.equal(result.exitCode, 0, result.lines.join("\n"));
   }
-  assert.deepEqual(readStored(store, config)["/work"].enabled, [
-    { source: "$TAG/review", literal: true },
-    "$ROOT/review",
-  ]);
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [url, portable]);
+  variables.ROOT = "/opt/blue";
+  const active = await resolveActiveSkillPaths(env, {
+    ...options,
+    resolveResourcePath: (path) => env.resolvePath(path, options.cwd, { trim: true }),
+  });
+  assert.deepEqual(active.paths, [fixed, "/opt/blue/review"]);
 });
 
 test("fixed and variable directory activations persist in either insertion order", async () => {
@@ -4682,11 +4711,7 @@ for (const scope of /** @type {const} */ (["global", "directory", "repo"])) {
     variables.ALT = "/opt";
     const listed = await run(["active"]);
     for (const source of sources) {
-      assert.ok(
-        listed.lines.includes(
-          `  ${scope}: ${source} (remove with: pi skills remove --${scope} --stored-expanding -- '${source}')`,
-        ),
-      );
+      assert.ok(listed.lines.includes(exactCliRow(scope, source)));
     }
     const ambiguous = await runSkillsCommand(env, ["remove", alias, `--${scope}`], options);
     assert.equal(ambiguous.exitCode, 1);
@@ -4730,11 +4755,7 @@ for (const scope of /** @type {const} */ (["global", "directory", "repo"])) {
       assert.deepEqual(saved(), [fixed, portable]);
       const listed = await run(["active"]);
       for (const source of [fixed, portable]) {
-        assert.ok(
-          listed.lines.includes(
-            `  ${scope}: ${source} (remove with: pi skills remove --${scope} --stored-expanding -- '${source}')`,
-          ),
-        );
+        assert.ok(listed.lines.includes(exactCliRow(scope, source)));
       }
       await run(["remove", operand, `--${scope}`]);
       assert.deepEqual(saved(), [remaining]);
@@ -4845,10 +4866,7 @@ test("active lists other rows and offers exact removal when canonicalization fai
   const options = { cwd: "/work", agentDir: "/agent" };
   const active = await runSkillsCommand(env, ["active"], options);
   assert.equal(active.exitCode, 0);
-  assert.deepEqual(active.lines.slice(-2), [
-    `  global: ${blocked} (remove with: pi skills remove --global --stored-expanding -- '${blocked}')`,
-    "  global: catalog",
-  ]);
+  assert.deepEqual(active.lines.slice(-2), [exactCliRow("global", blocked), "  global: catalog"]);
   const removedCatalog = await runSkillsCommand(env, ["remove", "catalog", "--global"], options);
   assert.equal(removedCatalog.exitCode, 0, removedCatalog.lines.join("\n"));
   assert.deepEqual(readStored(store, config).enabled, [literal, blocked]);
@@ -4979,12 +4997,11 @@ test("active lists exact selectors when both stored modes currently name the sam
   });
   env.path = posix;
   const options = { cwd: "/work", agentDir: "/agent" };
-  const command = (/** @type {string} */ mode) => `pi skills remove --global --stored-${mode} -- '${source}'`;
   const active = await runSkillsCommand(env, ["active"], options);
   assert.deepEqual(active.lines, [
     "Active skills:",
-    `  global: ${source} (remove with: ${command("literal")})`,
-    `  global: ${source} (remove with: ${command("expanding")})`,
+    exactCliRow("global", source, "literal"),
+    exactCliRow("global", source),
   ]);
   for (const [mode, remaining] of [
     ["literal", source],
@@ -4995,4 +5012,78 @@ test("active lists exact selectors when both stored modes currently name the sam
     assert.equal(result.exitCode, 0, result.lines.join("\n"));
     assert.deepEqual(readStored(store, config).enabled, [remaining]);
   }
+});
+
+test("active warns about malformed directory configuration without hiding other scopes", async () => {
+  const config = "/agent/directory-skills.json";
+  const invalid = '{"/work":';
+  const { env, store } = createEnvironment({
+    files: {
+      [config]: invalid,
+      "/agent/skills.json": JSON.stringify({ enabled: ["global-skill"] }),
+      "/agent/repo-skills.json": JSON.stringify({ "github.com:team/app": { enabled: ["repo-skill"] } }),
+      "/work/review": "",
+    },
+  });
+  withCheckouts(env, { "/work": "/work" });
+  const options = { cwd: "/work", agentDir: "/agent" };
+  for (const allowSession of [false, true]) {
+    const listed = await runSkillsCommand(env, ["active"], { ...options, allowSession });
+    assert.equal(listed.exitCode, 0);
+    assert.deepEqual(listed.lines.slice(0, -1), ["Active skills:", "  global: global-skill", "  repo: repo-skill"]);
+    assert.match(listed.lines.at(-1) ?? "", /Ignoring skill configuration:.*directory-skills\.json/);
+  }
+  for (const action of ["add", "remove"]) {
+    const changed = await runSkillsCommand(env, [action, "./review", "--directory"], options);
+    assert.equal(changed.exitCode, 1);
+    assert.match(firstLine(changed), /directory-skills\.json/);
+    assert.equal(store.get(config), invalid);
+  }
+});
+
+test("directory exact removal survives swapped variables and quotes apostrophes for each shell", async () => {
+  const first = "${LEFT}/owner's/it’s/SKILL.md";
+  const second = "$RIGHT/owner's/it’s/SKILL.md";
+  const fixed = "fixed/SKILL.md";
+  const variables = { LEFT: "left", RIGHT: "right" };
+  const config = "/agent/directory-skills.json";
+  const { env, store } = createEnvironment({
+    variables,
+    files: {
+      "/work": "",
+      "/work/left/owner's/it’s/SKILL.md": "",
+      "/work/right/owner's/it’s/SKILL.md": "",
+      "/work/fixed/SKILL.md": "",
+      [config]: JSON.stringify({ "/work": { enabled: [first, second, fixed] } }),
+    },
+  });
+  env.path = posix;
+  const options = { cwd: "/work", agentDir: "/agent" };
+  const active = await runSkillsCommand(env, ["active"], options);
+  const command = "pi skills remove --directory --stored-expanding --";
+  const posixCommand = `${command} '\${LEFT}/owner'"'"'s/it’s/SKILL.md'`;
+  const powerShellCommand = `${command} '\${LEFT}/owner''s/it’’s/SKILL.md'`;
+  assert.equal(active.exitCode, 0);
+  assert.equal(
+    active.lines[1],
+    `  directory: ${first} (POSIX shell: ${posixCommand}; PowerShell: ${powerShellCommand})`,
+  );
+  assert.match(active.lines[2] ?? "", /--stored-expanding/);
+  assert.equal(active.lines[3], "  directory: /work/fixed/SKILL.md");
+  // Ask a real POSIX shell to parse the printed command, with a harmless function in place of Pi.
+  if (process.platform !== "win32") {
+    const output = execFileSync("sh", ["-c", `pi() { printf '%s\\n' "$@"; }; ${posixCommand}`], { encoding: "utf8" });
+    assert.deepEqual(output.trimEnd().split("\n"), [
+      "skills",
+      "remove",
+      "--directory",
+      "--stored-expanding",
+      "--",
+      first,
+    ]);
+  }
+  [variables.LEFT, variables.RIGHT] = [variables.RIGHT, variables.LEFT];
+  const removed = await runSkillsCommand(env, ["remove", "--directory", "--stored-expanding", "--", first], options);
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["/work"].enabled, [second, fixed]);
 });

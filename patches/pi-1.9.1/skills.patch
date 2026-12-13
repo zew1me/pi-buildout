@@ -98,10 +98,10 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..543aeb8
+index 0000000..6e0f3c0
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,1858 @@
+@@ -0,0 +1,1857 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -699,7 +699,7 @@ index 0000000..543aeb8
 +    const rootRelative = context.root === undefined ? undefined : relativeForm(context.root);
 +    const typed = source.trim();
 +    const portable = isPortableSpelling(env, typed);
-+    const relative = persistedRelativeForm(env, rootRelative, typed, portable, context.scope === "repo");
++    const relative = persistedRelativeForm(env, rootRelative, context.scope === "repo");
 +    if (relative !== undefined)
 +        return relative;
 +    if (portable)
@@ -717,20 +717,13 @@ index 0000000..543aeb8
 +        throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
 +    return literalPath(fallback);
 +}
-+function persistedRelativeForm(env, relative, typed, portable, repo) {
++function persistedRelativeForm(env, relative, repo) {
 +    if (relative === "")
 +        return ".";
 +    if (relative?.trimEnd() !== relative || relative === undefined)
 +        return undefined;
 +    const needsPrefix = repo || !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
-+    const path = needsPrefix ? `./${relative}` : relative;
-+    if (path.search(environmentVariableReference) === -1)
-+        return path;
-+    if (repo)
-+        return literalPath(path);
-+    if (portable)
-+        return typed;
-+    return isFileUrl(typed) ? undefined : literalPath(path);
++    return literalPath(needsPrefix ? `./${relative}` : relative);
 +}
 +/** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
 +const directoryVariables = new Set(["PWD", "OLDPWD"]);
@@ -1103,17 +1096,18 @@ index 0000000..543aeb8
 +    return readActiveSkillEntries(env, options).entries;
 +}
 +/**
-+ * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
-+ * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
++ * `strictDirectory` defaults to `strict`. Listing passes `false` so directory configuration and Git
++ * discovery failures are reported through `onWarn` while the other scopes still list.
++ * Mutations use their own strict reads.
 + */
 +function readActiveSkillEntries(env, { cwd, agentDir, strict = false, onWarn }, strictDirectory = strict) {
 +    const entries = [];
-+    const safeRead = (path) => {
++    const safeRead = (path, strictRead = strict) => {
 +        try {
 +            return readJson(env, path);
 +        }
 +        catch (error) {
-+            if (strict)
++            if (strictRead)
 +                throw error;
 +            onWarn?.(`Ignoring skill configuration: ${error instanceof Error ? error.message : String(error)}`);
 +            return {};
@@ -1131,7 +1125,7 @@ index 0000000..543aeb8
 +        }
 +    };
 +    append("global", safeRead(env.path.join(agentDir, "skills.json")));
-+    const directoryConfig = safeRead(env.path.join(agentDir, "directory-skills.json"));
++    const directoryConfig = safeRead(env.path.join(agentDir, "directory-skills.json"), strictDirectory);
 +    const needsDirectoryKey = Object.keys(directoryConfig).length > 0;
 +    // One checkout lookup selects the repository bucket, keys the directory bucket and supplies the base for
 +    // relative repository entries, so a checkout that appears or changes in between cannot pair one checkout's
@@ -1309,8 +1303,12 @@ index 0000000..543aeb8
 +        return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
 +    }
 +    const selector = literal ? "--stored-literal" : "--stored-expanding";
-+    const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
-+    return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
++    const command = `${surface} remove --${scope} ${selector} --`;
++    if (interactive)
++        return `${source} (remove with: ${command} ${source})`;
++    const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
++    const powershell = `'${source.replace(/['‘’]/g, "$&$&")}'`;
++    return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
 +}
 +function hasDistinctPathModes(entries) {
 +    const literal = new Set(entries.map((entry) => entry.literal === true));
@@ -1326,7 +1324,8 @@ index 0000000..543aeb8
 +    // A canonical-path operand does not reliably identify which stored spelling to remove in a mixed group.
 +    // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
 +    const pathGroups = new Map();
-+    const exact = new Set();
++    // A rebased directory operand can name a different activation after variables change.
++    const exact = new Set(entries.filter(({ scope, source, literal }) => scope === "directory" && expandsVariables(source, literal === true)));
 +    for (const entry of entries) {
 +        const { scope, source, literal } = entry;
 +        if (!scopesWithVariants.has(scope))

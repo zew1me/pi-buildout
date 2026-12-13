@@ -819,7 +819,7 @@ function persistedForm(
   const rootRelative = context.root === undefined ? undefined : relativeForm(context.root);
   const typed = source.trim();
   const portable = isPortableSpelling(env, typed);
-  const relative = persistedRelativeForm(env, rootRelative, typed, portable, context.scope === "repo");
+  const relative = persistedRelativeForm(env, rootRelative, context.scope === "repo");
   if (relative !== undefined) return relative;
   if (portable) return typed;
   const home = relativeForm(env.homedir());
@@ -841,18 +841,12 @@ function persistedForm(
 function persistedRelativeForm(
   env: SkillEnvironment,
   relative: string | undefined,
-  typed: string,
-  portable: boolean,
   repo: boolean,
 ): PersistedSkillSource | undefined {
   if (relative === "") return ".";
   if (relative?.trimEnd() !== relative || relative === undefined) return undefined;
   const needsPrefix = repo || !looksLikePath(relative) || isAnchoredPath(env, relative) || /^\s/.test(relative);
-  const path = needsPrefix ? `./${relative}` : relative;
-  if (path.search(environmentVariableReference) === -1) return path;
-  if (repo) return literalPath(path);
-  if (portable) return typed;
-  return isFileUrl(typed) ? undefined : literalPath(path);
+  return literalPath(needsPrefix ? `./${relative}` : relative);
 }
 
 /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
@@ -1314,8 +1308,9 @@ export function getActiveSkillEntries(env: SkillEnvironment, options: ActiveSkil
 }
 
 /**
- * `strictDirectory` defaults to `strict`. Listing passes `false` so a Git discovery failure is reported through
- * `onWarn` while the other scopes still list; only mutations need strict discovery to avoid a fallback bucket.
+ * `strictDirectory` defaults to `strict`. Listing passes `false` so directory configuration and Git
+ * discovery failures are reported through `onWarn` while the other scopes still list.
+ * Mutations use their own strict reads.
  */
 function readActiveSkillEntries(
   env: SkillEnvironment,
@@ -1328,11 +1323,11 @@ function readActiveSkillEntries(
   repoRoot: string | undefined;
 } {
   const entries: ActiveSkillEntry[] = [];
-  const safeRead = (path: string): JsonRecord => {
+  const safeRead = (path: string, strictRead = strict): JsonRecord => {
     try {
       return readJson(env, path);
     } catch (error) {
-      if (strict) throw error;
+      if (strictRead) throw error;
       onWarn?.(`Ignoring skill configuration: ${error instanceof Error ? error.message : String(error)}`);
       return {};
     }
@@ -1347,7 +1342,7 @@ function readActiveSkillEntries(
     }
   };
   append("global", safeRead(env.path.join(agentDir, "skills.json")));
-  const directoryConfig = safeRead(env.path.join(agentDir, "directory-skills.json"));
+  const directoryConfig = safeRead(env.path.join(agentDir, "directory-skills.json"), strictDirectory);
   const needsDirectoryKey = Object.keys(directoryConfig).length > 0;
 
   // One checkout lookup selects the repository bucket, keys the directory bucket and supplies the base for
@@ -1568,8 +1563,11 @@ function storedRemovalCommand(
     return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
   }
   const selector: StoredSelector = literal ? "--stored-literal" : "--stored-expanding";
-  const operand = interactive ? source : `'${source.replaceAll("'", "'\"'\"'")}'`;
-  return `${source} (remove with: ${surface} remove --${scope} ${selector} -- ${operand})`;
+  const command = `${surface} remove --${scope} ${selector} --`;
+  if (interactive) return `${source} (remove with: ${command} ${source})`;
+  const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
+  const powershell = `'${source.replace(/['‘’]/g, "$&$&")}'`;
+  return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
 }
 
 function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
@@ -1596,7 +1594,10 @@ function entriesNeedingStoredRemoval(
   // A canonical-path operand does not reliably identify which stored spelling to remove in a mixed group.
   // Separate repository trust classes: ordinary removal already distinguishes those by spelling.
   const pathGroups = new Map<string, ActiveSkillEntry[]>();
-  const exact = new Set<ActiveSkillEntry>();
+  // A rebased directory operand can name a different activation after variables change.
+  const exact = new Set(
+    entries.filter(({ scope, source, literal }) => scope === "directory" && expandsVariables(source, literal === true)),
+  );
   for (const entry of entries) {
     const { scope, source, literal } = entry;
     if (!scopesWithVariants.has(scope)) continue;

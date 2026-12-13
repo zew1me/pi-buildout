@@ -474,6 +474,12 @@ when they point to the same file. The overlay skips unverifiable saved rows duri
 variable spellings, and makes ambiguous removal fail safely. The review informed behavior and tests only; no code was
 copied.
 
+[CodeRabbit's review of `c759abc`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6318358011)
+identified shell-specific quoting, in-base literal-dollar directory persistence, malformed directory configuration
+hiding other scopes, and path-based removal hints changing meaning when variables change. The overlay uses labeled shell
+commands, stores in-base literal paths relative to the base, warns without hiding other scopes, and prints exact
+selectors for expanding directory entries. The review informed behavior and tests only; no code was copied.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

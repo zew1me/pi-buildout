@@ -12,10 +12,11 @@ Repository and directory scopes require Git 2.20 or newer; older Git is unsuppor
 output.
 
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
-selected safely by path, `active` prints an exact stored-entry removal command. For example,
-`/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record. Use `--stored-expanding` to
-select the same saved spelling as an expanding record. These selectors are only for persisted scopes and do not resolve
-or expand the operand. For `pi skills` in a shell, quote the saved spelling to prevent shell expansion.
+selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
+removal command. For example, `/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record.
+Use `--stored-expanding` to select the same saved spelling as an expanding record. These selectors are only for
+persisted scopes and do not resolve or expand the operand. The CLI lists separate POSIX shell and PowerShell forms to
+keep the saved spelling intact.
 
 ## Layout
 
