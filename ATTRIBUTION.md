@@ -502,6 +502,12 @@ discovery from absence, keeps anchored legacy entries but refuses ambiguous rela
 names, rechecks canonical identity under the directory lock, and avoids broad alias removal. The review informed
 behavior and tests; no review code or automated fixes were copied. No license was declared in the review.
 
+[CodeRabbit's full review of `420a9cb6`](https://github.com/zew1me/pi-buildout/pull/91#pullrequestreview-6319550578)
+identified dash-prefixed remote names, ambiguity between remote and legacy-local keys, anchored variable entries in bare
+repos, directory aliases and case-sensitive target checks, exact global removal operands, and fixture assumptions. The
+review informed compatibility behavior and regression tests; no review code or automated fixes were copied. No license
+was declared in the review.
+
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
 `/cygdrive/c/work`) re-expresses the pattern matched by `normalizeWindowsShellPath` in Pi's MIT-licensed

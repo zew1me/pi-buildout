@@ -15,7 +15,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { devNull, homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -313,7 +313,13 @@ async function addSkillsConcurrently(patchedPackage, sources, scope, options) {
 test(`pi ${version}: the patched catalog resolves fixed, package, and settings skills with trust and precedence`, async () => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-catalog-"));
+  // Git separates discovery ceilings on the platform's path-list delimiter.
+  const tempBase = await realpath(tmpdir());
+  const fixtureBase = tempBase.includes(delimiter)
+    ? await realpath(process.platform === "win32" ? homedir() : "/tmp")
+    : tempBase;
+  assert.ok(!fixtureBase.includes(delimiter), `Git cannot use ${fixtureBase} as a single discovery ceiling`);
+  const temporaryRoot = await mkdtemp(join(fixtureBase, "pi-skills-catalog-"));
   const patchedPackage = join(temporaryRoot, "package");
   const fixtureRoot = join(temporaryRoot, "fixtures");
   const cwd = join(fixtureRoot, "project");
@@ -916,7 +922,10 @@ case " $* " in
       printf 'strict failed\\n' >> "$PI_TEST_GIT_LOG"
       exit 42
     fi
-    printf 'read succeeded\\n' >> "$PI_TEST_GIT_LOG"
+    PATH=$PI_TEST_REAL_PATH git "$@"
+    status=$?
+    printf 'read exited %s\\n' "$status" >> "$PI_TEST_GIT_LOG"
+    exit "$status"
     ;;
 esac
 PATH=$PI_TEST_REAL_PATH
@@ -946,7 +955,7 @@ exec git "$@"
         GIT_TRACE_SETUP: "",
       };
       assert.deepEqual(await rpc(rpcArgs, env), [], "failed startup checkout probes must not imply trust");
-      assert.match(await readFile(gitLog, "utf8"), /strict failed[\s\S]*read succeeded/u);
+      assert.match(await readFile(gitLog, "utf8"), /strict failed[\s\S]*read exited 0/u);
       assert.deepEqual(await rpc([...rpcArgs, "--approve"], env), ["skill:repo"], "explicit trust still applies");
     }
     // However the host reached its decision, including implicit trust, a trusted project loads the entry.

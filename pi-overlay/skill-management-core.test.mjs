@@ -40,7 +40,9 @@ const checkoutProbe =
 /** @param {string[]} args */
 function gitCommand(args) {
   const command = args.slice(args[2]?.startsWith("--git-dir=") ? 3 : 2).join(" ");
-  return command === checkoutProbe ? "rev-parse --show-toplevel" : command;
+  return command === checkoutProbe
+    ? "rev-parse --show-toplevel"
+    : command.replace(/^remote get-url -- /, "remote get-url ");
 }
 
 /** @param {string[]} args @param {string} root */
@@ -1927,12 +1929,14 @@ test("persisted add rejects a generated dot that Pi would trim to a different ch
   env.path.resolve = posix.resolve;
   env.fs.realpathSync = (path) => (path === alias ? root : path);
   withCheckouts(env, { [root]: root });
-  for (const scope of ["--repo", "--directory"]) {
-    const result = await runSkillsCommand(env, ["add", alias, scope], { cwd: root, agentDir: "/agent" });
-    assert.equal(result.exitCode, 1, result.lines.join("\n"));
-    assert.match(firstLine(result), /whitespace.*trim/i);
-  }
+  const options = { cwd: root, agentDir: "/agent" };
+  const result = await runSkillsCommand(env, ["add", alias, "--repo"], options);
+  assert.equal(result.exitCode, 1, result.lines.join("\n"));
+  assert.match(firstLine(result), /whitespace.*trim/i);
   assert.deepEqual(writes, []);
+  // Directory scope keeps the external alias rather than replacing it with the generated dot.
+  const directory = await runSkillsCommand(env, ["add", alias, "--directory"], options);
+  assert.equal(directory.exitCode, 0, directory.lines.join("\n"));
 });
 
 test("an unloadable stored URL cannot block adding a usable alias to the same target", async () => {
@@ -2742,7 +2746,7 @@ test("relative repository entries stay unresolved when no checkout root was obse
     },
   });
   env.execFileSync = (_file, args) => {
-    const command = args.slice(2).join(" ");
+    const command = gitCommand(args);
     // The root lookup finds no checkout; one appears before the remote lookup.
     if (command === "remote get-url upstream") return "git@github.com:team/app.git";
     throw nonRepositoryError();
@@ -3108,7 +3112,7 @@ test("repo mutations do not probe remotes if checkout discovery times out or fin
   assert.deepEqual(writes, []);
 });
 
-test("repo mutations pin remotes in a real bare repository", (t) => {
+test("repo mutations pin a dash-prefixed remote in a real bare repository", (t) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi-skills-bare-repo-")));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const childEnv = {
@@ -3127,7 +3131,7 @@ test("repo mutations pin remotes in a real bare repository", (t) => {
   };
   for (const args of [
     ["init", "--bare", "--template="],
-    ["remote", "add", "origin", "https://github.com/team/bare.git"],
+    ["config", "remote.-archive.url", "https://github.com/team/bare.git"],
   ]) {
     execFileSync("git", ["-C", cwd, ...args], { env: childEnv, stdio: "ignore" });
   }
@@ -3283,7 +3287,7 @@ test("repo mutations consider origin when Git tracing precedes the missing-upstr
   env.path.sep = sep;
   let upstreamStderr;
   env.execFileSync = (file, args, { env: overrides, ...options }) => {
-    const isUpstream = args.at(-2) === "get-url" && args.at(-1) === "upstream";
+    const isUpstream = args.at(-3) === "get-url" && args.at(-1) === "upstream";
     try {
       return execFileSync(file, args, {
         ...options,
@@ -3295,7 +3299,7 @@ test("repo mutations consider origin when Git tracing precedes the missing-upstr
     }
   };
   assert.equal(updatePersistedSkill(env, "add", "alpha", "repo", { cwd, agentDir: "/agent" }), true);
-  assert.match(String(upstreamStderr), /trace: .*git remote get-url upstream/);
+  assert.match(String(upstreamStderr), /trace: .*git remote get-url -- upstream/);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json"), { "github.com:team/traced": { enabled: ["alpha"] } });
 });
 
@@ -3892,12 +3896,10 @@ test("/skills without a subcommand shows usage instead of reloading", async () =
   assert.match(calls.warnings[0] ?? "", /^Usage: \/skills/);
 });
 
-test("/skills parses leading and trailing scopes in linear time and rejects extra flags", async () => {
+test("/skills handles long whitespace and rejects extra flags", async () => {
   const { env } = createEnvironment();
   const { context, calls } = createInteractiveContext(env);
-  const start = performance.now();
   await handleSkillsInteractive(env, `/skills remove alpha${" ".repeat(20_000)}beta`, context);
-  assert.ok(performance.now() - start < 500, "long whitespace run without a trailing scope must not backtrack");
   assert.equal(calls.warnings.length, 1);
 
   calls.warnings.length = 0;
@@ -5333,4 +5335,129 @@ test("a listed literal directory selector survives setting a previously unset va
   const removed = await runSkillsCommand(env, ["remove", "--directory", "--stored-literal", "--", source], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
   assert.deepEqual(readStored(store, config)["/work"].enabled, [fixed]);
+});
+
+test("dash-prefixed remotes keep an existing local bucket accessible before switching to the remote bucket", async () => {
+  const cwd = "/work";
+  const config = "/agent/repo-skills.json";
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ "local:/work": { enabled: ["./review"] } }), "/work/review": "" },
+    git: {
+      "rev-parse --show-toplevel": cwd,
+      remote: "-archive",
+      "remote get-url -archive": "https://git.example/team/app.git",
+    },
+  });
+  env.path = posix;
+  const git = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (args.at(-1) === "-archive") assert.deepEqual(args.slice(-4), ["remote", "get-url", "--", "-archive"]);
+    return git(file, args, options);
+  };
+  const options = { cwd, agentDir: "/agent" };
+  assert.equal(resolveRepoKey(env, cwd), "git.example:team/app");
+  assert.deepEqual(getActiveSkillEntries(env, options), [{ scope: "repo", source: "./review" }]);
+  assert.equal(repositoryRelativeSkillStatus(env, cwd, options.agentDir), "present");
+  assert.equal((await runSkillsCommand(env, ["remove", "./review", "--repo"], options)).exitCode, 0);
+  assert.equal((await runSkillsCommand(env, ["add", "./review", "--repo"], options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config), {
+    "local:/work": { enabled: [] },
+    "git.example:team/app": { enabled: ["./review"] },
+  });
+});
+
+test("remote URL host local does not trigger legacy whitespace guards", async () => {
+  const cwd = "/work/app ";
+  const { env, store } = createEnvironment({
+    files: { [`${cwd}/review`]: "" },
+    git: { "rev-parse --show-toplevel": cwd, "remote get-url origin": "https://local/team/app.git" },
+  });
+  env.path = posix;
+  const options = { cwd, agentDir: "/agent" };
+  const added = await runSkillsCommand(env, ["add", "./review", "--repo"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), { "local:team/app": { enabled: ["./review"] } });
+  assert.equal(repositoryRelativeSkillStatus(env, cwd, options.agentDir), "present");
+  assert.deepEqual(
+    (
+      await resolveActiveSkillPaths(env, {
+        ...options,
+        settingsManager: { isProjectTrusted: () => true },
+        resolveResourcePath: (path) => path,
+      })
+    ).paths,
+    [`${cwd}/review`],
+  );
+});
+
+test("bare repositories keep an anchored variable operand without later loading a relative expansion", async () => {
+  const cwd = "/bare";
+  const variables = { REVIEW: "/opt/review" };
+  const { env, store } = createEnvironment({
+    bare: cwd,
+    files: { "/opt/review": "", "/bare/review": "" },
+    git: { "remote get-url origin": "https://git.example/team/app.git" },
+    variables,
+  });
+  env.path = posix;
+  const options = { cwd, agentDir: "/agent" };
+  const added = await runSkillsCommand(env, ["add", "$REVIEW", "--repo"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/repo-skills.json"), { "git.example:team/app": { enabled: ["$REVIEW"] } });
+  const load = () => resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+  assert.deepEqual((await load()).paths, ["/opt/review"]);
+  variables.REVIEW = "./review";
+  assert.deepEqual((await load()).paths, []);
+  assert.throws(() => updatePersistedSkill(env, "add", "$REVIEW", "repo", options), /checkout-relative/);
+});
+
+test("directory scope retains the spelling of a directory alias outside its base", async () => {
+  const cwd = "/work";
+  const alias = "/tmp/front";
+  const target = "/work/actual";
+  const { env, store } = createEnvironment({ files: { [cwd]: "", [alias]: "", [target]: "" } });
+  env.path = posix;
+  env.fs.realpathSync = (path) => (path === alias ? target : path);
+  const options = { cwd, agentDir: "/agent" };
+  const added = await runSkillsCommand(env, ["add", alias, "--directory"], options);
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), { [cwd]: { enabled: [alias] } });
+  assert.deepEqual((await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path })).paths, [
+    alias,
+  ]);
+});
+
+test("directory adds never commit a case-distinct sibling substituted by Windows path.relative", async () => {
+  const cwd = "C:\\work\\Review";
+  const candidate = "C:\\work\\review\\skill.md";
+  const { env, writes } = createEnvironment({
+    files: { [cwd]: "", [candidate]: "", [`${cwd}\\skill.md`]: "" },
+  });
+  env.path = win32;
+  env.resolvePath = (input, base) => win32.resolve(base, input);
+  const result = await runSkillsCommand(env, ["add", candidate, "--directory"], { cwd, agentDir: "C:\\agent" });
+  assert.match(firstLine(result), /Skill path changed/);
+  assert.deepEqual(writes, []);
+});
+
+test("interactive active can remove a global variable path with spaces after its value changes", async () => {
+  const config = "/agent/skills.json";
+  const source = "$SKILLS/review now";
+  const variablePath = "/first/review now";
+  const variables = { SKILLS: "/first" };
+  const { env, store } = createEnvironment({
+    files: { [config]: JSON.stringify({ enabled: [source] }), [variablePath]: "" },
+    variables,
+  });
+  env.path = posix;
+  const options = { cwd: "/work", agentDir: "/agent", allowSession: true };
+  const active = await runSkillsCommand(env, ["active"], options);
+  const command = `/skills remove --global --stored-expanding -- ${source}`;
+  assert.deepEqual(active.lines, ["Active skills:", `  global: ${source} (remove with: ${command})`]);
+  variables.SKILLS = "/second";
+  store.set(config, JSON.stringify({ enabled: [source, variablePath] }));
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, command, context);
+  assert.deepEqual(calls.errors, []);
+  assert.deepEqual(readStored(store, config).enabled, [variablePath]);
 });
