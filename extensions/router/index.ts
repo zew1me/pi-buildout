@@ -802,9 +802,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
   });
 
-  pi.on("agent_end", (event, ctx) => {
-    // An aborted run can discard queued input without routing it.
+  pi.on("agent_settled", () => {
+    // A queued follow-up can start another run after agent_end, before the session settles.
     steerPending = false;
+  });
+
+  pi.on("agent_end", (event, ctx) => {
     // Every response counts against its provider's quota, whichever model the user selected.
     const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {
