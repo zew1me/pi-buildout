@@ -417,15 +417,22 @@ test("a whitespace checkout never writes or resolves relative entries in its sib
   const spaced = `${plain} `;
   const config = "/agent/repo-skills.json";
   const { env, store, writes } = createEnvironment({
-    files: { [`${plain}/review.md`]: "", [`${spaced}/review.md`]: "", "/opt/anchored.md": "" },
+    files: { [spaced]: "", [`${plain}/review.md`]: "", [`${spaced}/review.md`]: "", "/opt/anchored.md": "" },
   });
   env.path.resolve = posix.resolve;
   const git = env.execFileSync;
   env.execFileSync = (file, args, options) =>
     args.includes("--show-toplevel") ? checkoutOutput(args, args[1] ?? "") : git(file, args, options);
-  const cmd = (/** @type {string} */ cwd) =>
-    runSkillsCommand(env, ["add", "./review.md", "--repo"], { cwd, agentDir: "/agent" });
-  assert.match(firstLine(await cmd(spaced)), /unambiguous checkout root/);
+  const cmd = (/** @type {string} */ cwd, source = "./review.md") =>
+    runSkillsCommand(env, ["add", source, "--repo"], { cwd, agentDir: "/agent" });
+  for (const source of ["./review.md", `${spaced}/review.md`]) {
+    const rejected = await cmd(spaced, source);
+    assert.equal(rejected.exitCode, 1);
+    assert.match(
+      firstLine(rejected),
+      /unambiguous checkout root; use --directory for a directory-local activation\.$/u,
+    );
+  }
   assert.deepEqual(writes, []);
   assert.equal((await cmd(plain)).exitCode, 0);
   assert.equal(updatePersistedSkill(env, "add", "/opt/anchored.md", "repo", { cwd: spaced, agentDir: "/agent" }), true);
@@ -441,6 +448,13 @@ test("a whitespace checkout never writes or resolves relative entries in its sib
     ).paths;
   assert.deepEqual(await load(plain), [`${plain}/review.md`, "/opt/anchored.md"]);
   assert.deepEqual(await load(spaced), ["/opt/anchored.md"]);
+
+  const directory = await runSkillsCommand(env, ["add", `${spaced}/review.md`, "--directory"], {
+    cwd: spaced,
+    agentDir: "/agent",
+  });
+  assert.equal(directory.exitCode, 0, directory.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), { [spaced]: { enabled: ["./review.md"] } });
 });
 
 test("resolveDirectoryKey keys a base reached through a symlink by its real path", () => {

@@ -1181,7 +1181,7 @@ export function updatePersistedSkill(
     !isAnchoredPath(env, expandSavedPath(env, spelling, literal))
   ) {
     throw new Error(
-      "Cannot persist a checkout-relative skill without an unambiguous checkout root; use directory scope or an absolute path.",
+      "Cannot persist a checkout-relative skill without an unambiguous checkout root; use --directory for a directory-local activation.",
     );
   }
   const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
