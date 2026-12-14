@@ -1414,6 +1414,35 @@ function addPersistedEntry(
   return same || replace !== -1 ? retained : [...retained, source];
 }
 
+type PathMatch = {
+  index: number;
+  stored: string;
+  path: string | undefined;
+  relative: boolean | undefined;
+  spelling: boolean;
+  expands: boolean;
+};
+
+function narrowFixedPathMatches(matches: PathMatch[], source: string, hasRelative: boolean): PathMatch[] {
+  if (matches.length <= 1) return matches;
+  if (hasRelative && matches.every(({ relative }) => relative)) {
+    const spelled = matches.filter(({ spelling }) => spelling);
+    if (spelled.length === 0) {
+      throw new Error(
+        `${source} matches multiple checkout-relative skills. Use an exact stored selector from skills active.`,
+      );
+    }
+    return spelled;
+  }
+  if (!matches.every(({ expands }) => !expands)) return matches;
+  const spelled = matches.filter(({ spelling }) => spelling);
+  if (spelled.length > 0) return spelled;
+  if (new Set(matches.map(({ path }) => path)).size > 1) {
+    throw new Error(`${source} matches multiple active skills. Use an exact stored selector from skills active.`);
+  }
+  return matches;
+}
+
 function withoutPathMatches(
   enabled: unknown[],
   source: string,
@@ -1422,7 +1451,7 @@ function withoutPathMatches(
   match: (entry: unknown) => { stored: string; identity: PersistedIdentity } | undefined,
   isRelative?: (source: string, literal?: boolean) => boolean,
 ): unknown[] {
-  let matches = enabled.flatMap((entry, index) => {
+  let matches: PathMatch[] = enabled.flatMap((entry, index) => {
     const result = match(entry);
     if (!result) return [];
     const { stored, identity } = result;
@@ -1431,6 +1460,7 @@ function withoutPathMatches(
       {
         index,
         stored,
+        path: typeof identity === "object" ? identity.path : undefined,
         relative: isRelative?.(stored, literal),
         spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
         expands: expandsVariables(stored, literal),
@@ -1460,15 +1490,7 @@ function withoutPathMatches(
     }
     matches = exact;
   }
-  if (isRelative && matches.length > 1 && matches.every(({ relative }) => relative)) {
-    const spelled = matches.filter(({ spelling }) => spelling);
-    if (spelled.length === 0) {
-      throw new Error(
-        `${source} matches multiple checkout-relative skills. Use an exact stored selector from skills active.`,
-      );
-    }
-    matches = spelled;
-  }
+  matches = narrowFixedPathMatches(matches, source, isRelative !== undefined);
   const remove = new Set(matches.map(({ index }) => index));
   return enabled.filter((_, index) => !remove.has(index));
 }

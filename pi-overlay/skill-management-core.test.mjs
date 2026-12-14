@@ -1976,6 +1976,9 @@ test("an unloadable stored URL cannot block adding a usable alias to the same ta
   assert.equal(loaded.diagnostics[0]?.path, url);
   const removed = await runSkillsCommand(env, ["remove", url, "--directory"], options);
   assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)["/work"].enabled, ["./review-link"]);
+  const removedAlias = await runSkillsCommand(env, ["remove", url, "--directory"], options);
+  assert.equal(removedAlias.exitCode, 0, removedAlias.lines.join("\n"));
   assert.deepEqual(readStored(store, config), {});
 });
 
@@ -6069,6 +6072,89 @@ test("active prints exact removal selectors for noncanonical directory and globa
   );
   assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
   assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/b.md"]);
+});
+
+test("listed direct path operands preserve a later-retargeted alias while keeping single-match canonical fallback", async () => {
+  const cwd = "/work";
+  const dirConfig = "/agent/directory-skills.json";
+  const globalConfig = "/agent/skills.json";
+  let dirAliasTarget = "/work/other";
+  let globalAliasTarget = "/outside/other.md";
+  const { env, store } = createEnvironment({
+    files: {
+      [cwd]: "",
+      "/work/review": "",
+      "/work/alias": "",
+      "/work/other": "",
+      "/work/third": "",
+      "/outside/review.md": "",
+      "/outside/alias.md": "",
+      "/outside/other.md": "",
+      "/outside/third.md": "",
+    },
+  });
+  env.path = posix;
+  env.fs.isDirectory = (path) => ["/work", "/work/review", "/work/alias", "/work/other", "/work/third"].includes(path);
+  env.fs.realpathSync = (path) => {
+    if (path === "/work/alias") return dirAliasTarget;
+    if (path === "/work/third") return "/work/review";
+    if (path === "/outside/alias.md") return globalAliasTarget;
+    if (path === "/outside/third.md") return "/outside/review.md";
+    return path;
+  };
+  const options = { cwd, agentDir: "/agent" };
+  for (const args of [
+    ["add", "./review", "--directory"],
+    ["add", "./alias", "--directory"],
+    ["add", "/outside/review.md", "--global"],
+    ["add", "/outside/alias.md", "--global"],
+  ]) {
+    const added = await runSkillsCommand(env, args, options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+
+  // At listing time, each direct entry receives an ordinary canonical path operand.
+  const activeBefore = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(activeBefore.lines, [
+    "Active skills:",
+    "  global: /outside/review.md",
+    exactCliRow("global", "/outside/alias.md"),
+    "  directory: /work/review",
+    exactCliRow("directory", "./alias"),
+  ]);
+
+  // Retarget both aliases onto the direct entries before invoking the listed operands.
+  dirAliasTarget = "/work/review";
+  globalAliasTarget = "/outside/review.md";
+
+  // An unrelated third alias that matches neither stored spelling fails rather than deleting both entries.
+  const ambiguousDir = await runSkillsCommand(env, ["remove", "./third", "--directory"], options);
+  assert.equal(ambiguousDir.exitCode, 1);
+  assert.match(firstLine(ambiguousDir), /matches multiple active skills/);
+  assert.deepEqual(readStored(store, dirConfig)[cwd].enabled, ["./review", "./alias"]);
+
+  const ambiguousGlobal = await runSkillsCommand(env, ["remove", "/outside/third.md", "--global"], options);
+  assert.equal(ambiguousGlobal.exitCode, 1);
+  assert.match(firstLine(ambiguousGlobal), /matches multiple active skills/);
+  assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/review.md", "/outside/alias.md"]);
+
+  // Using the listed direct path operand removes only the direct entry and keeps the retargeted alias.
+  const removedDir = await runSkillsCommand(env, ["remove", "/work/review", "--directory"], options);
+  assert.equal(removedDir.exitCode, 0, removedDir.lines.join("\n"));
+  assert.deepEqual(readStored(store, dirConfig)[cwd].enabled, ["./alias"]);
+
+  const removedGlobal = await runSkillsCommand(env, ["remove", "/outside/review.md", "--global"], options);
+  assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
+  assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/alias.md"]);
+
+  // Once only one entry matches, canonical fallback still removes the remaining alias.
+  const removedRemainingDir = await runSkillsCommand(env, ["remove", "/work/review", "--directory"], options);
+  assert.equal(removedRemainingDir.exitCode, 0, removedRemainingDir.lines.join("\n"));
+  assert.equal(readStored(store, dirConfig)[cwd], undefined);
+
+  const removedRemainingGlobal = await runSkillsCommand(env, ["remove", "/outside/review.md", "--global"], options);
+  assert.equal(removedRemainingGlobal.exitCode, 0, removedRemainingGlobal.lines.join("\n"));
+  assert.deepEqual(readStored(store, globalConfig).enabled, []);
 });
 
 /**
