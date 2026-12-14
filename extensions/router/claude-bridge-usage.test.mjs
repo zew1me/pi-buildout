@@ -1,0 +1,292 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  CLAUDE_BRIDGE_PROVIDER,
+  ClaudeBridgeUsage,
+  isClaudeBridgeRateLimitRejected,
+  isNativeClaudeBridgeModel,
+  parseClaudeBridgeRateLimitHeaders,
+} from "./claude-bridge-usage.ts";
+import { DEFAULT_CONFIG } from "./core/config.ts";
+import {
+  applyCooldown,
+  emptyQuotaState,
+  groupCooldownKey,
+  reconcileGroupHold,
+  recordObservedFraction,
+  recordUsage,
+  usedFraction,
+} from "./core/quota.ts";
+
+const NOW = Date.parse("2026-12-14T10:00:00Z");
+const NOW_SEC = Math.floor(NOW / 1_000);
+
+test("recognizes native claude-bridge models and rejects custom endpoints or other providers", () => {
+  assert.equal(
+    isNativeClaudeBridgeModel({
+      provider: CLAUDE_BRIDGE_PROVIDER,
+      api: "claude-bridge",
+      baseUrl: "claude-bridge",
+    }),
+    true,
+  );
+  assert.equal(isNativeClaudeBridgeModel({ provider: CLAUDE_BRIDGE_PROVIDER }), true);
+  assert.equal(
+    isNativeClaudeBridgeModel({
+      provider: CLAUDE_BRIDGE_PROVIDER,
+      api: "claude-bridge",
+      baseUrl: "https://proxy.example.com",
+    }),
+    false,
+  );
+  assert.equal(
+    isNativeClaudeBridgeModel({
+      provider: CLAUDE_BRIDGE_PROVIDER,
+      api: "anthropic-messages",
+      baseUrl: "claude-bridge",
+    }),
+    false,
+  );
+  assert.equal(isNativeClaudeBridgeModel({ provider: "anthropic" }), false);
+  assert.equal(isNativeClaudeBridgeModel(undefined), false);
+});
+
+test("parses allowlisted unified headers, picks max fraction, earliest reset, and latest full reset", () => {
+  const fiveHourResetSec = NOW_SEC + 3_600;
+  const sevenDayResetSec = NOW_SEC + 86_400;
+  const parsed = parseClaudeBridgeRateLimitHeaders(
+    {
+      "Anthropic-Ratelimit-Unified-Status": "allowed_warning",
+      "Anthropic-Ratelimit-Unified-Representative-Claim": "seven_day",
+      "Anthropic-Ratelimit-Unified-5h-Utilization": "0.42",
+      "Anthropic-Ratelimit-Unified-5h-Reset": String(fiveHourResetSec),
+      "Anthropic-Ratelimit-Unified-7d-Utilization": "0.99",
+      "Anthropic-Ratelimit-Unified-7d-Reset": String(sevenDayResetSec),
+      "Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.15",
+    },
+    NOW,
+  );
+  assert.deepEqual(parsed, {
+    fraction: 0.99,
+    rejected: false,
+    resetAt: fiveHourResetSec * 1_000,
+    exhaustedUntil: sevenDayResetSec * 1_000,
+  });
+  assert.deepEqual(Object.keys(parsed).sort(), ["exhaustedUntil", "fraction", "rejected", "resetAt"]);
+});
+
+test("falls back to top-level reset for matching claim and clamps utilization above 1", () => {
+  const resetSec = NOW_SEC + 1_800;
+  const parsed = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "allowed",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      "anthropic-ratelimit-unified-reset": String(resetSec),
+      "anthropic-ratelimit-unified-5h-utilization": "1.12",
+    },
+    NOW,
+  );
+  assert.deepEqual(parsed, {
+    fraction: 1,
+    rejected: false,
+    resetAt: resetSec * 1_000,
+    exhaustedUntil: resetSec * 1_000,
+  });
+});
+
+test("ignores overage headers when subscription status is allowed, and marks rejected status as full", () => {
+  const overageOnly = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "allowed",
+      "anthropic-ratelimit-unified-overage-status": "rejected",
+      "anthropic-ratelimit-unified-overage-utilization": "1",
+      "anthropic-ratelimit-unified-overage-reset": String(NOW_SEC + 7_200),
+      "anthropic-ratelimit-unified-5h-utilization": "0.25",
+    },
+    NOW,
+  );
+  assert.deepEqual(overageOnly, { fraction: 0.25, rejected: false });
+
+  const noPlanWindows = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "allowed",
+      "anthropic-ratelimit-unified-overage-status": "rejected",
+      "anthropic-ratelimit-unified-overage-utilization": "1",
+    },
+    NOW,
+  );
+  assert.equal(noPlanWindows, undefined);
+
+  const rejectedHeaders = {
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-overage-status": "allowed",
+    "anthropic-ratelimit-unified-representative-claim": "five_hour",
+    "anthropic-ratelimit-unified-reset": String(NOW_SEC + 3_600),
+  };
+  assert.equal(isClaudeBridgeRateLimitRejected(rejectedHeaders), true);
+  assert.deepEqual(parseClaudeBridgeRateLimitHeaders(rejectedHeaders, NOW), {
+    fraction: 1,
+    rejected: true,
+    resetAt: (NOW_SEC + 3_600) * 1_000,
+    exhaustedUntil: (NOW_SEC + 3_600) * 1_000,
+  });
+});
+
+test("rejects malformed allowlisted headers and ignores expired windows", () => {
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders(
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-5h-utilization": "bad",
+        "anthropic-ratelimit-unified-7d-utilization": "0.5",
+      },
+      NOW,
+    ),
+    undefined,
+  );
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders(
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-5h-utilization": "-0.1",
+      },
+      NOW,
+    ),
+    undefined,
+  );
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders(
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-5h-utilization": "0.5",
+        "anthropic-ratelimit-unified-5h-reset": "not-a-timestamp",
+      },
+      NOW,
+    ),
+    undefined,
+  );
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders(
+      {
+        "anthropic-ratelimit-unified-status": "allowed",
+        "anthropic-ratelimit-unified-5h-utilization": "0.5",
+        "anthropic-ratelimit-unified-5h-reset": String(NOW_SEC - 10),
+      },
+      NOW,
+    ),
+    undefined,
+  );
+});
+
+test("caches accepted readings, honors TTL and reset expiration, and accepts legitimate decreases", () => {
+  let now = NOW;
+  /** @type {any[]} */
+  const samples = [];
+  const usage = new ClaudeBridgeUsage({
+    now: () => now,
+    ttlMs: 10 * 60_000,
+    onSample: (sample) => samples.push(sample),
+  });
+
+  const first = usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed_warning",
+    "anthropic-ratelimit-unified-5h-utilization": "0.85",
+    "anthropic-ratelimit-unified-5h-reset": String(NOW_SEC + 300),
+  });
+  assert.deepEqual(first, {
+    fraction: 0.85,
+    rejected: false,
+    resetAt: (NOW_SEC + 300) * 1_000,
+    requestedAt: NOW,
+  });
+  assert.equal(usage.fraction(), 0.85);
+  assert.equal(samples.length, 1);
+
+  // Unrelated headers do not emit or discard the cached reading.
+  assert.equal(usage.recordHeaders({ "content-type": "application/json" }), undefined);
+  assert.equal(usage.fraction(), 0.85);
+  assert.equal(samples.length, 1);
+
+  // Lower readings (e.g. account switch or reset grant) are accepted immediately.
+  now += 60_000;
+  usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.20",
+    "anthropic-ratelimit-unified-5h-reset": String(NOW_SEC + 300),
+  });
+  assert.equal(usage.fraction(), 0.2);
+  assert.equal(samples.length, 2);
+
+  // Expires at the window reset (sooner than the 10-minute TTL).
+  now = (NOW_SEC + 300) * 1_000;
+  assert.equal(usage.fraction(), undefined);
+  assert.equal(usage.sample(), undefined);
+
+  // Reading without reset expires after ttlMs, and stop() clears immediately.
+  usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.40",
+  });
+  assert.equal(usage.fraction(), 0.4);
+  now += 10 * 60_000;
+  assert.equal(usage.fraction(), undefined);
+
+  usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.30",
+  });
+  assert.equal(usage.fraction(), 0.3);
+  usage.stop();
+  assert.equal(usage.fraction(), undefined);
+});
+
+test("integrates with core quota usedFraction and reconcileGroupHold", () => {
+  let now = NOW;
+  const config = {
+    ...DEFAULT_CONFIG,
+    quotaGroups: { "claude-bridge": { providers: ["claude-bridge"], budgets: { fiveHour: 1 } } },
+  };
+  let state = recordUsage(emptyQuotaState(), config, {
+    now,
+    provider: "claude-bridge",
+    modelId: "claude-sonnet-5-5",
+    tokens: 1_000,
+  });
+  assert.equal(usedFraction(state, config, "claude-bridge", now), 1);
+
+  /** @type {any[]} */
+  const emitted = [];
+  const usage = new ClaudeBridgeUsage({ now: () => now, onSample: (sample) => emitted.push(sample) });
+  usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.25",
+    "anthropic-ratelimit-unified-5h-reset": String(NOW_SEC + 3_600),
+  });
+  assert.equal(usedFraction(state, config, "claude-bridge", now, usage.fraction()), 0.25);
+
+  const observed = recordObservedFraction(state, "claude-bridge", 0.6, now);
+  assert.equal(usedFraction(observed, config, "claude-bridge", now, usage.fraction()), 0.6);
+
+  const key = groupCooldownKey("claude-bridge");
+  state = applyCooldown(emptyQuotaState(), key, { now, reason: "quota" });
+  now += 1_000;
+  const rejected = usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-representative-claim": "five_hour",
+    "anthropic-ratelimit-unified-reset": String(NOW_SEC + 3_600),
+  });
+  assert.ok(rejected);
+  for (const step of reconcileGroupHold(state, key, rejected, now)) state = step;
+  assert.equal(state.cooldowns[key]?.until, (NOW_SEC + 3_600) * 1_000);
+
+  now += 1_000;
+  const cleared = usage.recordHeaders({
+    "anthropic-ratelimit-unified-status": "allowed",
+    "anthropic-ratelimit-unified-5h-utilization": "0.10",
+    "anthropic-ratelimit-unified-5h-reset": String(NOW_SEC + 18_000),
+  });
+  assert.ok(cleared);
+  for (const step of reconcileGroupHold(state, key, cleared, now)) state = step;
+  assert.equal(state.cooldowns[key], undefined);
+  assert.equal(emitted.length, 3);
+});
