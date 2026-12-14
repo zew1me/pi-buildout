@@ -98,10 +98,10 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..6c207f8
+index 0000000..5ad6e94
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2277 @@
+@@ -0,0 +1,2296 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -970,7 +970,7 @@ index 0000000..6c207f8
 +        context.root === undefined &&
 +        looksLikePath(spelling) &&
 +        !isAnchoredPath(env, expandSavedPath(env, spelling, literal))) {
-+        throw new Error("Cannot persist a checkout-relative skill without an unambiguous checkout root; use directory scope or an absolute path.");
++        throw new Error("Cannot persist a checkout-relative skill without an unambiguous checkout root; use --directory for a directory-local activation.");
 +    }
 +    const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
 +    const needsMarkdownSpelling = action === "add" && typeof identity === "object" && isMarkdownFileSpelling(env, identity.path);
@@ -1259,6 +1259,9 @@ index 0000000..6c207f8
 +        if (exact)
 +            return exact;
 +        if (typeof operand !== "object" && operand !== exactStoredSpelling) {
++            if (scope === "directory" && hasMultipleDirectoryCatalogPins(enabled.filter(matchingIdentity))) {
++                throw new Error(multipleDirectoryCatalogPinsMessage(source));
++            }
 +            return enabled.filter((entry) => !matchingIdentity(entry));
 +        }
 +        const isRelative = typeof operand === "object" && scope === "repo"
@@ -1709,8 +1712,24 @@ index 0000000..6c207f8
 +    if (repoHasVariablePaths)
 +        for (const entry of entries.filter(isRepoPath))
 +            exact.add(entry);
++    markDirectoryCatalogNameCollisions(entries, exact);
 +    markStoredRemovalCollisions(env, entries, cwd, baseOf, exact);
 +    return exact;
++}
++function markDirectoryCatalogNameCollisions(entries, exact) {
++    // Moving a skill can leave pins at different paths that share the same removal alias.
++    const firstByName = new Map();
++    for (const entry of entries) {
++        if (entry.scope !== "directory" || entry.catalogName === undefined)
++            continue;
++        const first = firstByName.get(entry.catalogName);
++        if (first === undefined)
++            firstByName.set(entry.catalogName, entry);
++        else {
++            exact.add(first);
++            exact.add(entry);
++        }
++    }
 +}
 +function markStoredRemovalCollisions(env, entries, cwd, baseOf, exact) {
 +    const pathGroups = new Map();
