@@ -182,8 +182,8 @@ Antigravity caveats:
   router only runs the CLI. `agy usage` is
   [documented for scripts](https://antigravity.google/docs/cli/commands/usage/). Forum answers from November 2026, which
   predate that revision, called wrapping `agy -p` or polling loops unsupported, and nothing published addresses periodic
-  read-only checks. The poll is one short command a minute at most, and only while you are prompting. Turn it off if
-  that is more risk than you want.
+  read-only checks. The poll is at most one short command per `antigravityUsagePollMs` (one a minute by default; a
+  shorter interval means more often), and only while you are prompting. Turn it off if that is more risk than you want.
 
 The ledger still counts bridge replies as Pi receives them. It does not count separate CLI or tool calls as router
 requests, and the Antigravity bridge's token totals may be estimates rather than billing data.
