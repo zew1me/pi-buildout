@@ -32,7 +32,7 @@ index 6d06fff..333c394 100644
          this.updateSkillsFromPaths(skillPaths, metadataByPath);
          this.activeSkillDiagnostics = activeSkills.diagnostics;
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
-index 5a0860f..616cf00 100644
+index 5a0860f..0e3cbce 100644
 --- a/dist/core/skill-management-core.js
 +++ b/dist/core/skill-management-core.js
 @@ -39,11 +39,24 @@ function readJson(env, path) {
@@ -63,7 +63,145 @@ index 5a0860f..616cf00 100644
  }
  const skillConfigLockAttempts = 100;
  const skillConfigLockDelayMs = 20;
-@@ -71,9 +84,9 @@ function acquireSkillConfigLock(env, path) {
+@@ -65,15 +78,147 @@ function acquireSkillConfigLock(env, path) {
+         }
+     }
+ }
++const configLockStaleMs = 10_000;
++// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
++const configLockCommitMarginMs = 2_000;
++const configLockReleaseStatAttempts = 3;
++const configLockReleaseStatRetryMs = 10;
++const configLockChangedMessage = "Skill configuration lock expired or changed before writing; retry the command.";
++function configLockStatIdentity(stat) {
++    return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeMs)}:${String(stat.mtimeMs)}`;
++}
++function configLockBigIntIdentity(stat) {
++    return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeNs)}:${String(stat.mtimeNs)}`;
++}
++function readAcquisitionStat(read) {
++    try {
++        return { ok: true, value: read() };
++    }
++    catch (error) {
++        return { ok: false, missing: errorCode(error) === "ENOENT" };
++    }
++}
++function verifyLockOwnershipForRelease(check, sleepSync) {
++    for (let attempt = 1;; attempt += 1) {
++        try {
++            return check();
++        }
++        catch (error) {
++            // A missing lock needs no removal; any other stat error means ownership could not be verified.
++            if (errorCode(error) === "ENOENT")
++                return false;
++            if (attempt >= configLockReleaseStatAttempts)
++                throw error;
++            sleepSync(configLockReleaseStatRetryMs);
++        }
++    }
++}
++/**
++ * Wraps `proper-lockfile`'s synchronous lock with ownership verification at acquisition, commit, and release.
++ */
++export function createVerifiedConfigLock(deps) {
++    const now = deps.now ?? Date.now;
++    return (_directory, options) => {
++        const { lockfilePath } = options;
++        let acquired;
++        let probedIdentity;
++        let created = false;
++        let locking = true;
++        let allowRemove = true;
++        const readStamp = (path) => {
++            try {
++                const stat = deps.fs.statBigIntSync(path);
++                return { identity: configLockBigIntIdentity(stat), mtimeMs: Number(stat.mtimeMs) };
++            }
++            catch {
++                return undefined;
++            }
++        };
++        const isOwnedLock = (path) => {
++            if (acquired !== undefined) {
++                const expected = acquired.identity;
++                return verifyLockOwnershipForRelease(() => configLockBigIntIdentity(deps.fs.statBigIntSync(path)) === expected, deps.sleepSync);
++            }
++            if (probedIdentity === undefined)
++                return false;
++            const expected = probedIdentity;
++            return verifyLockOwnershipForRelease(() => configLockStatIdentity(deps.fs.statSync(path)) === expected, deps.sleepSync);
++        };
++        const release = deps.lockSync(lockfilePath, {
++            ...options,
++            stale: configLockStaleMs,
++            fs: {
++                mkdirSync: (path) => {
++                    deps.fs.mkdirSync(path);
++                    if (path === lockfilePath) {
++                        created = true;
++                        probedIdentity = undefined;
++                    }
++                },
++                realpathSync: deps.fs.realpathSync,
++                statSync: (path) => {
++                    const stat = deps.fs.statSync(path);
++                    if (created && path === lockfilePath)
++                        probedIdentity = configLockStatIdentity(stat);
++                    return stat;
++                },
++                utimesSync: deps.fs.utimesSync,
++                rmdirSync: (path) => {
++                    // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
++                    if (locking || (allowRemove && isOwnedLock(path)))
++                        deps.fs.rmdirSync(path);
++                },
++            },
++        });
++        locking = false;
++        const abandonLock = () => {
++            allowRemove = false;
++            try {
++                release();
++            }
++            catch {
++                // Clear proper-lockfile's in-memory entry and heartbeat timer without removing a replacement lock.
++            }
++            throw new Error(configLockChangedMessage);
++        };
++        // Confirm the lock at lockfilePath still matches the probed acquisition before adopting its final stamp.
++        const stampRead = readAcquisitionStat(() => deps.fs.statBigIntSync(lockfilePath));
++        if (!stampRead.ok && stampRead.missing)
++            abandonLock();
++        const finalRead = readAcquisitionStat(() => deps.fs.statSync(lockfilePath));
++        if (!finalRead.ok && finalRead.missing)
++            abandonLock();
++        if (finalRead.ok) {
++            if (probedIdentity !== undefined && configLockStatIdentity(finalRead.value) !== probedIdentity)
++                abandonLock();
++            if (stampRead.ok) {
++                acquired = {
++                    identity: configLockBigIntIdentity(stampRead.value),
++                    mtimeMs: Number(stampRead.value.mtimeMs),
++                };
++            }
++        }
++        return {
++            release,
++            assertCurrent: () => {
++                if (acquired === undefined ||
++                    readStamp(lockfilePath)?.identity !== acquired.identity ||
++                    now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs) {
++                    throw new Error(configLockChangedMessage);
++                }
++            },
++        };
++    };
++}
+ /**
+  * Runs a read-modify-write of one configuration file under its lock.
+  *
   * A failed release is reported rather than thrown, so it never hides the update's own result or error.
   */
  function withSkillConfigLock(env, path, fn) {
@@ -75,7 +213,7 @@ index 5a0860f..616cf00 100644
      }
      finally {
          try {
-@@ -84,20 +97,103 @@ function withSkillConfigLock(env, path, fn) {
+@@ -84,20 +229,103 @@ function withSkillConfigLock(env, path, fn) {
          }
      }
  }
@@ -186,7 +324,7 @@ index 5a0860f..616cf00 100644
  export function normalizeGitRemoteUrl(rawUrl) {
      if (!rawUrl)
          return undefined;
-@@ -122,25 +218,219 @@ export function normalizeGitRemoteUrl(rawUrl) {
+@@ -122,25 +350,219 @@ export function normalizeGitRemoteUrl(rawUrl) {
          return undefined;
      }
  }
@@ -414,7 +552,7 @@ index 5a0860f..616cf00 100644
  export function sourceOf(entry) {
      if (typeof entry === "string")
          return entry;
-@@ -156,26 +446,43 @@ export function enabledEntries(value) {
+@@ -156,26 +578,43 @@ export function enabledEntries(value) {
      const enabled = value.enabled;
      return Array.isArray(enabled) ? enabled : [];
  }
@@ -465,7 +603,7 @@ index 5a0860f..616cf00 100644
  export function looksLikePath(value) {
      return (value.includes("/") ||
          value.includes("\\") ||
-@@ -221,47 +528,151 @@ function resolveSkillPath(env, source, cwd) {
+@@ -221,47 +660,151 @@ function resolveSkillPath(env, source, cwd) {
          throw new Error("Skill path expands to an empty string");
      return env.resolvePath(expanded, cwd, { trim: true });
  }
@@ -613,9 +751,7 @@ index 5a0860f..616cf00 100644
 -    if (isPortableSpelling(env, typed))
 +    const portable = isPortableSpelling(env, typed);
 +    if (portable)
-         return typed;
--    const home = pathInside(env, env.homedir(), resolvedPath);
--    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
++        return typed;
 +    const homeRoot = env.homedir();
 +    const home = verifiedRelative(env, homeRoot, keepDirectoryAlias || keepMarkdownAlias ? resolvedPath : canonical, canonical);
 +    // Keep a stable alias rather than introducing a variable reference through a generated home spelling.
@@ -625,7 +761,9 @@ index 5a0860f..616cf00 100644
 +        typed.search(environmentVariableReference) === -1 &&
 +        fallback.search(environmentVariableReference) !== -1 &&
 +        resolveSkillPath(env, typed, context.cwd) === resolvedPath)
-+        return typed;
+         return typed;
+-    const home = pathInside(env, env.homedir(), resolvedPath);
+-    return literalPath(home === undefined ? resolvedPath : home === "" ? "~" : `~/${home}`);
 +    if (fallback.trimEnd() !== fallback)
 +        throw new Error(`Cannot persist ${resolvedPath}: trailing whitespace would be trimmed when skills load.`);
 +    return literalPath(fallback);
@@ -640,7 +778,7 @@ index 5a0860f..616cf00 100644
  }
  /** Variables naming a working directory: a path spelled with them means the directory it named at add time. */
  const directoryVariables = new Set(["PWD", "OLDPWD"]);
-@@ -270,7 +681,7 @@ function referencesDirectoryVariable(typed) {
+@@ -270,7 +813,7 @@ function referencesDirectoryVariable(typed) {
  }
  /** True for a `~` or `$NAME` path that resolves the same way from any directory in the current environment. */
  function isPortableSpelling(env, typed) {
@@ -649,7 +787,7 @@ index 5a0860f..616cf00 100644
      if (!spelled || !looksLikePath(typed) || referencesDirectoryVariable(typed))
          return false;
      const { value, unset } = expandEnvironmentVariables(env, typed);
-@@ -296,19 +707,15 @@ function unresolvedEntryHint(env, source, scope, literal) {
+@@ -296,19 +839,15 @@ function unresolvedEntryHint(env, source, scope, literal) {
          return unset;
      if (isAnchoredPath(env, expandSavedPath(env, source, literal)))
          return undefined;
@@ -677,7 +815,7 @@ index 5a0860f..616cf00 100644
      return {
          type: "warning",
          message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-@@ -333,182 +740,533 @@ function containsSkills(env, path, options) {
+@@ -333,182 +872,536 @@ function containsSkills(env, path, options) {
   * User input is normalized before it is stored, so a stored bare value is a catalog name and is compared
   * literally. Resolving it against whatever happens to exist in the current directory would let an unrelated
   * local folder make a catalog-name entry match, or block, a path entry. A path entry compares by the real path
@@ -704,7 +842,7 @@ index 5a0860f..616cf00 100644
 +    const fromConfig = kind === "stored" || kind === "dedupe";
 +    // Stored relative repo paths name a checkout, not the cwd of a bare repo or other rootless caller.
 +    if (fromConfig && context.scope === "repo" && context.root === undefined && !isAnchoredPath(env, value))
-+        return undefined;
+         return undefined;
 +    const resolve = (path) => env.resolvePath(path, context.cwd, { trim: true });
 +    const path = resolveAtSkillBase(env, value, context.root, (input) => kind === "insertion" ? resolve(input) : resolvePathWithUrlCheck(input, resolve));
 +    if (path === invalidFileUrl)
@@ -714,7 +852,7 @@ index 5a0860f..616cf00 100644
 +    if (reason && kind === "insertion")
 +        throw new Error(`Cannot persist ${source}: ${reason}.`);
 +    if (reason && kind === "dedupe")
-         return undefined;
++        return undefined;
 +    return { path };
 +}
 +function persistedIdentity(env, source, context, kind, literal = false) {
@@ -734,12 +872,9 @@ index 5a0860f..616cf00 100644
      }
      catch {
 +        // Leave unverifiable saved entries alone. They can be removed by exact stored spelling instead.
-         return undefined;
-     }
- }
--/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
--function resolvedPathOption(source) {
--    return looksLikePath(source) ? { resolvedPath: source } : {};
++        return undefined;
++    }
++}
 +function persistedCanonicalPath(env, path, fromConfig) {
 +    try {
 +        return canonicalSkillPath(env, path);
@@ -755,9 +890,7 @@ index 5a0860f..616cf00 100644
 +/** Pi follows a symlink for stat, but checks `.md` on the supplied spelling for files, not directories. */
 +function isMarkdownFileSpelling(env, path) {
 +    return path.endsWith(".md") && !env.fs.isDirectory(path);
- }
--export function updatePersistedSkill(env, action, source, scope, options) {
--    const location = configLocation(env, scope, options.cwd, options.agentDir);
++}
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +}
@@ -837,7 +970,10 @@ index 5a0860f..616cf00 100644
 +            ? {
 +                recheckDirectoryAdd: () => {
 +                    const previous = resolvedTarget.location.key;
-+                    if (resolveDirectoryKey(env, options.cwd) !== previous) {
++                    const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
++                    if (resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
++                        (resolvedTarget.directoryInCheckout !== undefined &&
++                            (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)) {
 +                        throw new Error("Directory scope base changed while adding the skill; retry the command.");
 +                    }
 +                    const path = typeof identity === "object" ? identity.path : validatedPath;
@@ -917,7 +1053,7 @@ index 5a0860f..616cf00 100644
 +}
 +function withoutExactLiteralMatches(env, enabled, source, context, operand, matchesExpanded) {
 +    if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source))
-+        return undefined;
+         return undefined;
 +    const candidate = persistedSpelling(env, source, { ...context, root: undefined }, "candidate", true);
 +    if (!isAnchoredPath(env, source)) {
 +        const stored = persistedSpelling(env, source, context, "stored", true);
@@ -930,12 +1066,17 @@ index 5a0860f..616cf00 100644
 +    if (sameExpandingSpelling ||
 +        (differentInterpretation && enabled.some((entry) => !isLiteralEntry(entry) && matchesExpanded(entry)))) {
 +        throw new Error(`${source} matches both a literal and an expanded skill path. Use the operands from skills active.`);
-+    }
+     }
 +    return enabled.filter((entry) => !isLiteralEntry(entry) || sourceOf(entry) !== source);
-+}
+ }
+-/** Supplies a pre-resolved identity for a path, leaving catalog names as literal keys. */
+-function resolvedPathOption(source) {
+-    return looksLikePath(source) ? { resolvedPath: source } : {};
 +function expandsVariables(source, literal) {
 +    return !literal && source.search(environmentVariableReference) !== -1;
-+}
+ }
+-export function updatePersistedSkill(env, action, source, scope, options) {
+-    const location = configLocation(env, scope, options.cwd, options.agentDir);
 +function updatePersistedSkillByIdentity(env, action, storedSource, scope, { location, context, repoIdentity }, operand, { needsMarkdownSpelling = false, selector, recheckDirectoryAdd, recheckRepoAdd, } = {}) {
      const path = location.path;
      if (path === undefined)
@@ -1309,7 +1450,7 @@ index 5a0860f..616cf00 100644
          if (current === stopAt)
              break;
          const parent = env.path.dirname(current);
-@@ -518,58 +1276,96 @@ function getProjectAgentSkillDirs(env, cwd) {
+@@ -518,58 +1411,96 @@ function getProjectAgentSkillDirs(env, cwd) {
      }
      return dirs;
  }
@@ -1421,7 +1562,7 @@ index 5a0860f..616cf00 100644
      return [
          `Usage: ${command} <active|list|search|add|remove${allowSession ? "|reload" : ""}>`,
          `  ${command} active`,
-@@ -577,18 +1373,236 @@ export function usage(allowSession = false) {
+@@ -577,18 +1508,238 @@ export function usage(allowSession = false) {
          `  ${command} search <query>`,
          `  ${command} add <skill-or-path> ${scopes}`,
          `  ${command} remove <skill-or-path> ${scopes}`,
@@ -1500,6 +1641,8 @@ index 5a0860f..616cf00 100644
 +        if (typeof identity !== "object")
 +            continue;
 +        const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
++        if (!checkoutRelative && identity.path !== identity.canonical)
++            exact.add(entry);
 +        const key = `${scope}:${checkoutRelative ? "relative" : "other"}:${identity.canonical}`;
 +        const group = pathGroups.get(key) ?? [];
 +        group.push(entry);
@@ -1661,7 +1804,7 @@ index 5a0860f..616cf00 100644
          activeEntries: entries,
      };
  }
-@@ -606,74 +1620,124 @@ async function runCatalogCommand(env, command, rest, surface, options) {
+@@ -606,74 +1757,124 @@ async function runCatalogCommand(env, command, rest, surface, options) {
              : [query ? "No matching skills." : "No catalog skills found."],
      };
  }
@@ -1840,7 +1983,7 @@ index 5a0860f..616cf00 100644
  export async function runSkillsCommand(env, args, options) {
      try {
          const surface = commandName(options.allowSession);
-@@ -692,102 +1756,134 @@ export async function runSkillsCommand(env, args, options) {
+@@ -692,102 +1893,134 @@ export async function runSkillsCommand(env, args, options) {
          return { exitCode: 1, lines: [error instanceof Error ? error.message : String(error)] };
      }
  }
@@ -2048,7 +2191,7 @@ index 5a0860f..616cf00 100644
      }
      const catalog = await getSkillCatalog(env, {
          cwd,
-@@ -804,31 +1900,38 @@ export async function resolveSkillEntryPath(env, context, source) {
+@@ -804,31 +2037,38 @@ export async function resolveSkillEntryPath(env, context, source) {
   * place because the loader holds the same array.
   */
  function applySessionSkillChange(env, session, context) {
@@ -2070,7 +2213,10 @@ index 5a0860f..616cf00 100644
 +        if (!additionalSkillPaths.includes(session.path))
 +            additionalSkillPaths.push(session.path);
 +        return `Enabled ${session.path} for this session.`;
-+    }
+     }
+-    // Removal must not resolve packages or re-expand the already-normalized path.
+-    const retained = looksLikePath(session.source)
+-        ? withoutPath(env, additionalSkillPaths, session.source)
 +    // Removal must not resolve packages. Recover bare names from the already-enabled paths, and compare explicit
 +    // paths after expanding once and trimming, just as session add does.
 +    const pathSource = looksLikePath(session.source);
@@ -2083,10 +2229,7 @@ index 5a0860f..616cf00 100644
 +    if (normalized === invalidFileUrl) {
 +        context.showError(`Invalid file URL: ${session.source}`);
 +        return undefined;
-     }
--    // Removal must not resolve packages or re-expand the already-normalized path.
--    const retained = looksLikePath(session.source)
--        ? withoutPath(env, additionalSkillPaths, session.source)
++    }
 +    const retained = pathSource
 +        ? withoutPath(env, additionalSkillPaths, normalized)
          : withoutNamedSkill(env, session.source, context);
@@ -2100,7 +2243,7 @@ index 5a0860f..616cf00 100644
  }
  /**
   * The session list without the skill called `name`, recovered from the paths already enabled.
-@@ -874,14 +1977,68 @@ function isLexicallyInside(env, root, path) {
+@@ -874,14 +2114,68 @@ function isLexicallyInside(env, root, path) {
      return !(relative === ".." || relative.startsWith(`..${env.path.sep}`) || env.path.isAbsolute(relative));
  }
  /** Renders `/skills active`, which adds session paths to the persisted scopes the shared command reports. */
@@ -2177,7 +2320,7 @@ index 5a0860f..616cf00 100644
  }
  /**
   * Runs the interactive `/skills` command.
-@@ -891,7 +2048,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
+@@ -891,7 +2185,7 @@ function formatActiveSkillLines(activeEntries, additionalSkillPaths) {
   * API of its own.
   */
  export async function handleSkillsInteractive(env, text, context) {
@@ -2186,7 +2329,7 @@ index 5a0860f..616cf00 100644
      if (args.length === 1 && args[0] === "reload") {
          await context.reload();
          return;
-@@ -912,7 +2069,7 @@ export async function handleSkillsInteractive(env, text, context) {
+@@ -912,7 +2206,7 @@ export async function handleSkillsInteractive(env, text, context) {
          lines = [line];
      }
      if (args[0] === "active") {
@@ -2196,7 +2339,7 @@ index 5a0860f..616cf00 100644
      if (args[0] === "add" || args[0] === "remove") {
          if (context.isBusy()) {
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
-index ce9c6af..234519b 100644
+index ce9c6af..3ed3ed9 100644
 --- a/dist/core/skill-management.js
 +++ b/dist/core/skill-management.js
 @@ -10,9 +10,10 @@
@@ -2211,82 +2354,31 @@ index ce9c6af..234519b 100644
  import lockfile from "proper-lockfile";
  import { createProjectTrustContext } from "../cli/project-trust.js";
  import { CONFIG_DIR_NAME } from "../config.js";
-@@ -24,14 +25,130 @@ import { SettingsManager } from "./settings-manager.js";
+@@ -24,17 +25,80 @@ import { SettingsManager } from "./settings-manager.js";
  import { loadSkills, loadSkillsFromDir } from "./skills.js";
  import * as core from "./skill-management-core.js";
  const lockWait = new Int32Array(new SharedArrayBuffer(4));
-+const configLockStaleMs = 10_000;
-+// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
-+const configLockCommitMarginMs = 2_000;
-+function configLockStamp(path) {
-+    try {
-+        const { dev, ino, birthtimeNs, mtimeNs, mtimeMs } = statSync(path, { bigint: true });
-+        return { identity: `${dev}:${ino}:${birthtimeNs}:${mtimeNs}`, mtimeMs: Number(mtimeMs) };
-+    }
-+    catch {
-+        return undefined;
-+    }
-+}
-+function configLockStatIdentity(stat) {
-+    return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}`;
-+}
-+const acquireVerifiedConfigLock = (_directory, options) => {
-+    const { lockfilePath } = options;
-+    let acquired;
-+    let probedIdentity;
-+    let created = false;
-+    let locking = true;
-+    const isOwnedLock = (path) => {
-+        if (acquired !== undefined)
-+            return configLockStamp(path)?.identity === acquired.identity;
-+        if (probedIdentity === undefined)
-+            return false;
-+        try {
-+            return configLockStatIdentity(statSync(path)) === probedIdentity;
-+        }
-+        catch {
-+            return false;
-+        }
-+    };
-+    const release = lockfile.lockSync(lockfilePath, {
-+        ...options,
-+        stale: configLockStaleMs,
-+        fs: {
-+            mkdirSync: (path) => {
-+                mkdirSync(path);
-+                if (path === lockfilePath) {
-+                    created = true;
-+                    probedIdentity = undefined;
-+                }
-+            },
-+            realpathSync,
-+            statSync: (path) => {
-+                const stat = statSync(path);
-+                if (created && path === lockfilePath)
-+                    probedIdentity = configLockStatIdentity(stat);
-+                return stat;
-+            },
-+            utimesSync,
-+            rmdirSync: (path) => {
-+                // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
-+                if (locking || isOwnedLock(path))
-+                    rmdirSync(path);
-+            },
-+        },
-+    });
-+    acquired = configLockStamp(lockfilePath);
-+    locking = false;
-+    return {
-+        release,
-+        assertCurrent: () => {
-+            if (acquired === undefined ||
-+                configLockStamp(lockfilePath)?.identity !== acquired.identity ||
-+                Date.now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs) {
-+                throw new Error("Skill configuration lock expired or changed before writing; retry the command.");
-+            }
-+        },
-+    };
++const sleepSync = (milliseconds) => {
++    Atomics.wait(lockWait, 0, 0, milliseconds);
 +};
++const acquireVerifiedConfigLock = core.createVerifiedConfigLock({
++    lockSync: (file, options) => lockfile.lockSync(file, options),
++    fs: {
++        mkdirSync: (path) => {
++            mkdirSync(path);
++        },
++        realpathSync: (path) => realpathSync(path),
++        statSync: (path) => statSync(path),
++        statBigIntSync: (path) => statSync(path, { bigint: true }),
++        utimesSync: (path, atime, mtime) => {
++            utimesSync(path, atime, mtime);
++        },
++        rmdirSync: (path) => {
++            rmdirSync(path);
++        },
++    },
++    sleepSync,
++});
  const env = {
 -    fs: { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync },
 +    fs: {
@@ -2330,6 +2422,10 @@ index ce9c6af..234519b 100644
 +    toFileUrl: (path) => pathToFileURL(path).href,
      environmentVariable: (name) => process.env[name],
 -    execFileSync,
+-    processId: () => process.pid,
+-    lockSync: (directory, options) => lockfile.lockSync(directory, options),
+-    sleepSync: (milliseconds) => {
+-        Atomics.wait(lockWait, 0, 0, milliseconds);
 +    execFileSync: (file, args, { env: overrides, ...options }) => {
 +        const windows = process.platform === "win32";
 +        const inherited = core.withoutRepositoryGitEnvironment(process.env, windows);
@@ -2338,14 +2434,14 @@ index ce9c6af..234519b 100644
 +            ? Object.fromEntries(Object.entries(inherited).filter(([name]) => !Object.hasOwn(overrides, name.toUpperCase())))
 +            : inherited;
 +        return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
-+    },
-     processId: () => process.pid,
--    lockSync: (directory, options) => lockfile.lockSync(directory, options),
-+    lockSync: acquireVerifiedConfigLock,
-     sleepSync: (milliseconds) => {
-         Atomics.wait(lockWait, 0, 0, milliseconds);
      },
-@@ -58,8 +175,8 @@ export const sourceOf = core.sourceOf;
++    processId: () => process.pid,
++    lockSync: acquireVerifiedConfigLock,
++    sleepSync,
+     reportError: (message) => {
+         console.error(message);
+     },
+@@ -58,8 +122,8 @@ export const sourceOf = core.sourceOf;
  export function getActiveSkillEntries(options) {
      return core.getActiveSkillEntries(env, options);
  }
