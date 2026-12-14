@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,20 @@ import {
   parseAntigravityUsageOutput,
   resolveAntigravityBinary,
 } from "./antigravity-usage.ts";
+
+/** Resolves true once the process is gone. The runner returns when it signals the kill, not when the process exits. */
+async function exited(/** @type {number} */ pid, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      return /** @type {NodeJS.ErrnoException} */ (error).code === "ESRCH";
+    }
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 const NOW = Date.parse("2026-12-14T10:00:00Z");
 const INTERVAL = 60_000;
@@ -353,6 +367,7 @@ echo '${usageEnvelope({ geminiWeekly: 0.75, gemini5h: 0.9 })}'
   );
 
   const slowPath = join(dir, "slow-agy");
+  const pidPath = join(dir, "slow-agy.pid");
   await writeFile(
     slowPath,
     `#!/bin/sh
@@ -360,11 +375,18 @@ if [ "$1" = "--version" ]; then
   echo "1.5.30"
   exit 0
 fi
-sleep 5
+echo $$ > "${pidPath}"
+sleep 20
 `,
   );
   await chmod(slowPath, 0o755);
   const timedPoll = new AntigravityUsage({ now: () => NOW, timeoutMs: 100 });
+  const startedAt = Date.now();
   await timedPoll.refresh(INTERVAL, slowPath);
+  // The timeout ended the poll long before the script's own 20 s, and it killed the script rather than abandoning it.
+  assert.ok(Date.now() - startedAt < 10_000, "usage command should be stopped at timeoutMs");
+  const pid = Number((await readFile(pidPath, "utf8")).trim());
+  assert.ok(pid > 0);
+  assert.equal(await exited(pid), true, "the timed-out usage command should be killed, not abandoned");
   assert.equal(timedPoll.snapshot(slowPath), undefined);
 });
