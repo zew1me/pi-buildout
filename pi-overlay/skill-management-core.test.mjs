@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   configLocation,
+  createVerifiedConfigLock,
   enabledEntries,
   expandEnvironmentVariables,
   getActiveSkillEntries,
@@ -6054,4 +6055,104 @@ test("active prints exact removal selectors for noncanonical directory and globa
   );
   assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
   assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/b.md"]);
+});
+
+/**
+ * @param {{ dev: number; ino: number; birthtimeMs: number; mtimeMs: number; birthtimeNs: bigint; mtimeNs: bigint }} entry
+ */
+function toBigIntLockStat(entry) {
+  return {
+    dev: BigInt(entry.dev),
+    ino: BigInt(entry.ino),
+    birthtimeNs: entry.birthtimeNs,
+    mtimeNs: entry.mtimeNs,
+    mtimeMs: BigInt(Math.trunc(entry.mtimeMs)),
+  };
+}
+
+test("createVerifiedConfigLock rejects a lock replaced between probe and final stamp without removing the replacement", () => {
+  const lockPath = "/agent/directory-skills.json.lock";
+  let current = {
+    dev: 1,
+    ino: 101,
+    birthtimeMs: 1_000,
+    mtimeMs: 1_000,
+    birthtimeNs: 1_000_000_000n,
+    mtimeNs: 1_000_000_000n,
+  };
+  let releasedTrackedLock = false;
+  let rmdirCalls = 0;
+  const lockSync = createVerifiedConfigLock({
+    now: () => 1_500,
+    sleepSync: () => undefined,
+    lockSync: (file, { fs }) => {
+      fs.mkdirSync(file);
+      fs.statSync(file);
+      // Simulate another writer reclaiming the expired lock before lockSync returns.
+      current = {
+        dev: 1,
+        ino: 202,
+        birthtimeMs: 12_000,
+        mtimeMs: 12_000,
+        birthtimeNs: 12_000_000_000n,
+        mtimeNs: 12_000_000_000n,
+      };
+      return () => {
+        releasedTrackedLock = true;
+        fs.rmdirSync(file);
+      };
+    },
+    fs: {
+      mkdirSync: () => undefined,
+      realpathSync: (p) => p,
+      statSync: () => ({ ...current }),
+      statBigIntSync: () => toBigIntLockStat(current),
+      utimesSync: () => undefined,
+      rmdirSync: () => {
+        rmdirCalls += 1;
+      },
+    },
+  });
+
+  assert.throws(
+    () => lockSync("/agent", { realpath: false, lockfilePath: lockPath }),
+    /Skill configuration lock expired or changed before writing; retry the command\./,
+  );
+  assert.equal(releasedTrackedLock, true, "proper-lockfile tracking must be released on mismatch");
+  assert.equal(rmdirCalls, 0, "the replacement lock must never be removed");
+
+  // If the initial bigint stamp fails transiently, assertCurrent fails closed and release still removes our probed lock.
+  let failBigInt = true;
+  let removedOwned = 0;
+  const fallbackLock = createVerifiedConfigLock({
+    now: () => 1_500,
+    sleepSync: () => undefined,
+    lockSync: (file, { fs }) => {
+      fs.mkdirSync(file);
+      fs.statSync(file);
+      return () => {
+        fs.rmdirSync(file);
+      };
+    },
+    fs: {
+      mkdirSync: () => undefined,
+      realpathSync: (p) => p,
+      statSync: () => ({ ...current }),
+      statBigIntSync: () => {
+        if (failBigInt) {
+          failBigInt = false;
+          throw Object.assign(new Error("transient io error"), { code: "EIO" });
+        }
+        return toBigIntLockStat(current);
+      },
+      utimesSync: () => undefined,
+      rmdirSync: () => {
+        removedOwned += 1;
+      },
+    },
+  });
+  const handle = fallbackLock("/agent", { realpath: false, lockfilePath: lockPath });
+  assert.throws(() => handle.assertCurrent(), /Skill configuration lock expired or changed/);
+  handle.release();
+  assert.equal(removedOwned, 1, "probed identity fallback still removes our own lock");
 });

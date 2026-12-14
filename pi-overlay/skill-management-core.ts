@@ -218,6 +218,150 @@ function acquireSkillConfigLock(env: SkillEnvironment, path: string): SkillConfi
   }
 }
 
+const configLockStaleMs = 10_000;
+// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
+const configLockCommitMarginMs = 2_000;
+const configLockChangedMessage = "Skill configuration lock expired or changed before writing; retry the command.";
+
+type ConfigLockStat = { dev: number; ino: number; birthtimeMs: number; mtimeMs: number };
+type ConfigLockBigIntStat = { dev: bigint; ino: bigint; birthtimeNs: bigint; mtimeNs: bigint; mtimeMs: bigint };
+
+type ConfigLockFs<TStat extends ConfigLockStat = ConfigLockStat> = {
+  mkdirSync: (path: string) => void;
+  realpathSync: (path: string) => string;
+  statSync: (path: string) => TStat;
+  utimesSync: (path: string, atime: number | Date, mtime: number | Date) => void;
+  rmdirSync: (path: string) => void;
+};
+
+type VerifiedConfigLockDependencies<TStat extends ConfigLockStat = ConfigLockStat> = {
+  lockSync: (
+    lockfilePath: string,
+    options: { realpath: false; lockfilePath: string; stale: number; fs: ConfigLockFs<TStat> },
+  ) => () => void;
+  fs: ConfigLockFs<TStat> & {
+    statBigIntSync: (path: string) => ConfigLockBigIntStat;
+  };
+  sleepSync: (milliseconds: number) => void;
+  now?: () => number;
+};
+
+function configLockStatIdentity(stat: ConfigLockStat): string {
+  return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeMs)}:${String(stat.mtimeMs)}`;
+}
+
+function configLockBigIntIdentity(stat: ConfigLockBigIntStat): string {
+  return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeNs)}:${String(stat.mtimeNs)}`;
+}
+
+function readAcquisitionStat<T>(read: () => T): { ok: true; value: T } | { ok: false; missing: boolean } {
+  try {
+    return { ok: true, value: read() };
+  } catch (error) {
+    return { ok: false, missing: errorCode(error) === "ENOENT" };
+  }
+}
+
+/**
+ * Wraps `proper-lockfile`'s synchronous lock with ownership verification at acquisition, commit, and release.
+ */
+export function createVerifiedConfigLock<TStat extends ConfigLockStat>(
+  deps: VerifiedConfigLockDependencies<TStat>,
+): SkillEnvironment["lockSync"] {
+  const now = deps.now ?? Date.now;
+  return (_directory, options) => {
+    const { lockfilePath } = options;
+    let acquired: { identity: string; mtimeMs: number } | undefined;
+    let probedIdentity: string | undefined;
+    let created = false;
+    let locking = true;
+    let allowRemove = true;
+
+    const readStamp = (path: string): { identity: string; mtimeMs: number } | undefined => {
+      try {
+        const stat = deps.fs.statBigIntSync(path);
+        return { identity: configLockBigIntIdentity(stat), mtimeMs: Number(stat.mtimeMs) };
+      } catch {
+        return undefined;
+      }
+    };
+
+    const isOwnedLock = (path: string): boolean => {
+      if (acquired !== undefined) return readStamp(path)?.identity === acquired.identity;
+      if (probedIdentity === undefined) return false;
+      try {
+        return configLockStatIdentity(deps.fs.statSync(path)) === probedIdentity;
+      } catch {
+        return false;
+      }
+    };
+
+    const release = deps.lockSync(lockfilePath, {
+      ...options,
+      stale: configLockStaleMs,
+      fs: {
+        mkdirSync: (path: string) => {
+          deps.fs.mkdirSync(path);
+          if (path === lockfilePath) {
+            created = true;
+            probedIdentity = undefined;
+          }
+        },
+        realpathSync: deps.fs.realpathSync,
+        statSync: (path: string) => {
+          const stat = deps.fs.statSync(path);
+          if (created && path === lockfilePath) probedIdentity = configLockStatIdentity(stat);
+          return stat;
+        },
+        utimesSync: deps.fs.utimesSync,
+        rmdirSync: (path: string) => {
+          // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
+          if (locking || (allowRemove && isOwnedLock(path))) deps.fs.rmdirSync(path);
+        },
+      },
+    });
+    locking = false;
+
+    const abandonLock = (): never => {
+      allowRemove = false;
+      try {
+        release();
+      } catch {
+        // Clear proper-lockfile's in-memory entry and heartbeat timer without removing a replacement lock.
+      }
+      throw new Error(configLockChangedMessage);
+    };
+
+    // Confirm the lock at lockfilePath still matches the probed acquisition before adopting its final stamp.
+    const stampRead = readAcquisitionStat(() => deps.fs.statBigIntSync(lockfilePath));
+    if (!stampRead.ok && stampRead.missing) abandonLock();
+    const finalRead = readAcquisitionStat(() => deps.fs.statSync(lockfilePath));
+    if (!finalRead.ok && finalRead.missing) abandonLock();
+    if (finalRead.ok) {
+      if (probedIdentity !== undefined && configLockStatIdentity(finalRead.value) !== probedIdentity) abandonLock();
+      if (stampRead.ok) {
+        acquired = {
+          identity: configLockBigIntIdentity(stampRead.value),
+          mtimeMs: Number(stampRead.value.mtimeMs),
+        };
+      }
+    }
+
+    return {
+      release,
+      assertCurrent: () => {
+        if (
+          acquired === undefined ||
+          readStamp(lockfilePath)?.identity !== acquired.identity ||
+          now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs
+        ) {
+          throw new Error(configLockChangedMessage);
+        }
+      },
+    };
+  };
+}
+
 /**
  * Runs a read-modify-write of one configuration file under its lock.
  *
