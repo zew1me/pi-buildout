@@ -1027,7 +1027,7 @@ const exactStoredSpelling = Symbol("exact stored spelling");
 type PersistedKey = string | typeof exactStoredSpelling | undefined;
 type PersistedIdentity = PersistedKey | { path: string; canonical: string };
 type PersistedKind = "stored" | "dedupe" | "candidate" | "insertion";
-type StoredSelector = "--stored-literal" | "--stored-expanding" | "--stored-catalog";
+type StoredSelector = { kind: "literal" } | { kind: "expanding" } | { kind: "catalog"; catalogName?: string };
 
 function persistedKey(identity: PersistedIdentity): PersistedKey {
   return typeof identity === "object" ? identity.canonical : identity;
@@ -1263,12 +1263,21 @@ type PathMatch = {
   path: string | undefined;
   relative: boolean | undefined;
   projectCatalog: boolean;
+  catalogName: string | undefined;
   spelling: boolean;
   expands: boolean;
 };
 
 const directoryCatalogPathCollisionMessage = (source: string): string =>
   `${source} matches both a directory catalog skill and an explicit path. Use an exact stored selector from skills active.`;
+
+const multipleDirectoryCatalogPinsMessage = (source: string): string =>
+  `${source} matches multiple directory catalog pins. Use an exact stored selector from skills active.`;
+
+function hasMultipleDirectoryCatalogPins(entries: unknown[]): boolean {
+  const pins = entries.filter(isProjectCatalogEntry);
+  return pins.length > 1 && pins.some((entry) => catalogNameOf(entry) !== undefined);
+}
 
 function narrowFixedPathMatches(matches: PathMatch[], source: string, hasRelative: boolean): PathMatch[] {
   if (matches.length <= 1) return matches;
@@ -1286,6 +1295,10 @@ function narrowFixedPathMatches(matches: PathMatch[], source: string, hasRelativ
   const narrowed = spelled.length > 0 ? spelled : matches;
   if (new Set(narrowed.map(({ projectCatalog }) => projectCatalog)).size > 1) {
     throw new Error(directoryCatalogPathCollisionMessage(source));
+  }
+  const catalogPins = narrowed.filter(({ projectCatalog }) => projectCatalog);
+  if (catalogPins.length > 1 && catalogPins.some(({ catalogName }) => catalogName !== undefined)) {
+    throw new Error(multipleDirectoryCatalogPinsMessage(source));
   }
   if (spelled.length > 0) return spelled;
   if (new Set(matches.map(({ path }) => path)).size > 1) {
@@ -1315,6 +1328,7 @@ function withoutPathMatches(
         path: typeof identity === "object" ? identity.path : undefined,
         relative: isRelative?.(stored, literal),
         projectCatalog: scope === "directory" && isProjectCatalogEntry(entry),
+        catalogName: scope === "directory" ? catalogNameOf(entry) : undefined,
         spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
         expands: expandsVariables(stored, literal),
       },
@@ -1375,8 +1389,13 @@ function withoutExactLiteralMatches(
     const stored = persistedSpelling(env, source, context, "stored", true);
     if (typeof stored !== "object" || typeof candidate !== "object" || stored.path !== candidate.path) return undefined;
   }
-  if (context.scope === "directory" && hasDirectoryCatalogLiteralCollision(enabled, literalMatches, matchesExpanded)) {
-    throw new Error(directoryCatalogPathCollisionMessage(source));
+  if (context.scope === "directory") {
+    if (hasDirectoryCatalogLiteralCollision(enabled, literalMatches, matchesExpanded)) {
+      throw new Error(directoryCatalogPathCollisionMessage(source));
+    }
+    if (hasMultipleDirectoryCatalogPins(literalMatches)) {
+      throw new Error(multipleDirectoryCatalogPinsMessage(source));
+    }
   }
   const differentInterpretation =
     operand === exactStoredSpelling ||
@@ -1421,6 +1440,40 @@ function rejectDirectoryCatalogNameConflict(
       `Cannot pin checkout catalog skill ${pinnedName} for directory scope because catalog skill ${pinnedName} is already active; remove it first.`,
     );
   }
+}
+
+function withoutStoredSelectorMatches(
+  env: SkillEnvironment,
+  enabled: unknown[],
+  scope: SkillScope,
+  source: string,
+  context: EntryContext,
+  selector: StoredSelector,
+): unknown[] {
+  if (selector.kind === "catalog") {
+    if (scope !== "directory") return enabled;
+    const matches = (entry: unknown): boolean =>
+      isProjectCatalogEntry(entry) &&
+      sourceOf(entry) === source &&
+      (selector.catalogName === undefined || catalogNameOf(entry) === selector.catalogName);
+    const matched = enabled.filter(matches);
+    if (
+      selector.catalogName === undefined &&
+      matched.length > 1 &&
+      matched.some((entry) => catalogNameOf(entry) !== undefined)
+    ) {
+      throw new Error(multipleDirectoryCatalogPinsMessage(source));
+    }
+    return enabled.filter((entry) => !matches(entry));
+  }
+  const literal = selector.kind === "literal";
+  if (scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, source, literal)) return enabled;
+  return enabled.filter(
+    (entry) =>
+      sourceOf(entry) !== source ||
+      isLiteralEntry(entry) !== literal ||
+      (scope === "directory" && isProjectCatalogEntry(entry)),
+  );
 }
 
 function updatePersistedSkillByIdentity(
@@ -1506,22 +1559,7 @@ function updatePersistedSkillByIdentity(
     return "non-markdown";
   };
   const withoutMatches = (enabled: unknown[]): unknown[] => {
-    if (selector) {
-      if (selector === "--stored-catalog") {
-        return enabled.filter(
-          (entry) => !(scope === "directory" && isProjectCatalogEntry(entry) && sourceOf(entry) === source),
-        );
-      }
-      const literal = selector === "--stored-literal";
-      if (scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, source, literal))
-        return enabled;
-      return enabled.filter(
-        (entry) =>
-          sourceOf(entry) !== source ||
-          isLiteralEntry(entry) !== literal ||
-          (scope === "directory" && isProjectCatalogEntry(entry)),
-      );
-    }
+    if (selector) return withoutStoredSelectorMatches(env, enabled, scope, source, context, selector);
     const exact = withoutExactLiteralMatches(
       env,
       enabled,
@@ -1984,7 +2022,7 @@ export function usage(allowSession = false): string[] {
     `  ${command} search <query>`,
     `  ${command} add <skill-or-path> ${scopes}`,
     `  ${command} remove <skill-or-path> ${scopes}`,
-    `  ${command} remove <--global|--repo|--directory> <--stored-literal|--stored-expanding|--stored-catalog> -- <saved-spelling>`,
+    `  ${command} remove <--global|--repo|--directory> <--stored-literal|--stored-expanding|--stored-catalog[=<name>]> -- <saved-spelling>`,
     ...(allowSession ? [`  ${command} reload`] : []),
   ];
 }
@@ -2011,33 +2049,52 @@ function anchoredRepoEntryPaths(
   return paths;
 }
 
+function quotePosix(value: string): string {
+  return `'${value.replaceAll("'", "'\"'\"'")}'`;
+}
+
+function quotePowerShell(value: string): string {
+  return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
+}
+
 function storedRemovalCommand(
-  { literal, projectCatalog, scope, source }: ActiveSkillEntry,
+  { catalogName, literal, projectCatalog, scope, source }: ActiveSkillEntry,
   surface: string,
   interactive: boolean | undefined,
 ): string {
-  if (interactive && (source.trim() !== source || /[\r\n]/.test(source))) {
+  const hasInteractiveCatalogWhitespace =
+    projectCatalog === true && catalogName !== undefined && /\s/.test(catalogName);
+  if (interactive && (source.trim() !== source || /[\r\n]/.test(source) || hasInteractiveCatalogWhitespace)) {
     return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
   }
-  const selector: StoredSelector = projectCatalog
-    ? "--stored-catalog"
+  const selectorFlag = projectCatalog
+    ? catalogName !== undefined
+      ? `--stored-catalog=${catalogName}`
+      : "--stored-catalog"
     : literal
       ? "--stored-literal"
       : "--stored-expanding";
-  const command = `${surface} remove --${scope} ${selector} --`;
-  if (interactive) return `${source} (remove with: ${command} ${source})`;
-  const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
-  const powershell = `'${source.replace(/['‘’‚‛]/g, "$&$&")}'`;
-  return `${source} (POSIX shell: ${command} ${posix}; PowerShell: ${command} ${powershell})`;
+  if (interactive) return `${source} (remove with: ${surface} remove --${scope} ${selectorFlag} -- ${source})`;
+  const formatSelector = (quote: (value: string) => string): string =>
+    projectCatalog && catalogName !== undefined && /[^A-Za-z0-9._@-]/.test(catalogName)
+      ? quote(selectorFlag)
+      : selectorFlag;
+  const posix = `${surface} remove --${scope} ${formatSelector(quotePosix)} -- ${quotePosix(source)}`;
+  const powershell = `${surface} remove --${scope} ${formatSelector(quotePowerShell)} -- ${quotePowerShell(source)}`;
+  return `${source} (POSIX shell: ${posix}; PowerShell: ${powershell})`;
 }
 
 function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
   const literal = new Set(entries.map((entry) => entry.literal === true));
   const catalog = new Set(entries.map((entry) => entry.projectCatalog === true));
+  const catalogPins = entries.filter((entry) => entry.projectCatalog === true);
+  const multipleNamedCatalogPins =
+    catalogPins.length > 1 && catalogPins.some((entry) => entry.catalogName !== undefined);
   const expanding = entries.filter(({ source, literal }) => expandsVariables(source, literal === true));
   return (
     literal.size > 1 ||
     catalog.size > 1 ||
+    multipleNamedCatalogPins ||
     (expanding.length > 0 && expanding.length < entries.length) ||
     new Set(expanding.map(({ source }) => source)).size > 1
   );
@@ -2313,12 +2370,14 @@ function persistedAddForm(
   return persistedForm(env, source, normalized, context);
 }
 
-function isStoredSelector(flag: string | undefined, scope: SkillScope): flag is StoredSelector {
-  return (
-    flag === "--stored-literal" ||
-    flag === "--stored-expanding" ||
-    (flag === "--stored-catalog" && scope === "directory")
-  );
+function parseStoredSelector(flag: string | undefined, scope: SkillScope): StoredSelector | undefined {
+  if (flag === "--stored-literal") return { kind: "literal" };
+  if (flag === "--stored-expanding") return { kind: "expanding" };
+  if (scope !== "directory" || flag === undefined) return undefined;
+  if (flag === "--stored-catalog") return { kind: "catalog" };
+  if (!flag.startsWith("--stored-catalog=")) return undefined;
+  const catalogName = flag.slice("--stored-catalog=".length);
+  return catalogName.trim() !== "" && !looksLikePath(catalogName) ? { kind: "catalog", catalogName } : undefined;
 }
 
 function parseMutationArgs(
@@ -2335,14 +2394,8 @@ function parseMutationArgs(
     if (after.length !== 1 || !after[0]?.trim()) throw new Error(usage);
     const scope = scopeFromArgs(before, allowSession);
     if (before.length === 1) return { source: after[0], scope };
-    const selector = before[1];
-    if (
-      command !== "remove" ||
-      scope === "session" ||
-      before.length !== 2 ||
-      before[0] !== `--${scope}` ||
-      !isStoredSelector(selector, scope)
-    ) {
+    const selector = parseStoredSelector(before[1], scope);
+    if (command !== "remove" || scope === "session" || before.length !== 2 || before[0] !== `--${scope}` || !selector) {
       throw new Error(usage);
     }
     return { source: after[0], scope, selector };
@@ -2842,7 +2895,7 @@ function parseInteractiveMutationArgs(command: string, rest: string): string[] |
   if (prefix && interactiveScopeFlags.has(prefix[0])) {
     const literal = splitFirstToken(prefix[1]);
     if (literal?.[0] === "--") return [command, prefix[0], "--", literal[1]];
-    if (literal && command === "remove" && isStoredSelector(literal[0], prefix[0].slice(2) as SkillScope)) {
+    if (literal && command === "remove" && parseStoredSelector(literal[0], prefix[0].slice(2) as SkillScope)) {
       const operand = splitFirstToken(literal[1]);
       if (operand?.[0] === "--") return [command, prefix[0], literal[0], "--", operand[1]];
     }

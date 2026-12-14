@@ -6186,7 +6186,9 @@ test("directory catalog pins stay distinct from explicit path activations and re
     const active = await runSkillsCommand(env, ["active"], options);
     assert.equal(active.exitCode, 0, active.lines.join("\n"));
     assert.ok(
-      active.lines.some((line) => line.includes("--directory --stored-catalog -- '.agents/skills/review/SKILL.md'")),
+      active.lines.some((line) =>
+        line.includes("--directory --stored-catalog=review -- '.agents/skills/review/SKILL.md'"),
+      ),
       active.lines.join("\n"),
     );
     assert.ok(
@@ -6231,7 +6233,9 @@ test("directory catalog pins stay distinct from explicit path activations and re
   ]);
   const dollarActive = await runSkillsCommand(env, ["active"], options);
   assert.ok(
-    dollarActive.lines.some((line) => line.includes("--directory --stored-catalog -- '.agents/skills/$TAG/SKILL.md'")),
+    dollarActive.lines.some((line) =>
+      line.includes("--directory --stored-catalog=tagged -- '.agents/skills/$TAG/SKILL.md'"),
+    ),
     dollarActive.lines.join("\n"),
   );
   assert.ok(
@@ -6444,4 +6448,110 @@ test("directory catalogName matches bare-name removal without masking a conflict
   assert.equal(reverseConflict.exitCode, 1, reverseConflict.lines.join("\n"));
   assert.match(firstLine(reverseConflict), /catalog skill review is already active/u);
   assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+});
+
+test("exact catalog pin removal includes catalogName and rejects ambiguous path-only removal", async () => {
+  const root = "/work";
+  const config = "/agent/directory-skills.json";
+  for (const relativeSkillPath of [".agents/skills/$team/SKILL.md", ".agents/skills/shared/SKILL.md"]) {
+    const skillFile = `${root}/${relativeSkillPath}`;
+    let skillName = "alpha";
+    const { env, store } = createEnvironment({
+      files: { [root]: "", [skillFile]: "" },
+      git: { "rev-parse --show-toplevel": root, "remote get-url origin": "https://github.com/team/app.git" },
+    });
+    env.path = posix;
+    env.fs.isDirectory = (path) => path === root;
+    env.createSettingsManager = () => ({ isProjectTrusted: () => true });
+    env.loadSkillsFromDir = ({ dir }) =>
+      dir === `${root}/.agents/skills`
+        ? { skills: [{ name: skillName, description: "", filePath: skillFile }] }
+        : { skills: [] };
+    const options = { cwd: root, agentDir: "/agent" };
+
+    // Add the same checkout file twice under different frontmatter names.
+    assert.equal((await runSkillsCommand(env, ["add", "alpha", "--directory"], options)).exitCode, 0);
+    skillName = "beta";
+    assert.equal((await runSkillsCommand(env, ["add", "beta", "--directory"], options)).exitCode, 0);
+    const alphaPin = { source: relativeSkillPath, literal: true, projectCatalog: true, catalogName: "alpha" };
+    const betaPin = { source: relativeSkillPath, literal: true, projectCatalog: true, catalogName: "beta" };
+    assert.deepEqual(readStored(store, config)[root].enabled, [alphaPin, betaPin]);
+
+    // `active` displays distinct exact selectors including each pin's catalogName on both CLI and interactive surfaces.
+    const cliActive = await runSkillsCommand(env, ["active"], options);
+    assert.equal(cliActive.exitCode, 0, cliActive.lines.join("\n"));
+    assert.ok(
+      cliActive.lines.some((line) => line.includes(`--directory --stored-catalog=alpha -- '${relativeSkillPath}'`)),
+      cliActive.lines.join("\n"),
+    );
+    assert.ok(
+      cliActive.lines.some((line) => line.includes(`--directory --stored-catalog=beta -- '${relativeSkillPath}'`)),
+      cliActive.lines.join("\n"),
+    );
+    const interactiveActive = await runSkillsCommand(env, ["active"], { ...options, allowSession: true });
+    assert.ok(
+      interactiveActive.lines.some((line) =>
+        line.includes(`/skills remove --directory --stored-catalog=alpha -- ${relativeSkillPath}`),
+      ),
+      interactiveActive.lines.join("\n"),
+    );
+    assert.ok(
+      interactiveActive.lines.some((line) =>
+        line.includes(`/skills remove --directory --stored-catalog=beta -- ${relativeSkillPath}`),
+      ),
+      interactiveActive.lines.join("\n"),
+    );
+
+    // Path-only `--stored-catalog` and ordinary path removal reject while multiple pins share the path.
+    const ambiguousCalls = [
+      ["remove", "--directory", "--stored-catalog", "--", relativeSkillPath],
+      ["remove", relativeSkillPath, "--directory"],
+      ...(relativeSkillPath.includes("$") ? [] : [["remove", skillFile, "--directory"]]),
+    ];
+    for (const args of ambiguousCalls) {
+      const ambiguous = await runSkillsCommand(env, args, options);
+      assert.equal(ambiguous.exitCode, 1, `${args.join(" ")}: ${ambiguous.lines.join("\n")}`);
+      assert.match(firstLine(ambiguous), /matches multiple directory catalog pins/u);
+      assert.deepEqual(readStored(store, config)[root].enabled, [alphaPin, betaPin]);
+    }
+
+    // Named exact selector removes only the listed pin (verified via interactive parser as well).
+    /** @type {string[]} */
+    const interactiveOut = [];
+    await handleSkillsInteractive(env, `/skills remove --directory --stored-catalog=alpha -- ${relativeSkillPath}`, {
+      cwd: root,
+      agentDir: "/agent",
+      settingsManager: { isProjectTrusted: () => true },
+      additionalSkillPaths: [],
+      resolveResourcePath: (path) => path,
+      isBusy: () => false,
+      reload: () => Promise.resolve(),
+      showWarning: (message) => assert.fail(message),
+      showError: (message) => assert.fail(message),
+      showOutput: (message) => interactiveOut.push(message),
+    });
+    assert.equal(interactiveOut.length, 1);
+    assert.deepEqual(readStored(store, config)[root].enabled, [betaPin]);
+
+    // Once only one pin remains at the path, the path-only selector removes it cleanly.
+    const remaining = await runSkillsCommand(
+      env,
+      ["remove", "--directory", "--stored-catalog", "--", relativeSkillPath],
+      options,
+    );
+    assert.equal(remaining.exitCode, 0, remaining.lines.join("\n"));
+    assert.equal(readStored(store, config)[root], undefined);
+
+    // Invalid `--stored-catalog=` syntax and non-directory usage are rejected.
+    for (const bad of [
+      ["remove", "--directory", "--stored-catalog=", "--", relativeSkillPath],
+      ["remove", "--directory", "--stored-catalog=./path", "--", relativeSkillPath],
+      ["remove", "--repo", "--stored-catalog=alpha", "--", relativeSkillPath],
+      ["remove", "--global", "--stored-catalog=alpha", "--", relativeSkillPath],
+    ]) {
+      const rejected = await runSkillsCommand(env, bad, options);
+      assert.equal(rejected.exitCode, 1);
+      assert.match(firstLine(rejected), /^Usage:/u);
+    }
+  }
 });
