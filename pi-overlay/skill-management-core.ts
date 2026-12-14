@@ -1204,7 +1204,12 @@ export function updatePersistedSkill(
       ? {
           recheckDirectoryAdd: () => {
             const previous = resolvedTarget.location.key;
-            if (resolveDirectoryKey(env, options.cwd) !== previous) {
+            const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
+            if (
+              resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
+              (resolvedTarget.directoryInCheckout !== undefined &&
+                (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)
+            ) {
               throw new Error("Directory scope base changed while adding the skill; retry the command.");
             }
             const path = typeof identity === "object" ? identity.path : validatedPath;

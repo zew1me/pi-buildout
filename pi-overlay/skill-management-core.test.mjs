@@ -5943,3 +5943,50 @@ test("resolveActiveSkillPaths keeps surviving explicit operands raw so Pi normal
   });
   assert.deepEqual(preferred, { paths: ["../tmp/review.md"], diagnostics: [] });
 });
+
+test("directory add aborts under the lock if a plain directory becomes a Git checkout during catalog resolution", async () => {
+  const cwd = "/work";
+  const config = "/agent/directory-skills.json";
+  const skillPath = `${cwd}/.pi/skills/review/SKILL.md`;
+  let initializedGit = false;
+  /** @type {boolean[]} */
+  const probeHeldStates = [];
+  const { env, store, writes, locks } = createEnvironment({
+    files: { [cwd]: "", [skillPath]: "" },
+  });
+  env.path = posix;
+  env.createSettingsManager = () => ({ isProjectTrusted: () => true });
+  env.loadSkillsFromDir = ({ dir }) =>
+    dir === `${cwd}/.pi/skills`
+      ? { skills: [{ name: "review", description: "", filePath: skillPath }] }
+      : { skills: [] };
+  env.execFileSync = (_file, args) => {
+    if (gitCommand(args) === "rev-parse --show-toplevel") {
+      probeHeldStates.push(locks.some(({ held }) => held));
+      if (initializedGit) return `${cwd}\n`;
+      throw nonRepositoryError();
+    }
+    throw nonRepositoryError();
+  };
+  const resolvePackages = env.resolvePackageResources;
+  env.resolvePackageResources = async (options) => {
+    initializedGit = true;
+    return await resolvePackages(options);
+  };
+
+  const changed = await runSkillsCommand(env, ["add", "review", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(changed.exitCode, 1);
+  assert.match(firstLine(changed), /Directory scope base changed while adding the skill; retry the command\./);
+  assert.equal(store.has(config), false);
+  assert.deepEqual(writes, []);
+  assert.equal(probeHeldStates.at(-1), true);
+
+  // An unchanged plain directory still allows cwd-only catalog names.
+  initializedGit = false;
+  probeHeldStates.length = 0;
+  env.resolvePackageResources = resolvePackages;
+  const stable = await runSkillsCommand(env, ["add", "review", "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[cwd].enabled, ["review"]);
+  assert.equal(probeHeldStates.at(-1), true);
+});
