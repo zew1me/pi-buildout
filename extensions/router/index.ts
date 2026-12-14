@@ -542,6 +542,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   ): Promise<ModelRoute<RouterState>> {
     refreshGoUsage(ctx);
     refreshCodexUsage(ctx);
+    refreshAntigravityUsage(ctx);
     const state = normalizeRouterState(request.state);
     const messages = request.messages as readonly SynopsisMessage[];
     const user = lastUser(messages);

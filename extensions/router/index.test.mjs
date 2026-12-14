@@ -1547,6 +1547,30 @@ describe("router extension", () => {
     assert.deepEqual(journaled(h.agentDir), []);
   });
 
+  it("refreshes the Antigravity meter on a turn that never fires the input hook", async () => {
+    const neon = antigravityModel("gemini-4-neon");
+    const prompt = "add a retry flag across the client";
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["antigravity", "openai-codex"],
+      catalog: [...CATALOG, neon],
+      antigravityRun: async ({ args }) => ({
+        code: 0,
+        stdout: args[0] === "--version" ? "1.5.22" : agyUsage(0.3, 0),
+        stderr: "",
+        timedOut: false,
+      }),
+    });
+    await h.fire("session_start", { reason: "startup" });
+    // Programmatic turns (sendUserMessage, queued subagent deliveries) reach the router without an `input` event, as
+    // they do for the Go and Codex meters, which `routeUser` refreshes itself.
+    await h.route({ reason: "user", messages: h.user(prompt) });
+    await eventuallyStatus(h, (text) => {
+      assert.match(text, /Antigravity CLI quota/);
+    });
+    await h.fire("session_shutdown");
+  });
+
   it("does not poll Antigravity when disabled even with the native model selected", async () => {
     let calls = 0;
     const h = harness({
