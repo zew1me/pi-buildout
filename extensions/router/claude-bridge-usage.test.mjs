@@ -191,6 +191,53 @@ test("expires a reading at the earliest reset, counting a named plan window whos
   assert.equal(overage?.resetAt, weekly * 1_000);
 });
 
+test("ignores a rejection whose window has already reset, or whose reset cannot be read", () => {
+  const rejected = {
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-representative-claim": "five_hour",
+  };
+  const expired = String(NOW_SEC - 5);
+  // The bridge can hold an event until the next provider call, so a rejection can arrive after its window renewed.
+  // Caching it would exclude the route for the whole TTL.
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders({ ...rejected, "anthropic-ratelimit-unified-reset": expired }, NOW),
+    undefined,
+  );
+  // A healthy second window must not turn the expired rejection into a hold lasting until that window's reset.
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders(
+      {
+        ...rejected,
+        "anthropic-ratelimit-unified-reset": expired,
+        "anthropic-ratelimit-unified-7d-utilization": "0.3",
+        "anthropic-ratelimit-unified-7d-reset": String(NOW_SEC + 3 * 86_400),
+      },
+      NOW,
+    ),
+    undefined,
+  );
+  assert.equal(
+    parseClaudeBridgeRateLimitHeaders({ ...rejected, "anthropic-ratelimit-unified-reset": "soon" }, NOW),
+    undefined,
+  );
+  // A rejection that is still in force, or an expired reset on an allowed event, is read as before.
+  const live = parseClaudeBridgeRateLimitHeaders(
+    { ...rejected, "anthropic-ratelimit-unified-reset": String(NOW_SEC + 600) },
+    NOW,
+  );
+  assert.equal(live?.fraction, 1);
+  const allowed = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "allowed",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      "anthropic-ratelimit-unified-reset": expired,
+      "anthropic-ratelimit-unified-7d-utilization": "0.3",
+    },
+    NOW,
+  );
+  assert.equal(allowed?.fraction, 0.3);
+});
+
 test("rejects malformed allowlisted headers and ignores expired windows", () => {
   assert.equal(
     parseClaudeBridgeRateLimitHeaders(

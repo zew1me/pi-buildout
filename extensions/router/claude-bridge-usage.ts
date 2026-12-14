@@ -189,6 +189,12 @@ export function parseClaudeBridgeRateLimitHeaders(
       ? topResetParsed.resetAt
       : undefined;
 
+  // A rejected plan window whose reset has passed (the bridge can hold an event until the next provider call) or cannot
+  // be read says nothing about the plan now: caching it would exclude the route for the whole TTL.
+  const resetUnusable =
+    topResetParsed.malformed || (topResetParsed.resetAt !== undefined && topResetParsed.resetAt <= now);
+  if (rejected && claimAbbr !== undefined && resetUnusable) return undefined;
+
   const windows = collectPlanWindows(lower, claimAbbr, now);
   if (!windows) return undefined;
   if (!rejected && windows.length === 0) return undefined;
