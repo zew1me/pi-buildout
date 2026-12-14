@@ -2849,16 +2849,18 @@ test("a rootless repository removal explains a listed checkout-relative entry", 
 });
 
 test("a repository add aborts under the lock if the checkout changes before writing", async () => {
-  const { env, store, writes } = createEnvironment({ files: { "/work/outer/sub/skills/review": "" } });
+  const { env, store, writes, locks } = createEnvironment({ files: { "/work/outer/sub/skills/review": "" } });
   env.path.resolve = posix.resolve;
-  let lookups = 0;
+  /** @type {boolean[]} */
+  const probeHeldStates = [];
   env.execFileSync = (_file, args) => {
     const command = gitCommand(args);
     if (command === "remote get-url upstream") return "git@github.com:team/outer.git";
     if (command === "rev-parse --show-toplevel") {
-      lookups += 1;
-      // `sub` becomes a nested checkout after the first lookup.
-      return checkoutOutput(args, lookups === 1 ? "/work/outer" : "/work/outer/sub");
+      const held = locks.some((lock) => lock.held);
+      probeHeldStates.push(held);
+      // `sub` becomes a nested checkout only once the configuration lock is held.
+      return checkoutOutput(args, held ? "/work/outer/sub" : "/work/outer");
     }
     throw nonRepositoryError();
   };
@@ -2870,14 +2872,17 @@ test("a repository add aborts under the lock if the checkout changes before writ
   assert.match(firstLine(result), /Repository scope bucket changed while adding the skill; retry the command\./);
   assert.equal(store.has("/agent/repo-skills.json"), false);
   assert.deepEqual(writes, []);
-  assert.equal(lookups, 2);
+  assert.deepEqual(probeHeldStates, [false, true]);
 
   // When the checkout stays unchanged across the lock recheck, the captured bucket and root are written.
-  lookups = 0;
+  probeHeldStates.length = 0;
   env.execFileSync = (_file, args) => {
     const command = gitCommand(args);
     if (command === "remote get-url upstream") return "git@github.com:team/outer.git";
-    if (command === "rev-parse --show-toplevel") return checkoutOutput(args, "/work/outer");
+    if (command === "rev-parse --show-toplevel") {
+      probeHeldStates.push(locks.some((lock) => lock.held));
+      return checkoutOutput(args, "/work/outer");
+    }
     throw nonRepositoryError();
   };
   const stable = await runSkillsCommand(env, ["add", "skills/review", "--repo"], {
@@ -2885,6 +2890,7 @@ test("a repository add aborts under the lock if the checkout changes before writ
     agentDir: "/agent",
   });
   assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+  assert.deepEqual(probeHeldStates, [false, true]);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/outer"].enabled, [
     "./sub/skills/review",
   ]);
@@ -5667,7 +5673,9 @@ test("repo add aborts under the lock if the repository key changes during catalo
   const cwd = "/work/app";
   const config = "/agent/repo-skills.json";
   let originUrl = "https://github.com/team/alpha.git";
-  const { env, store, writes } = createEnvironment({
+  /** @type {boolean[]} */
+  const remoteHeldStates = [];
+  const { env, store, writes, locks } = createEnvironment({
     files: { [cwd]: "", "/pkg/review": "" },
     catalog: ["review"],
   });
@@ -5677,7 +5685,10 @@ test("repo add aborts under the lock if the repository key changes during catalo
     if (command.startsWith("rev-parse --is-inside-git-dir")) {
       return `false\ntrue\n${cwd}/.git\n--max-count=0\n${cwd}\n${cwd}/.git\n--max-count=1\n${cwd}\n`;
     }
-    if (command.endsWith("remote get-url -- origin")) return `${originUrl}\n`;
+    if (command.endsWith("remote get-url -- origin")) {
+      remoteHeldStates.push(locks.some((lock) => lock.held));
+      return `${originUrl}\n`;
+    }
     throw Object.assign(new Error("missing"), { status: 2, stderr: "error: No such remote 'upstream'\n" });
   };
   const resolvePackages = env.resolvePackageResources;
@@ -5690,11 +5701,14 @@ test("repo add aborts under the lock if the repository key changes during catalo
   assert.match(firstLine(changed), /Repository scope bucket changed while adding the skill; retry the command\./);
   assert.equal(store.has(config), false);
   assert.deepEqual(writes, []);
+  assert.deepEqual(remoteHeldStates, [false, true]);
 
   // When the repository key stays stable across catalog resolution, the captured bucket is written normally.
+  remoteHeldStates.length = 0;
   env.resolvePackageResources = resolvePackages;
   const stable = await runSkillsCommand(env, ["add", "review", "--repo"], { cwd, agentDir: "/agent" });
   assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+  assert.deepEqual(remoteHeldStates, [false, true]);
   assert.deepEqual(readStored(store, config)["github.com:team/beta"].enabled, ["review"]);
 });
 
