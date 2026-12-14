@@ -114,7 +114,7 @@ function codexReply(timestamp) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, antigravityRun?: import("./antigravity-usage.ts").AntigravityCommandRunner, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -200,6 +200,7 @@ function harness(options = {}) {
     env: options.env ?? {},
     now: options.now ?? (() => 1_000_000_000),
     ...(options.usageFetch && { usageFetch: options.usageFetch }),
+    ...(options.antigravityRun && { antigravityRun: options.antigravityRun }),
   });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
     for (const handler of handlers[event] ?? []) await handler(payload, ctx);
@@ -1177,6 +1178,105 @@ describe("router extension", () => {
     });
     await h.fire("session_shutdown");
     assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("captures Claude usage from the actual routed continuation, not the original selection", async () => {
+    const claude = model("claude-bridge", "claude-opus-5-5", { api: "claude-bridge", baseUrl: "claude-bridge" });
+    const h = harness({ catalog: [...CATALOG, claude] });
+    const response = {
+      status: 200,
+      headers: {
+        "anthropic-ratelimit-unified-5h-utilization": "0.43",
+        "anthropic-ratelimit-unified-5h-reset": "4600000",
+      },
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("Fix the next bug") });
+    await h.fire("after_provider_response", response);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Claude Code subscription/);
+    await h.route({ reason: "continuation", state: first.state, previous: { model: claude } });
+    await h.fire("after_provider_response", response);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /Claude Code subscription \(bridge\): 43% used/);
+    await h.fire("session_start", { reason: "new" });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Claude Code subscription/);
+    await h.fire("session_shutdown");
+    assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("captures a directly selected Claude bridge by default and honors the opt-out", async () => {
+    for (const enabled of [true, false]) {
+      const h = harness({ config: enabled ? {} : { claudeBridgeUsage: false } });
+      h.ctx.model = model("claude-bridge", "claude-opus-5-5", { api: "claude-bridge", baseUrl: "claude-bridge" });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("after_provider_response", {
+        status: 200,
+        headers: {
+          "anthropic-ratelimit-unified-7d-utilization": "0.72",
+          "anthropic-ratelimit-unified-7d-reset": "4600000",
+        },
+      });
+      await h.command().handler("status", h.ctx);
+      assert.equal(/Claude Code subscription \(bridge\): 72% used/.test(h.notes.at(-1)), enabled);
+      await h.fire("session_shutdown");
+    }
+  });
+
+  it("refreshes Antigravity CLI quota in the background for native bridge routes only", async () => {
+    const gemini = model("antigravity", "gemini-4-neon", { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
+    /** @type {string[][]} */
+    const calls = [];
+    const sample = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [{ name: "Gemini", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.69 }] }],
+        },
+      },
+    });
+    const h = harness({
+      authed: ["antigravity"],
+      catalog: [...CATALOG, gemini],
+      antigravityRun: async ({ args }) => {
+        calls.push([...args]);
+        return { code: 0, stdout: args[0] === "--version" ? "1.5.22" : sample, stderr: "", timedOut: false };
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("status", h.ctx);
+    assert.deepEqual(calls, []);
+    // A steering input must not go through classifier preparation but can refresh the usage meter.
+    await h.fire("input", { text: "continue", streamingBehavior: "steer" });
+    await eventuallyStatus(h, (text) => {
+      assert.match(text, /Antigravity CLI quota \(host account\): Gemini 31% used/);
+    });
+    await h.fire("input", { text: "continue", streamingBehavior: "steer" });
+    assert.deepEqual(calls, [["--version"], ["usage", "--output-format", "json"]]);
+    h.ctx.model = CATALOG[0];
+    await h.fire("model_select");
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Antigravity CLI quota/);
+    await h.fire("session_shutdown");
+    assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("does not poll Antigravity when disabled even with the native model selected", async () => {
+    let calls = 0;
+    const h = harness({
+      config: { antigravityUsagePollMs: 0 },
+      antigravityRun: async () => {
+        calls++;
+        throw new Error("polling is disabled");
+      },
+    });
+    h.ctx.model = model("antigravity", "gemini-4-neon", { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("input", { text: "continue" });
+    await h.fire("session_shutdown");
+    assert.equal(calls, 0);
   });
 
   it("records usage while another model is selected, without routing side effects", async () => {

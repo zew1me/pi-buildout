@@ -2,6 +2,24 @@
 
 ## Model router (`extensions/router`)
 
+### Claude Code and Antigravity usage
+
+- [`stablyai/orca`](https://github.com/stablyai/orca) at
+  [`934d77b`](https://github.com/stablyai/orca/commit/934d77b350cb8850dc256d001766a5b998db6b7b), MIT (Lovecast Inc.):
+  conceptual and protocol reference only; no code copied. Reviewed its provider rate-limit collectors: keep subscription
+  windows separate from per-turn token accounting, use the silent `agy usage` subcommand starting at 1.5.22, and read
+  structured quota groups rather than rounded display text. Not adopted: Claude OAuth credential access or direct usage
+  requests, Antigravity keychain/account management, older `-p /usage` fallback, or Orca's account switching and history
+  stack.
+- [`elidickinson/pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge), installed npm version `0.13.3`,
+  MIT: interoperability reference for provider identity and the `anthropic-ratelimit-unified-*` fields it synthesizes
+  from Claude Agent SDK events. No bridge code, SDK, or transcript reading was adopted.
+- [`EstebanForge/pi-extensions`](https://github.com/EstebanForge/pi-extensions), installed
+  `@estebanforge/pi-antigravity-bridge` version `1.23.2`, MIT: interoperability reference for identifying a native
+  bridge model and its use of `AGY_BIN`. No bridge code, ACP driver, or estimation logic was adopted.
+
+### Routing policy and mechanics
+
 This section supersedes, for the router only, the "router … intentionally not adopted" notes in the subagent context
 mode and npm packaging sections below: a simplified router is now adopted from the sources listed here.
 

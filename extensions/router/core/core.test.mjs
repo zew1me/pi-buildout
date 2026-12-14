@@ -97,6 +97,23 @@ describe("config", () => {
     }
   });
 
+  it("captures bridge usage by default and validates each opt-out", () => {
+    assert.equal(DEFAULT_CONFIG.claudeBridgeUsage, true);
+    assert.equal(DEFAULT_CONFIG.antigravityUsagePollMs, 60_000);
+    const disabled = mergeConfigLayer(DEFAULT_CONFIG, { claudeBridgeUsage: false, antigravityUsagePollMs: 0 }, "valid");
+    assert.equal(disabled.config.claudeBridgeUsage, false);
+    assert.equal(disabled.config.antigravityUsagePollMs, 0);
+    assert.deepEqual(disabled.warnings, []);
+    const invalid = mergeConfigLayer(
+      disabled.config,
+      { claudeBridgeUsage: "true", antigravityUsagePollMs: 9_999 },
+      "invalid",
+    );
+    assert.equal(invalid.config.claudeBridgeUsage, false);
+    assert.equal(invalid.config.antigravityUsagePollMs, 0);
+    assert.equal(invalid.warnings.length, 2);
+  });
+
   it("lets a configured quota group claim providers and keeps budgets on invalid values", () => {
     const first = mergeConfigLayer(
       DEFAULT_CONFIG,

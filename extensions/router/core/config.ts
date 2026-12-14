@@ -60,6 +60,10 @@ export type RouterConfig = {
   openCodeUsagePollMs: number;
   /** Minimum interval between ChatGPT/Codex subscription usage refreshes; zero disables polling. */
   codexUsagePollMs: number;
+  /** Whether to capture subscription usage headers from Claude Code through the bridge. */
+  claudeBridgeUsage: boolean;
+  /** Minimum interval between Antigravity CLI allowance refreshes; zero disables polling. */
+  antigravityUsagePollMs: number;
   /** Band-relative cost weights per archetype; the newest committed snapshot by default. */
   costWeights: CostWeights;
   /**
@@ -86,7 +90,7 @@ export const DEFAULT_CONFIG: RouterConfig = {
     opencode: { providers: ["opencode"], budgets: {} },
     "openai-codex": { providers: ["openai-codex"], budgets: {} },
     "openai-api": { providers: ["openai"], budgets: {} },
-    // Attribute usage only; budgets and native usage polling are separate work (#134-#137).
+    // Bridge meters are sampled separately; no assumed quota budgets.
     "claude-bridge": { providers: ["claude-bridge"], budgets: {} },
     antigravity: { providers: ["antigravity"], budgets: {} },
     "github-copilot": { providers: ["github-copilot"], budgets: {} },
@@ -115,6 +119,8 @@ export const DEFAULT_CONFIG: RouterConfig = {
   switchHorizon: 5,
   openCodeUsagePollMs: 60_000,
   codexUsagePollMs: 60_000,
+  claudeBridgeUsage: true,
+  antigravityUsagePollMs: 60_000,
   costWeights: loadCostWeights().weights,
   costExponent: 0.15,
   telemetryPath: "",
@@ -329,7 +335,7 @@ function positiveSetting(
   };
 }
 
-function pollSetting(key: "openCodeUsagePollMs" | "codexUsagePollMs"): Applier {
+function pollSetting(key: "openCodeUsagePollMs" | "codexUsagePollMs" | "antigravityUsagePollMs"): Applier {
   return (config, value, warn) => {
     if (typeof value === "number" && Number.isSafeInteger(value) && (value === 0 || value >= 10_000)) {
       config[key] = value;
@@ -360,6 +366,11 @@ const APPLIERS: Record<string, Applier> = {
   downgradeStreak: positiveSetting("downgradeStreak"),
   openCodeUsagePollMs: pollSetting("openCodeUsagePollMs"),
   codexUsagePollMs: pollSetting("codexUsagePollMs"),
+  claudeBridgeUsage: (config, value, warn) => {
+    if (typeof value === "boolean") config.claudeBridgeUsage = value;
+    else warn("claudeBridgeUsage must be a boolean");
+  },
+  antigravityUsagePollMs: pollSetting("antigravityUsagePollMs"),
   costExponent: (config, value, warn) => {
     config.costExponent = parseCostExponent(value ?? Number.NaN, warn, "global setting") ?? config.costExponent;
   },

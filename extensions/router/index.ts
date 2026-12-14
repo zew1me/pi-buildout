@@ -42,6 +42,14 @@ import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
 import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import {
+  ANTIGRAVITY_PROVIDER,
+  AntigravityUsage,
+  isNativeAntigravityModel,
+  resolveAntigravityBinary,
+} from "./antigravity-usage.ts";
+import type { AntigravityCommandRunner } from "./antigravity-usage.ts";
+import { ClaudeBridgeUsage, isNativeClaudeBridgeModel } from "./claude-bridge-usage.ts";
 import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
 import type { CodexCredential } from "./codex-usage.ts";
 import { GoLogin } from "./go-login.ts";
@@ -66,6 +74,7 @@ export type RouterOptions = {
   env?: Record<string, string | undefined>;
   now?: () => number;
   usageFetch?: typeof fetch;
+  antigravityRun?: AntigravityCommandRunner;
 };
 
 type LastDecision = {
@@ -176,6 +185,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     },
   );
 
+  const claudeBridgeUsage = new ClaudeBridgeUsage({ now });
+  const antigravityUsage = new AntigravityUsage({
+    now,
+    ...(options.antigravityRun && { runCommand: options.antigravityRun }),
+  });
+
   let config: RouterConfig = loadConfig({
     globalPath: join(agentDir, "router.json"),
     env,
@@ -191,6 +206,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let steerPending = false;
   let prefetch: { prompt: string; promise: Promise<ChainResult> } | undefined;
   let lastDispatched: RouteRef | undefined;
+  /** Actual request model, including continuations, direct (compaction) calls, and retries that keep the model. */
+  let routedResponseModel: Model<Api> | undefined;
   /** Cache share of the last response, tied to the route that produced it. */
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
@@ -395,6 +412,21 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         void codexUsage.refresh(config.codexUsagePollMs, codexLogin.current());
       }
     });
+  }
+
+  function antigravityBinary(ctx: ExtensionContext): string | undefined {
+    if (config.antigravityUsagePollMs === 0) return undefined;
+    const registry = ctx.modelRegistry;
+    if (isNativeAntigravityModel(ctx.model)) return resolveAntigravityBinary(env);
+    if (!isRouterModel(ctx.model)) return undefined;
+    const canUse = (route: RouteRef) => {
+      if (route.provider !== ANTIGRAVITY_PROVIDER) return false;
+      const model = registry.find(route.provider, route.modelId);
+      return model !== undefined && isNativeAntigravityModel(model) && registry.hasConfiguredAuth(model);
+    };
+    if (canUse(config.baseline) || TIERS.some((tier) => config.tiers[tier].some(canUse))) {
+      return resolveAntigravityBinary(env);
+    }
   }
 
   /** `allowProbe`: a held group due a probe is eligible; only paths that `dispatch` the result may pass it. */
@@ -672,27 +704,39 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     name: "Router (auto)",
     input: ["text", "image"],
     async route(request, ctx) {
-      switch (request.reason) {
-        case "direct": {
-          clearedHold = undefined;
-          // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
-          const route =
-            mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
-          const resolved = resolve(ctx, route, request.previous);
-          return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
-        }
-        case "continuation":
-          return routeContinuation(request, ctx);
-        case "retry":
-          return routeRetry(request, ctx);
-        default:
-          return routeUser(request, ctx);
-      }
+      const result = await routeRequest(request, ctx);
+      routedResponseModel = result.model;
+      return result;
     },
   });
 
+  function routeRequest(
+    request: ModelRouteRequest<RouterState>,
+    ctx: ExtensionContext,
+  ): ModelRoute<RouterState> | Promise<ModelRoute<RouterState>> {
+    switch (request.reason) {
+      case "direct": {
+        clearedHold = undefined;
+        // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
+        const route =
+          mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
+        const resolved = resolve(ctx, route, request.previous);
+        return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
+      }
+      case "continuation":
+        return routeContinuation(request, ctx);
+      case "retry":
+        return routeRetry(request, ctx);
+      default:
+        return routeUser(request, ctx);
+    }
+  }
+
   pi.on("session_start", (event, ctx) => {
     sessionGeneration += 1;
+    routedResponseModel = undefined;
+    claudeBridgeUsage.stop();
+    antigravityUsage.stop();
     const loaded = loadConfig({
       globalPath: join(agentDir, "router.json"),
       projectPath: join(ctx.cwd, ".pi", "router.json"),
@@ -723,6 +767,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("model_select", (_event, ctx) => {
+    routedResponseModel = undefined;
+    if (!antigravityBinary(ctx)) antigravityUsage.stop();
     setStatus(ctx);
     if (isRouterModel(ctx.model)) {
       refreshGoUsage(ctx, false);
@@ -741,6 +787,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("session_shutdown", async () => {
     sessionGeneration += 1;
+    routedResponseModel = undefined;
+    claudeBridgeUsage.stop();
+    antigravityUsage.stop();
     goLogin.stop();
     goUsage.stop();
     codexLogin.stop();
@@ -751,6 +800,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("input", (event, ctx) => {
+    void antigravityUsage.refresh(config.antigravityUsagePollMs, antigravityBinary(ctx), env);
     if (!isRouterModel(ctx.model)) return { action: "continue" };
     refreshGoUsage(ctx);
     refreshCodexUsage(ctx);
@@ -772,6 +822,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("after_provider_response", (event, ctx) => {
+    // Pi 1.9 omits the model from this event. Use the model returned by the current virtual request, not the user
+    // route's bookkeeping (`lastDispatched`), which does not track direct/continuation calls or all retries.
+    const model = isRouterModel(ctx.model) ? routedResponseModel : ctx.model;
+    if (config.claudeBridgeUsage && isNativeClaudeBridgeModel(model)) {
+      claudeBridgeUsage.recordHeaders(event.headers);
+    }
     // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
     if (!lastDispatched || !isRouterModel(ctx.model)) return;
     const group = quotaGroupFor(config, lastDispatched.provider);
@@ -803,6 +859,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("agent_end", (event, ctx) => {
+    routedResponseModel = undefined;
     // Every response counts against its provider's quota, whichever model the user selected.
     const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {
@@ -896,6 +953,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (codexFraction !== undefined) {
       lines.push(`ChatGPT/Codex subscription (undocumented API): ${(codexFraction * 100).toFixed(0)}% used`);
     }
+    const claudeFraction = config.claudeBridgeUsage ? claudeBridgeUsage.sample()?.fraction : undefined;
+    if (claudeFraction !== undefined) {
+      lines.push(`Claude Code subscription (bridge): ${(claudeFraction * 100).toFixed(0)}% used`);
+    }
+    const antigravityStatus = antigravityUsage.display(antigravityBinary(ctx));
+    if (antigravityStatus) lines.push(antigravityStatus);
     const cooling = Object.entries(quota.cooldowns)
       .filter(([, c]) => c.until > now())
       .map(([key, c]) => describeCooldown(key, c));
