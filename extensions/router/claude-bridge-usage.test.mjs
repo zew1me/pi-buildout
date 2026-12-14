@@ -298,6 +298,45 @@ test("ignores any rejection whose reset has passed, and never holds a rejection 
   assert.equal(unknownEnd?.exhaustedUntil, undefined);
 });
 
+test("expires a rejection at its own reset even when that reset is not a plan window's", () => {
+  const soon = NOW_SEC + 120;
+  const weekly = NOW_SEC + 3 * 86_400;
+  const healthy = {
+    "anthropic-ratelimit-unified-7d-utilization": "0.3",
+    "anthropic-ratelimit-unified-7d-reset": String(weekly),
+  };
+  // The event's reset ends the rejection (and, as a stale reading, it counts for nothing after it) whichever window it
+  // names; it ends no hold, since it may be Extra Usage's.
+  for (const claim of ["overage", undefined]) {
+    const headers = {
+      "anthropic-ratelimit-unified-status": "rejected",
+      ...(claim && { "anthropic-ratelimit-unified-representative-claim": claim }),
+      "anthropic-ratelimit-unified-reset": String(soon),
+      ...healthy,
+    };
+    const parsed = parseClaudeBridgeRateLimitHeaders(headers, NOW);
+    assert.equal(parsed?.resetAt, soon * 1_000, claim ?? "unclaimed");
+    assert.equal(parsed?.exhaustedUntil, undefined, claim ?? "unclaimed");
+    let clock = NOW;
+    const usage = new ClaudeBridgeUsage({ now: () => clock });
+    usage.recordHeaders(headers);
+    assert.equal(usage.fraction(), 1);
+    clock = soon * 1_000 + 1;
+    assert.equal(usage.fraction(), undefined, `${claim ?? "unclaimed"}: still cached after its own reset`);
+  }
+  // A reading that is not a rejection keeps expiring with the plan windows: an Extra Usage reset says nothing about them.
+  const allowed = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "allowed_warning",
+      "anthropic-ratelimit-unified-representative-claim": "overage",
+      "anthropic-ratelimit-unified-reset": String(soon),
+      ...healthy,
+    },
+    NOW,
+  );
+  assert.equal(allowed?.resetAt, weekly * 1_000);
+});
+
 test("rejects malformed allowlisted headers and ignores expired windows", () => {
   assert.equal(
     parseClaudeBridgeRateLimitHeaders(

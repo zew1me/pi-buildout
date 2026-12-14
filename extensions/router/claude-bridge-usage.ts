@@ -154,7 +154,12 @@ function planResets(
   // The plan's own reset. Without one the reading can still expire at the event's reset (`resetAt`), but a hold has no
   // end to be extended to: the top-level reset may be Extra Usage's.
   const planReset = resets.length ? Math.min(...resets) : undefined;
-  const resetAt = planReset ?? topReset;
+  // A rejection is only as current as the event's own reset, even when that reset is no plan window's (Extra Usage's, or
+  // no claim at all): it ends the rejection, though no hold. Other readings expire with the plan windows.
+  const resetAt =
+    rejected && planReset !== undefined && topReset !== undefined
+      ? Math.min(planReset, topReset)
+      : (planReset ?? topReset);
   const full = windows.flatMap((window) =>
     window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
   );
