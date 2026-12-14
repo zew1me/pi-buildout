@@ -323,6 +323,30 @@ test("derives a group's meter only from the pools its routed models draw on", ()
   assert.equal(antigravityGroupMeter(snapshot({ gemini }), ["claude-sonnet-5-5"]), undefined);
 });
 
+test("never polls sooner than the configured interval, even when a window resets sooner", async () => {
+  let now = NOW;
+  let usageCalls = 0;
+  const poll = new AntigravityUsage({
+    now: () => now,
+    runCommand: async (spec) => {
+      if (spec.args[0] === "--version") return { code: 0, stdout: "1.5.30", stderr: "", timedOut: false };
+      usageCalls++;
+      // The 5-hour window resets five seconds from now, every time it is asked.
+      const stdout = usageEnvelope({ fiveHourReset: new Date(now + 5_000).toISOString() });
+      return { code: 0, stdout, stderr: "", timedOut: false };
+    },
+  });
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(usageCalls, 1);
+  now += 6_000;
+  assert.equal(poll.snapshot("agy"), undefined, "the sample expires at the reset");
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(usageCalls, 1, "a reset must not shorten the interval between CLI calls");
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(usageCalls, 2);
+});
+
 test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on signed-out responses", async () => {
   let now = NOW;
   let versionCalls = 0;

@@ -508,12 +508,9 @@ export class AntigravityUsage {
       }
       return;
     }
+    // The sample expires at the earliest reset, but another CLI call never comes sooner than the configured interval:
+    // unlike the Go and Codex endpoints, this one spawns a process.
     this.cached = parsed.snapshot;
-    const resetAt = Object.values(parsed.snapshot.pools).reduce<number | undefined>(
-      (min, p) => minTime(min, p.resetAt),
-      undefined,
-    );
-    if (resetAt !== undefined) this.nextPollAt = Math.min(this.nextPollAt, resetAt);
     this.onSample?.(parsed.snapshot);
   }
 }
