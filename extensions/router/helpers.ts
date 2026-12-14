@@ -7,6 +7,8 @@ import { QUOTA_ASYMPTOTE, activeCooldown, quotaMultiplier, usedFraction } from "
 import type { QuotaState } from "./core/quota.ts";
 import { TIERS, isForbiddenRoute } from "./core/types.ts";
 import type { RouteRef } from "./core/types.ts";
+import { isNativeAntigravityModel } from "./antigravity-usage.ts";
+import { isNativeClaudeBridgeModel } from "./claude-bridge-usage.ts";
 import { isNativeCodexModel } from "./codex-usage.ts";
 import { isNativeGoModel } from "./opencode-usage.ts";
 
@@ -48,13 +50,21 @@ function exclusionFor(
   return undefined;
 }
 
+/** The native meters that can supersede the local estimate, each only when fresh. */
+type NativeFractions = {
+  goFraction: number | undefined;
+  codexFraction?: number | undefined;
+  claudeFraction?: number | undefined;
+  /** Per model, because Antigravity meters its Gemini and Claude/GPT models separately. */
+  antigravityFraction?: ((modelId: string) => number | undefined) | undefined;
+};
+
 /** The native meter that supersedes the local estimate for a route's model, when one is fresh. */
-function nativeFraction(
-  model: Parameters<typeof isNativeGoModel>[0],
-  options: { goFraction: number | undefined; codexFraction?: number | undefined },
-): number | undefined {
+function nativeFraction(model: Model<Api> | undefined, options: NativeFractions): number | undefined {
   if (isNativeGoModel(model)) return options.goFraction;
-  return isNativeCodexModel(model) ? options.codexFraction : undefined;
+  if (isNativeCodexModel(model)) return options.codexFraction;
+  if (isNativeClaudeBridgeModel(model)) return options.claudeFraction;
+  return model && isNativeAntigravityModel(model) ? options.antigravityFraction?.(model.id) : undefined;
 }
 
 /**
@@ -65,12 +75,10 @@ export function buildCandidates(
   config: RouterConfig,
   registry: CandidateRegistry,
   quota: QuotaState,
-  options: {
+  options: NativeFractions & {
     now: number;
     contextTokens: number;
     needsImage: boolean;
-    goFraction: number | undefined;
-    codexFraction?: number | undefined;
     /** Let routes in a group whose hold is due a probe through. */
     allowProbe?: boolean;
   },

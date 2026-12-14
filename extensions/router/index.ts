@@ -35,7 +35,7 @@ import {
   usageEvent,
   usedFraction,
 } from "./core/quota.ts";
-import type { Cooldown, QuotaState } from "./core/quota.ts";
+import type { Cooldown, MeterSample, QuotaState } from "./core/quota.ts";
 import { quotaDiffEvents } from "./core/quota-ledger.ts";
 import type { QuotaEvent } from "./core/quota-ledger.ts";
 import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
@@ -49,7 +49,7 @@ import {
   resolveAntigravityBinary,
 } from "./antigravity-usage.ts";
 import type { AntigravityCommandRunner } from "./antigravity-usage.ts";
-import { ClaudeBridgeUsage, isNativeClaudeBridgeModel } from "./claude-bridge-usage.ts";
+import { CLAUDE_BRIDGE_PROVIDER, ClaudeBridgeUsage, isNativeClaudeBridgeModel } from "./claude-bridge-usage.ts";
 import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
 import type { CodexCredential } from "./codex-usage.ts";
 import { GoLogin } from "./go-login.ts";
@@ -57,7 +57,6 @@ import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 import { QuotaStore } from "./quota-store.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
-import type { Sample } from "./usage-poller.ts";
 
 export const ROUTER_PROVIDER = "router";
 export const ROUTER_MODEL_ID = "auto";
@@ -185,10 +184,29 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     },
   );
 
-  const claudeBridgeUsage = new ClaudeBridgeUsage({ now });
+  // Claude: read passively from the headers the bridge reports with its responses, so it is the same account that
+  // served them. Antigravity: polled from the host `agy` login. Both feed candidate scoring and group holds like the
+  // Go and Codex meters.
+  const claudeBridgeUsage = new ClaudeBridgeUsage({
+    now,
+    onSample: (sample) => {
+      reconcileMeter(CLAUDE_BRIDGE_PROVIDER, sample);
+    },
+  });
   const antigravityUsage = new AntigravityUsage({
     now,
     ...(options.antigravityRun && { runCommand: options.antigravityRun }),
+    onSample: (snapshot) => {
+      // The routed Antigravity models are Gemini's, so the group's hold follows the Gemini pool alone: the
+      // Claude/GPT pool being out must neither extend nor lift it.
+      const gemini = snapshot.pools.gemini;
+      if (!gemini) return;
+      reconcileMeter(ANTIGRAVITY_PROVIDER, {
+        fraction: gemini.usedFraction,
+        requestedAt: snapshot.requestedAt,
+        ...(gemini.exhaustedUntil === undefined ? {} : { exhaustedUntil: gemini.exhaustedUntil }),
+      });
+    },
   });
 
   let config: RouterConfig = loadConfig({
@@ -239,7 +257,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
    * A fresh native meter reading is the only signal besides a probe that can lift a group hold early: room clears
    * the hold, exhaustion moves its end to when the exhausted windows reset.
    */
-  function reconcileMeter(provider: string, sample: Sample): void {
+  function reconcileMeter(provider: string, sample: MeterSample): void {
     const key = groupCooldownKey(quotaGroupFor(config, provider));
     const meter = {
       fraction: sample.fraction,
@@ -431,6 +449,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   /** `allowProbe`: a held group due a probe is eligible; only paths that `dispatch` the result may pass it. */
   function candidatesFor(ctx: ExtensionContext, needsImage: boolean, allowProbe = true): Candidate[] {
+    const agy = antigravityBinary(ctx);
     return buildCandidates(
       config,
       {
@@ -444,6 +463,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         needsImage,
         goFraction: goUsage.fraction(nativeGoKey(ctx)),
         codexFraction: codexUsage.fraction(nativeCodexCredential(ctx)),
+        claudeFraction: config.claudeBridgeUsage ? claudeBridgeUsage.fraction() : undefined,
+        antigravityFraction: (modelId) => antigravityUsage.fractionFor(agy, modelId),
         allowProbe,
       },
     );

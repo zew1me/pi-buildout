@@ -7,6 +7,7 @@ import {
   ANTIGRAVITY_MIN_USAGE_VERSION,
   ANTIGRAVITY_PROVIDER,
   AntigravityUsage,
+  antigravityPoolForModel,
   isNativeAntigravityModel,
   parseAgyVersion,
   parseAntigravityUsageOutput,
@@ -199,7 +200,7 @@ test("polls silent usage subcommand, caches version, sets AGY_CLI_DISABLE_AUTO_U
   assert.deepEqual(specs[1]?.args, ["usage", "--output-format", "json"]);
   assert.equal(specs[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
   assert.equal(samples.length, 1);
-  assert.ok(Math.abs((poll.fraction("agy") ?? 0) - 0.49) < 1e-9);
+  assert.ok(Math.abs((poll.snapshot("agy")?.usedFraction ?? 0) - 0.49) < 1e-9);
   assert.equal(
     poll.display("agy"),
     "Antigravity CLI quota (host account): Gemini 49% used (5h 8%, weekly 49%), Claude/GPT 0% used (5h 0%, weekly 0%)",
@@ -212,6 +213,34 @@ test("polls silent usage subcommand, caches version, sets AGY_CLI_DISABLE_AUTO_U
   await poll.refresh(INTERVAL, "agy");
   assert.equal(specs.length, 3);
   assert.deepEqual(specs[2]?.args, ["usage", "--output-format", "json"]);
+});
+
+test("reports the pool a model draws on, so one pool's exhaustion never speaks for the other", async () => {
+  assert.equal(antigravityPoolForModel("gemini-4-neon"), "gemini");
+  assert.equal(antigravityPoolForModel("Gemini-Pro-Orchestrator"), "gemini");
+  assert.equal(antigravityPoolForModel("claude-opus-5-5"), "3p");
+  assert.equal(antigravityPoolForModel("gpt-oss-120b"), "3p");
+
+  const poll = new AntigravityUsage({
+    now: () => NOW,
+    runCommand: async (spec) =>
+      spec.args[0] === "--version"
+        ? { code: 0, stdout: "1.5.30", stderr: "", timedOut: false }
+        : {
+            code: 0,
+            // Gemini has room (weekly 20 % used); the Claude/GPT pool is out for the week.
+            stdout: usageEnvelope({ geminiWeekly: 0.8, gemini5h: 0.9, thirdPartyWeekly: 0, thirdParty5h: 0.5 }),
+            stderr: "",
+            timedOut: false,
+          },
+  });
+  assert.equal(poll.fractionFor("agy", "gemini-4-neon"), undefined, "no sample yet");
+  await poll.refresh(INTERVAL, "agy");
+  assert.ok(Math.abs((poll.fractionFor("agy", "gemini-4-neon") ?? 1) - 0.2) < 1e-9);
+  assert.equal(poll.fractionFor("agy", "claude-opus-5-5"), 1);
+  // A different binary is a different login: the sample is dropped, not reused.
+  assert.equal(poll.fractionFor("/other/agy", "gemini-4-neon"), undefined);
+  assert.equal(poll.fractionFor(undefined, "gemini-4-neon"), undefined);
 });
 
 test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on signed-out responses", async () => {
@@ -248,7 +277,7 @@ test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on sig
   });
   await authPoll.refresh(INTERVAL, "agy");
   assert.deepEqual(rejected, ["agy"]);
-  assert.equal(authPoll.fraction("agy"), undefined);
+  assert.equal(authPoll.snapshot("agy")?.usedFraction, undefined);
   now += INTERVAL;
   await authPoll.refresh(INTERVAL, "agy");
   assert.equal(usageCalls, 1); // Backed off past a normal interval.
@@ -256,7 +285,7 @@ test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on sig
   signedOut = false;
   await authPoll.refresh(INTERVAL, "agy");
   assert.equal(usageCalls, 2);
-  assert.ok(Math.abs((authPoll.fraction("agy") ?? 0) - 0.2) < 1e-9);
+  assert.ok(Math.abs((authPoll.snapshot("agy")?.usedFraction ?? 0) - 0.2) < 1e-9);
 });
 
 test("clears live sample on failure, expiration, binary switch, or stop()", async () => {
@@ -317,7 +346,7 @@ echo '${usageEnvelope({ geminiWeekly: 0.75, gemini5h: 0.9 })}'
 
   const poll = new AntigravityUsage({ now: () => NOW });
   await poll.refresh(INTERVAL, scriptPath);
-  assert.ok(Math.abs((poll.fraction(scriptPath) ?? 0) - 0.25) < 1e-9);
+  assert.ok(Math.abs((poll.snapshot(scriptPath)?.usedFraction ?? 0) - 0.25) < 1e-9);
   assert.equal(
     poll.display(scriptPath),
     "Antigravity CLI quota (host account): Gemini 25% used (5h 10%, weekly 25%), Claude/GPT 0% used (5h 0%, weekly 0%)",

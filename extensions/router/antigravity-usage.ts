@@ -317,9 +317,15 @@ function formatPool(label: string, summary: AntigravityPoolSummary): string {
   return parts.length > 0 ? `${label} ${pct}% used (${parts.join(", ")})` : `${label} ${pct}% used`;
 }
 
+/** Gemini models share the `gemini` pool; every other model agy serves (Claude, GPT) shares the `3p` pool. */
+export function antigravityPoolForModel(modelId: string): AntigravityPool {
+  return /^gemini(?:-|$)/iu.test(modelId) ? "gemini" : "3p";
+}
+
 /**
  * Prompt-driven capture of `agy usage --output-format json` (`agy >= 1.5.22` only, never `-p /usage` fallback).
- * Display-only by default because `agy usage` does not expose an account ID bound to the bridge session.
+ * The reading belongs to the host `agy` login: `agy usage` exposes no account id, so it cannot be tied to the account
+ * the bridge serves requests with. They are the same account unless `agy` is pointed at a different login.
  */
 export class AntigravityUsage {
   private readonly now: () => number;
@@ -350,8 +356,9 @@ export class AntigravityUsage {
     return this.cached && this.now() < this.cached.validUntil ? this.cached : undefined;
   }
 
-  fraction(binary: string | undefined): number | undefined {
-    return this.snapshot(binary)?.usedFraction;
+  /** The used fraction of the pool a model draws on, so the Claude/GPT pool never speaks for a Gemini model. */
+  fractionFor(binary: string | undefined, modelId: string): number | undefined {
+    return this.snapshot(binary)?.pools[antigravityPoolForModel(modelId)]?.usedFraction;
   }
 
   display(binary: string | undefined): string | undefined {
