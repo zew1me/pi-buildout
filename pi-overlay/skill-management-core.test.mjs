@@ -6331,3 +6331,51 @@ test("pinned directory catalog skills remain removable by activation name withou
   assert.equal(packageResolves, 0);
   assert.equal(readStored(store, config)[root], undefined);
 });
+
+test("trust status includes directory catalog pins while keeping explicit directory paths unaffected", () => {
+  const root = "/work";
+  const sub = `${root}/nested`;
+  const config = "/agent/directory-skills.json";
+  const pin = {
+    source: ".agents/skills/review/SKILL.md",
+    literal: true,
+    projectCatalog: true,
+    catalogName: "review",
+  };
+  const { env, store } = createEnvironment({
+    files: { [root]: "", [sub]: "", [config]: JSON.stringify({ [root]: { enabled: [pin] } }) },
+  });
+  withCheckouts(env, { [root]: root, [sub]: root, "/other": "/other" });
+
+  // A directory catalog pin counts as trust-requiring from both the checkout root and subdirectories.
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent"), "present");
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent", "potential"), "present");
+  assert.equal(repositoryRelativeSkillStatus(env, sub, "/agent"), "present");
+  assert.equal(repositoryRelativeSkillStatus(env, sub, "/agent", "potential"), "present");
+
+  // Another checkout without pins is unaffected.
+  assert.equal(repositoryRelativeSkillStatus(env, "/other", "/agent"), "absent");
+  assert.equal(repositoryRelativeSkillStatus(env, "/other", "/agent", "potential"), "absent");
+
+  // Explicit path activations in directory scope are not trust-gated.
+  store.set(config, JSON.stringify({ [root]: { enabled: ["./local-skill", "/opt/alpha"] } }));
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent"), "absent");
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent", "potential"), "absent");
+
+  // Failed checkout discovery while pins exist is inconclusive rather than confirmed absent.
+  store.set(config, JSON.stringify({ [root]: { enabled: [pin] } }));
+  const git = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (gitCommand(args).startsWith("rev-parse"))
+      throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+    return git(file, args, options);
+  };
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent"), "unknown");
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent", "potential"), "unknown");
+  env.execFileSync = git;
+
+  // Unparseable directory configuration is inconclusive even if repo-skills.json is absent or present.
+  store.set(config, "{");
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent"), "unknown");
+  assert.equal(repositoryRelativeSkillStatus(env, root, "/agent", "potential"), "unknown");
+});

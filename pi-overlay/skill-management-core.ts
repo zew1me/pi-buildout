@@ -1682,39 +1682,13 @@ function readDirectoryKey(
   return undefined;
 }
 
-/**
- * Whether the repository configuration has an enabled checkout-relative entry, or discovery was inconclusive.
- * The potential check also considers unanchored variable spellings, since the next session can expand them differently.
- *
- * Such an entry loads files from the current checkout, so it counts as a trust-requiring project resource.
- * Loading skips unreadable configuration, but an implicit trust decision would outlive its repair.
- */
-export function repositoryRelativeSkillStatus(
+function hasRepositoryRelativeEntry(
   env: SkillEnvironment,
-  cwd: string,
-  agentDir: string,
-  mode: "current" | "potential" = "current",
-): "present" | "absent" | "unknown" {
-  let config: JsonRecord;
-  try {
-    config = readJson(env, env.path.join(agentDir, "repo-skills.json"));
-  } catch {
-    return "unknown";
-  }
-  if (Object.keys(config).length === 0) return "absent";
-  let key: string | undefined;
-  try {
-    const checkout = findCheckout(env, cwd, "repo");
-    const identity = resolveRepoIdentity(env, cwd, checkout, true);
-    const selected = identity && configuredRepoIdentity(identity, config);
-    key = selected?.key;
-    if (repoSkillBase(selected, checkout.value) === undefined) return "absent";
-  } catch {
-    // Neither startup nor an implicit trust write may treat failed discovery as confirmed absence.
-    return "unknown";
-  }
-  if (!key) return "absent";
-  const present = enabledEntries(config[key]).some((entry) => {
+  config: JsonRecord,
+  key: string,
+  mode: "current" | "potential",
+): boolean {
+  return enabledEntries(config[key]).some((entry) => {
     const source = sourceOf(entry);
     if (!source?.trim() || !looksLikePath(source)) return false;
     const literal = isLiteralEntry(entry);
@@ -1724,7 +1698,97 @@ export function repositoryRelativeSkillStatus(
     }
     return !scopedDriveRelativeIssue(env, "repo", source, literal) && isCheckoutRelativeSkill(env, source, literal);
   });
+}
+
+function repositoryEntryStatus(
+  env: SkillEnvironment,
+  cwd: string,
+  config: JsonRecord,
+  checkout: Checkout,
+  mode: "current" | "potential",
+): "present" | "absent" | "unknown" {
+  let key: string | undefined;
+  try {
+    const identity = resolveRepoIdentity(env, cwd, checkout, true);
+    const selected = identity && configuredRepoIdentity(identity, config);
+    key = selected?.key;
+    if (repoSkillBase(selected, checkout.value) === undefined) return "absent";
+  } catch {
+    // Neither startup nor an implicit trust write may treat failed discovery as confirmed absence.
+    return "unknown";
+  }
+  return key && hasRepositoryRelativeEntry(env, config, key, mode) ? "present" : "absent";
+}
+
+function directoryCatalogPinStatus(
+  env: SkillEnvironment,
+  cwd: string,
+  config: JsonRecord,
+  checkout: Checkout,
+  mode: "current" | "potential",
+): "present" | "absent" | "unknown" {
+  // Bare repositories have no directory-scope base.
+  if (checkout.value === undefined && checkout.gitDir !== undefined) return "absent";
+  const base = env.path.resolve(checkout.value ?? cwd);
+  let key = base;
+  if (env.fs.existsSync(base)) {
+    try {
+      key = env.fs.realpathSync(base);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== "ENOENT" && code !== "ENOTDIR") return "unknown";
+    }
+  }
+  const present = enabledEntries(config[key]).some((entry) => {
+    if (!isProjectCatalogEntry(entry)) return false;
+    const source = sourceOf(entry);
+    if (!source?.trim()) return false;
+    const literal = mode === "potential" ? true : isLiteralEntry(entry);
+    return !scopedDriveRelativeIssue(env, "directory", source, literal);
+  });
   return present ? "present" : "absent";
+}
+
+/**
+ * Whether persisted skill configuration has an enabled trust-gated entry for this directory (a checkout-relative
+ * repository entry or a directory catalog pin), or discovery was inconclusive. The potential check also considers
+ * unanchored variable spellings, since the next session can expand them differently.
+ *
+ * Such entries load files from the current checkout, so they count as trust-requiring project resources.
+ * Loading skips unreadable configuration, but an implicit trust decision would outlive its repair.
+ */
+export function repositoryRelativeSkillStatus(
+  env: SkillEnvironment,
+  cwd: string,
+  agentDir: string,
+  mode: "current" | "potential" = "current",
+): "present" | "absent" | "unknown" {
+  let repoConfig: JsonRecord;
+  let directoryConfig: JsonRecord;
+  try {
+    repoConfig = readJson(env, env.path.join(agentDir, "repo-skills.json"));
+    directoryConfig = readJson(env, env.path.join(agentDir, "directory-skills.json"));
+  } catch {
+    return "unknown";
+  }
+  const hasRepoConfig = Object.keys(repoConfig).length > 0;
+  const hasDirectoryPins = Object.values(directoryConfig).some((bucket) =>
+    enabledEntries(bucket).some((entry) => isProjectCatalogEntry(entry)),
+  );
+  if (!hasRepoConfig && !hasDirectoryPins) return "absent";
+  let checkout: Checkout;
+  try {
+    checkout = findCheckout(env, cwd, hasRepoConfig ? "repo" : true);
+  } catch {
+    // Neither startup nor an implicit trust write may treat failed discovery as confirmed absence.
+    return "unknown";
+  }
+  const repoStatus = hasRepoConfig ? repositoryEntryStatus(env, cwd, repoConfig, checkout, mode) : "absent";
+  const directoryStatus = hasDirectoryPins
+    ? directoryCatalogPinStatus(env, cwd, directoryConfig, checkout, mode)
+    : "absent";
+  if (repoStatus === "unknown" || directoryStatus === "unknown") return "unknown";
+  return repoStatus === "present" || directoryStatus === "present" ? "present" : "absent";
 }
 
 type CatalogScope = "user" | "checkout" | "cwd";
