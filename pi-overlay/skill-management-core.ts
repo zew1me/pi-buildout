@@ -1570,6 +1570,9 @@ function updatePersistedSkillByIdentity(
     );
     if (exact) return exact;
     if (typeof operand !== "object" && operand !== exactStoredSpelling) {
+      if (scope === "directory" && hasMultipleDirectoryCatalogPins(enabled.filter(matchingIdentity))) {
+        throw new Error(multipleDirectoryCatalogPinsMessage(source));
+      }
       return enabled.filter((entry) => !matchingIdentity(entry));
     }
     const isRelative =
@@ -2130,8 +2133,23 @@ function entriesNeedingStoredRemoval(
   );
   const repoHasVariablePaths = entries.some(hasVariableRepoPath);
   if (repoHasVariablePaths) for (const entry of entries.filter(isRepoPath)) exact.add(entry);
+  markDirectoryCatalogNameCollisions(entries, exact);
   markStoredRemovalCollisions(env, entries, cwd, baseOf, exact);
   return exact;
+}
+
+function markDirectoryCatalogNameCollisions(entries: ActiveSkillEntry[], exact: Set<ActiveSkillEntry>): void {
+  // Moving a skill can leave pins at different paths that share the same removal alias.
+  const firstByName = new Map<string, ActiveSkillEntry>();
+  for (const entry of entries) {
+    if (entry.scope !== "directory" || entry.catalogName === undefined) continue;
+    const first = firstByName.get(entry.catalogName);
+    if (first === undefined) firstByName.set(entry.catalogName, entry);
+    else {
+      exact.add(first);
+      exact.add(entry);
+    }
+  }
 }
 
 function markStoredRemovalCollisions(

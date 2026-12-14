@@ -6464,6 +6464,63 @@ test("directory catalogName matches bare-name removal without masking a conflict
   assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
 });
 
+test("bare-name removal preserves directory pins when a moved catalog skill was pinned twice", async () => {
+  const root = "/work";
+  const config = "/agent/directory-skills.json";
+  const first = ".agents/skills/old/review/SKILL.md";
+  const second = ".agents/skills/new/review/SKILL.md";
+  const { env, store, writes } = createEnvironment({
+    files: { [root]: "", [`${root}/${first}`]: "" },
+    git: { "rev-parse --show-toplevel": root },
+  });
+  env.path = posix;
+  env.fs.isDirectory = (path) => path === root;
+  env.createSettingsManager = () => ({ isProjectTrusted: () => true });
+  let current = first;
+  env.loadSkillsFromDir = ({ dir }) => ({
+    skills:
+      dir === `${root}/.agents/skills` ? [{ name: "review", description: "", filePath: `${root}/${current}` }] : [],
+  });
+  const options = { cwd: root, agentDir: "/agent" };
+  const add = () => runSkillsCommand(env, ["add", "review", "--directory"], options);
+  const removeByName = () => runSkillsCommand(env, ["remove", "review", "--directory"], options);
+
+  assert.equal((await add()).exitCode, 0);
+  store.delete(`${root}/${first}`);
+  store.set(`${root}/${second}`, "");
+  current = second;
+  assert.equal((await add()).exitCode, 0);
+  const pins = [first, second].map((source) => ({
+    source,
+    literal: true,
+    projectCatalog: true,
+    catalogName: "review",
+  }));
+  assert.deepEqual(readStored(store, config)[root].enabled, pins);
+
+  const before = store.get(config);
+  const writeCount = writes.length;
+  const ambiguous = await removeByName();
+  assert.equal(ambiguous.exitCode, 1);
+  assert.match(firstLine(ambiguous), /matches multiple directory catalog pins.*exact stored selector/u);
+  assert.equal(store.get(config), before);
+  assert.equal(writes.length, writeCount);
+
+  const active = await runSkillsCommand(env, ["active"], options);
+  for (const source of [first, second]) {
+    assert.ok(active.lines.includes(exactCliRow("directory", source, "catalog=review")), active.lines.join("\n"));
+  }
+  const selected = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-catalog=review", "--", first],
+    options,
+  );
+  assert.equal(selected.exitCode, 0, selected.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, pins.slice(1));
+  assert.equal((await removeByName()).exitCode, 0);
+  assert.equal(readStored(store, config)[root], undefined);
+});
+
 test("exact catalog pin removal includes catalogName and rejects ambiguous path-only removal", async () => {
   const root = "/work";
   const config = "/agent/directory-skills.json";
