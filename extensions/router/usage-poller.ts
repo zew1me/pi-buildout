@@ -9,7 +9,7 @@ const TIMEOUT_MS = 4_000;
 export type Snapshot = { fraction: number; resetAt: number; exhaustedUntil?: number };
 
 /** A new reading, with the time its poll was sent: a reading can only describe usage up to then. */
-export type Sample = Snapshot & { requestedAt: number };
+type Sample = Snapshot & { requestedAt: number };
 
 export type UsagePollOptions<Credential> = {
   now: () => number;
