@@ -840,6 +840,13 @@ exec git "$@"
 
       const removed = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
       assert.equal(removed.code, 0, removed.stderr);
+      const afterUrlRemoval = JSON.parse(await readFile(directoryConfigPath, "utf8"));
+      assert.deepEqual(afterUrlRemoval[await realpath(plainDirectory)].enabled, [
+        ".agents/skills/local",
+        "./review-link",
+      ]);
+      const removedAlias = await runPatchedCli(patchedPackage, ["skills", "remove", url, "--directory"], cli);
+      assert.equal(removedAlias.code, 0, removedAlias.stderr);
       assert.deepEqual(JSON.parse(await readFile(directoryConfigPath, "utf8")), JSON.parse(saved));
       await warningLoader.reload();
       assert.ok(!warningLoader.getSkills().diagnostics.some((diagnostic) => diagnostic.path === url));
