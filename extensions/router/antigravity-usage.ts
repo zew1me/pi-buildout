@@ -183,10 +183,16 @@ function poolForBucket(id: string, groupName: string): AntigravityPool | undefin
 
 type ParsedBucket = { pool: AntigravityPool | undefined; window: string; usedFraction: number; resetAt?: number };
 
-function parseResetAt(value: unknown, now: number): number | undefined {
-  if (typeof value !== "string" || !value) return undefined;
+/**
+ * A bucket with no scheduled reset (unused windows leave `reset_time` out, or send the zero-value epoch) has `{}`. A real
+ * reset that has already passed is `"stale"`: the reading describes a window that has since renewed, so like the Go and
+ * Codex parsers the whole sample is rejected rather than cached as exhausted with no end in sight.
+ */
+function parseResetAt(value: unknown, now: number): { resetAt?: number } | "stale" {
+  if (typeof value !== "string" || !value) return {};
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) && parsed > now ? parsed : undefined;
+  if (!Number.isFinite(parsed) || parsed <= 0) return {};
+  return parsed > now ? { resetAt: parsed } : "stale";
 }
 
 function parseBucket(rawBucket: unknown, groupName: string, now: number): ParsedBucket | null | undefined {
@@ -195,12 +201,13 @@ function parseBucket(rawBucket: unknown, groupName: string, now: number): Parsed
   const id = typeof entry.id === "string" && entry.id ? entry.id : undefined;
   const remaining = entry.remaining_fraction;
   if (!id || typeof remaining !== "number" || !Number.isFinite(remaining)) return undefined;
-  const resetAt = parseResetAt(entry.reset_time, now);
+  const reset = parseResetAt(entry.reset_time, now);
+  if (reset === "stale") return undefined;
   return {
     pool: poolForBucket(id, groupName),
     window: typeof entry.window === "string" ? entry.window : "unknown",
     usedFraction: 1 - Math.max(0, Math.min(1, remaining)),
-    ...(resetAt === undefined ? {} : { resetAt }),
+    ...reset,
   };
 }
 
@@ -328,16 +335,21 @@ export function antigravityPoolForModel(modelId: string): AntigravityPool {
  * by every route in the group, so a reading lifts it when any routed pool has room (a used-up pool still excludes its
  * own models by their own fraction) and extends it only once every routed pool is used up, to when the first frees up.
  * Pools no routed model draws on are ignored: a Gemini route's hold must not follow the Claude/GPT pool, or the reverse.
+ * A routed pool missing from the reading is unmeasured, not used up: it may have room, so the reading can lift a hold
+ * but cannot say the group is out.
  */
 export function antigravityGroupMeter(
   snapshot: AntigravitySnapshot,
   modelIds: readonly string[],
 ): MeterSample | undefined {
-  const pools = [...new Set(modelIds.map(antigravityPoolForModel))].flatMap((name) => snapshot.pools[name] ?? []);
+  const routed = [...new Set(modelIds.map(antigravityPoolForModel))];
+  const pools = routed.flatMap((name) => snapshot.pools[name] ?? []);
   if (pools.length === 0) return undefined;
+  const fraction = Math.min(...pools.map((pool) => pool.usedFraction));
+  if (pools.length < routed.length && fraction >= QUOTA_ASYMPTOTE) return undefined;
   const resets = pools.flatMap((pool) => (pool.exhaustedUntil === undefined ? [] : [pool.exhaustedUntil]));
   return {
-    fraction: Math.min(...pools.map((pool) => pool.usedFraction)),
+    fraction,
     requestedAt: snapshot.requestedAt,
     ...(resets.length === pools.length ? { exhaustedUntil: Math.min(...resets) } : {}),
   };

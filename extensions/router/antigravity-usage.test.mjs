@@ -72,6 +72,11 @@ function usageEnvelope({
   });
 }
 
+/** What the module makes of a fake `agy usage` reply at the fixed clock. @param {Parameters<typeof usageEnvelope>[0]} options */
+function parseAt(options) {
+  return parseAntigravityUsageOutput(usageEnvelope(options), NOW, NOW, INTERVAL, "1.5.30");
+}
+
 test("recognizes only pi-antigravity-bridge models", () => {
   const model = { provider: ANTIGRAVITY_PROVIDER, baseUrl: "agy-bridge://antigravity", api: "agy-bridge" };
   assert.equal(isNativeAntigravityModel(model), true);
@@ -140,6 +145,16 @@ test("parses per-pool usage, tolerates missing/epoch reset times, and ignores di
   assert.equal(exhausted.status, "ok");
   assert.equal(exhausted.snapshot.usedFraction, 1);
   assert.equal(exhausted.snapshot.pools.gemini?.exhaustedUntil, Date.parse("2026-12-14T11:00:00Z"));
+});
+
+test("rejects a reading whose reset has already passed, but keeps windows that schedule none", () => {
+  // A used-up window whose reset has passed describes a window that has since renewed: do not cache it as exhausted.
+  assert.equal(parseAt({ geminiWeekly: 0, weeklyReset: "2026-12-14T09:00:00Z" }).status, "invalid");
+  // Like the Go and Codex parsers, any reported meter that cannot be trusted rejects the whole sample.
+  assert.equal(parseAt({ fiveHourReset: "2026-12-14T09:59:59Z" }).status, "invalid");
+  // Unused windows leave `reset_time` out (the shape of real output) or send the zero-value epoch.
+  assert.equal(parseAt({}).status, "ok");
+  assert.equal(parseAt({ thirdPartyWeekly: 1, weeklyReset: "1970-01-01T00:00:00Z" }).status, "ok");
 });
 
 test("rejects malformed buckets, empty groups, and billed model-turn envelopes", () => {
@@ -296,6 +311,13 @@ test("derives a group's meter only from the pools its routed models draw on", ()
   // A used-up pool whose reset is unknown offers no end to extend a hold to.
   const unknownReset = snapshot({ gemini, "3p": { usedFraction: 1 } });
   assert.equal(antigravityGroupMeter(unknownReset, ["gemini-4-neon", "claude-sonnet-5-5"])?.exhaustedUntil, undefined);
+  // A routed pool missing from the reading is unmeasured, not used up: it may have room, so a used-up Gemini pool alone
+  // cannot say the group is out and extend its hold. Room in the measured pool can still lift one.
+  assert.equal(antigravityGroupMeter(snapshot({ gemini }), ["gemini-4-neon", "claude-sonnet-5-5"]), undefined);
+  assert.deepEqual(
+    antigravityGroupMeter(snapshot({ gemini: { usedFraction: 0.2 } }), ["gemini-4-neon", "claude-sonnet-5-5"]),
+    { fraction: 0.2, requestedAt: NOW },
+  );
   // Nothing routed, or no routed pool in the reading: no signal.
   assert.equal(antigravityGroupMeter(both, []), undefined);
   assert.equal(antigravityGroupMeter(snapshot({ gemini }), ["claude-sonnet-5-5"]), undefined);
@@ -354,9 +376,10 @@ test("clears live sample on failure, expiration, binary switch, or stop()", asyn
     runCommand: async (spec) => {
       if (spec.args[0] === "--version") return { code: 0, stdout: "1.5.30\n", stderr: "", timedOut: false };
       if (fail) return { code: 1, stdout: "", stderr: "network error", timedOut: false };
+      // As the real CLI does, report the 5-hour window's reset ahead of the current time.
       return {
         code: 0,
-        stdout: usageEnvelope({ fiveHourReset: new Date(NOW + 90_000).toISOString() }),
+        stdout: usageEnvelope({ fiveHourReset: new Date(now + 90_000).toISOString() }),
         stderr: "",
         timedOut: false,
       };
