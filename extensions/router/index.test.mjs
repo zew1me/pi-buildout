@@ -1500,6 +1500,66 @@ describe("router extension", () => {
     await h.fire("session_shutdown");
   });
 
+  it("keeps a Claude probe's history when its stream fails after a healthy 200", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": String(3 * 86_400) } });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 1,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    // Probe once the first 30-minute probe interval elapses.
+    clock += 30 * 60_000;
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    // A 200 reporting 20% usage synchronously clears the hold via onSample, then the same request's stream fails.
+    await h.fire("after_provider_response", claudeRateLimit(0.2));
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 2,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    await h.command().handler("status", h.ctx);
+    // The streak, start and probe count carry on: the next probe waits the doubled 60-minute interval.
+    assert.ok(
+      (h.notes.at(-1) ?? "").includes(
+        "(quota, streak 3, set 1970-01-12T13:46:40.000Z, next probe 1970-01-12T15:16:40.000Z)",
+      ),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
   it("routes around an exhausted Gemini pool but not around an exhausted Claude/GPT pool", async () => {
     const neon = antigravityModel("gemini-4-neon");
     const prompt = "add a retry flag across the client";

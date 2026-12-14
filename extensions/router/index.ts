@@ -879,26 +879,39 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return (fraction ?? 0) >= QUOTA_ASYMPTOTE;
   }
 
+  function liveGroupHold(
+    route: RouteRef | undefined,
+  ): { group: string; key: string; hold: Cooldown | undefined } | undefined {
+    if (!route) return undefined;
+    const group = quotaGroupFor(config, route.provider);
+    const key = groupCooldownKey(group);
+    return { group, key, hold: quota.cooldowns[key] };
+  }
+
   pi.on("after_provider_response", (event, ctx) => {
     // Pi 1.9 omits the model from this event. Use the model returned by the current virtual request, not the user
     // route's bookkeeping (`lastDispatched`), which does not track direct/continuation calls or all retries.
-    const model = isRouterModel(ctx.model) ? routedResponseModel : ctx.model;
+    const routed = isRouterModel(ctx.model);
+    const model = routed ? routedResponseModel : ctx.model;
+    const dispatched = routed ? lastDispatched : undefined;
+    // Snapshot any live hold before `captureClaudePlan` can clear it via `onSample`, so a same-request failure after
+    // a healthy reading still keeps the probe's history.
+    const before = liveGroupHold(dispatched);
     const planExhausted = captureClaudePlan(model, event.headers);
     // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
-    if (!lastDispatched || !isRouterModel(ctx.model)) return;
-    const group = quotaGroupFor(config, lastDispatched.provider);
+    if (!dispatched || !before) return;
     const used = parseRateLimitUsedFraction(event.headers);
-    let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
+    let next = used === undefined ? quota : recordObservedFraction(quota, before.group, used, now());
     if (event.status >= 200 && event.status < 300) {
       // This is a new request: an earlier request's Retry-After is not its failure's, whatever the plan says.
       lastRetryAfterMs = undefined;
       if (!planExhausted) {
-        const key = groupCooldownKey(group);
-        const hold = next.cooldowns[key];
-        clearedHold = hold ? { key, hold } : undefined;
-        next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
+        const hold = next.cooldowns[before.key] ?? before.hold;
+        clearedHold = hold ? { key: before.key, hold } : undefined;
+        next = clearCooldowns(next, config, dispatched.provider, dispatched.modelId);
       }
     } else {
+      if (before.hold && !next.cooldowns[before.key]) clearedHold = { key: before.key, hold: before.hold };
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
     }
     updateQuota(next);
