@@ -6157,6 +6157,137 @@ test("listed direct path operands preserve a later-retargeted alias while keepin
   assert.deepEqual(readStored(store, globalConfig).enabled, []);
 });
 
+test("directory catalog pins stay distinct from explicit path activations and remove independently", async () => {
+  const root = "/work";
+  const config = "/agent/directory-skills.json";
+  const plainFile = `${root}/.agents/skills/review/SKILL.md`;
+  const dollarFile = `${root}/.agents/skills/$TAG/SKILL.md`;
+  let trusted = true;
+  const setup = () => {
+    const { env, store } = createEnvironment({
+      files: { [root]: "", [plainFile]: "", [dollarFile]: "" },
+      git: { "rev-parse --show-toplevel": root, "remote get-url origin": "https://github.com/team/app.git" },
+    });
+    env.path = posix;
+    env.createSettingsManager = () => ({ isProjectTrusted: () => trusted });
+    env.loadSkillsFromDir = ({ dir }) =>
+      dir === `${root}/.agents/skills`
+        ? {
+            skills: [
+              { name: "review", description: "", filePath: plainFile },
+              { name: "tagged", description: "", filePath: dollarFile },
+            ],
+          }
+        : { skills: [] };
+    return { env, store };
+  };
+  const options = { cwd: root, agentDir: "/agent" };
+
+  // Both insertion orders retain both records while repeated adds within each class stay idempotent.
+  for (const order of [
+    ["review", "./.agents/skills/review/SKILL.md"],
+    ["./.agents/skills/review/SKILL.md", "review"],
+  ]) {
+    trusted = true;
+    const { env, store } = setup();
+    for (const source of [...order, ...order]) {
+      const added = await runSkillsCommand(env, ["add", source, "--directory"], options);
+      assert.equal(added.exitCode, 0, added.lines.join("\n"));
+    }
+    const saved = readStored(store, config)[root].enabled;
+    assert.equal(saved.length, 2);
+    const catalogEntry = { source: ".agents/skills/review/SKILL.md", literal: true, projectCatalog: true };
+    const explicitEntry = ".agents/skills/review/SKILL.md";
+    assert.deepEqual(saved, order[0] === "review" ? [catalogEntry, explicitEntry] : [explicitEntry, catalogEntry]);
+
+    // Revoking trust skips only the catalog pin; the explicit path activation still loads.
+    trusted = false;
+    const untrustedLoad = await resolveActiveSkillPaths(env, { ...options, resolveResourcePath: (path) => path });
+    assert.deepEqual(untrustedLoad.paths, [plainFile]);
+    assert.equal(untrustedLoad.diagnostics.length, 1);
+    assert.match(untrustedLoad.diagnostics[0]?.message ?? "", /Directory catalog skill requires project trust/);
+
+    // Active prints distinct exact selectors, while ordinary path removal refuses to delete both classes.
+    const active = await runSkillsCommand(env, ["active"], options);
+    assert.equal(active.exitCode, 0, active.lines.join("\n"));
+    assert.ok(
+      active.lines.some((line) => line.includes("--directory --stored-catalog -- '.agents/skills/review/SKILL.md'")),
+      active.lines.join("\n"),
+    );
+    assert.ok(
+      active.lines.some((line) => line.includes("--directory --stored-expanding -- '.agents/skills/review/SKILL.md'")),
+      active.lines.join("\n"),
+    );
+    for (const operand of [".agents/skills/review/SKILL.md", "./.agents/skills/review/SKILL.md", plainFile]) {
+      const ambiguous = await runSkillsCommand(env, ["remove", operand, "--directory"], options);
+      assert.equal(ambiguous.exitCode, 1);
+      assert.match(firstLine(ambiguous), /matches both a directory catalog skill and an explicit path/);
+    }
+
+    // Exact selectors remove each record independently.
+    const removeCatalog = await runSkillsCommand(
+      env,
+      ["remove", "--directory", "--stored-catalog", "--", ".agents/skills/review/SKILL.md"],
+      options,
+    );
+    assert.equal(removeCatalog.exitCode, 0, removeCatalog.lines.join("\n"));
+    assert.deepEqual(readStored(store, config)[root].enabled, [explicitEntry]);
+
+    const removeExplicit = await runSkillsCommand(
+      env,
+      ["remove", "--directory", "--stored-expanding", "--", ".agents/skills/review/SKILL.md"],
+      options,
+    );
+    assert.equal(removeExplicit.exitCode, 0, removeExplicit.lines.join("\n"));
+    assert.equal(readStored(store, config)[root], undefined);
+  }
+
+  // Literal dollar paths also stay distinct between catalog pins and explicit paths.
+  trusted = true;
+  const { env, store } = setup();
+  assert.equal((await runSkillsCommand(env, ["add", "tagged", "--directory"], options)).exitCode, 0);
+  assert.equal(
+    (await runSkillsCommand(env, ["add", "./.agents/skills/$TAG/SKILL.md", "--directory"], options)).exitCode,
+    0,
+  );
+  assert.deepEqual(readStored(store, config)[root].enabled, [
+    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true },
+    { source: ".agents/skills/$TAG/SKILL.md", literal: true },
+  ]);
+  const dollarActive = await runSkillsCommand(env, ["active"], options);
+  assert.ok(
+    dollarActive.lines.some((line) => line.includes("--directory --stored-catalog -- '.agents/skills/$TAG/SKILL.md'")),
+    dollarActive.lines.join("\n"),
+  );
+  assert.ok(
+    dollarActive.lines.some((line) => line.includes("--directory --stored-literal -- '.agents/skills/$TAG/SKILL.md'")),
+    dollarActive.lines.join("\n"),
+  );
+  const removeExplicitLiteral = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-literal", "--", ".agents/skills/$TAG/SKILL.md"],
+    options,
+  );
+  assert.equal(removeExplicitLiteral.exitCode, 0, removeExplicitLiteral.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, [
+    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true },
+  ]);
+  const removeCatalogLiteral = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-catalog", "--", ".agents/skills/$TAG/SKILL.md"],
+    options,
+  );
+  assert.equal(removeCatalogLiteral.exitCode, 0, removeCatalogLiteral.lines.join("\n"));
+  assert.equal(readStored(store, config)[root], undefined);
+
+  // `--stored-catalog` is rejected outside directory scope.
+  for (const flag of ["--global", "--repo"]) {
+    const rejected = await runSkillsCommand(env, ["remove", flag, "--stored-catalog", "--", "x"], options);
+    assert.equal(rejected.exitCode, 1);
+    assert.match(firstLine(rejected), /^Usage:/);
+  }
+});
+
 /**
  * @param {{ dev: number; ino: number; birthtimeMs: number; mtimeMs: number; birthtimeNs: bigint; mtimeNs: bigint }} entry
  */

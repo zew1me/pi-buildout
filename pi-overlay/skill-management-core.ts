@@ -874,6 +874,10 @@ function isLiteralEntry(entry: unknown): boolean {
   return isObjectRecord(entry) && entry.literal === true;
 }
 
+function isProjectCatalogEntry(entry: unknown): boolean {
+  return isObjectRecord(entry) && entry.projectCatalog === true;
+}
+
 function expandSavedPath(env: SkillEnvironment, source: string, literal = false): string {
   return (literal ? source : expandEnvironmentVariables(env, source).value).trim();
 }
@@ -1184,7 +1188,7 @@ const exactStoredSpelling = Symbol("exact stored spelling");
 type PersistedKey = string | typeof exactStoredSpelling | undefined;
 type PersistedIdentity = PersistedKey | { path: string; canonical: string };
 type PersistedKind = "stored" | "dedupe" | "candidate" | "insertion";
-type StoredSelector = "--stored-literal" | "--stored-expanding";
+type StoredSelector = "--stored-literal" | "--stored-expanding" | "--stored-catalog";
 
 function persistedKey(identity: PersistedIdentity): PersistedKey {
   return typeof identity === "object" ? identity.canonical : identity;
@@ -1419,9 +1423,13 @@ type PathMatch = {
   stored: string;
   path: string | undefined;
   relative: boolean | undefined;
+  projectCatalog: boolean;
   spelling: boolean;
   expands: boolean;
 };
+
+const directoryCatalogPathCollisionMessage = (source: string): string =>
+  `${source} matches both a directory catalog skill and an explicit path. Use an exact stored selector from skills active.`;
 
 function narrowFixedPathMatches(matches: PathMatch[], source: string, hasRelative: boolean): PathMatch[] {
   if (matches.length <= 1) return matches;
@@ -1436,6 +1444,10 @@ function narrowFixedPathMatches(matches: PathMatch[], source: string, hasRelativ
   }
   if (!matches.every(({ expands }) => !expands)) return matches;
   const spelled = matches.filter(({ spelling }) => spelling);
+  const narrowed = spelled.length > 0 ? spelled : matches;
+  if (new Set(narrowed.map(({ projectCatalog }) => projectCatalog)).size > 1) {
+    throw new Error(directoryCatalogPathCollisionMessage(source));
+  }
   if (spelled.length > 0) return spelled;
   if (new Set(matches.map(({ path }) => path)).size > 1) {
     throw new Error(`${source} matches multiple active skills. Use an exact stored selector from skills active.`);
@@ -1449,6 +1461,7 @@ function withoutPathMatches(
   operand: PersistedIdentity,
   sourceExpands: boolean,
   match: (entry: unknown) => { stored: string; identity: PersistedIdentity } | undefined,
+  scope: SkillScope,
   isRelative?: (source: string, literal?: boolean) => boolean,
 ): unknown[] {
   let matches: PathMatch[] = enabled.flatMap((entry, index) => {
@@ -1462,6 +1475,7 @@ function withoutPathMatches(
         stored,
         path: typeof identity === "object" ? identity.path : undefined,
         relative: isRelative?.(stored, literal),
+        projectCatalog: scope === "directory" && isProjectCatalogEntry(entry),
         spelling: typeof identity === "object" && typeof operand === "object" && identity.path === operand.path,
         expands: expandsVariables(stored, literal),
       },
@@ -1495,6 +1509,18 @@ function withoutPathMatches(
   return enabled.filter((_, index) => !remove.has(index));
 }
 
+function hasDirectoryCatalogLiteralCollision(
+  enabled: unknown[],
+  literalMatches: unknown[],
+  matchesExpanded: (entry: unknown) => boolean,
+): boolean {
+  const firstCatalog = isProjectCatalogEntry(literalMatches[0]);
+  if (literalMatches.some((entry) => isProjectCatalogEntry(entry) !== firstCatalog)) return true;
+  return enabled.some(
+    (entry) => !isLiteralEntry(entry) && matchesExpanded(entry) && isProjectCatalogEntry(entry) !== firstCatalog,
+  );
+}
+
 function withoutExactLiteralMatches(
   env: SkillEnvironment,
   enabled: unknown[],
@@ -1503,11 +1529,15 @@ function withoutExactLiteralMatches(
   operand: PersistedIdentity,
   matchesExpanded: (entry: unknown) => boolean,
 ): unknown[] | undefined {
-  if (!enabled.some((entry) => isLiteralEntry(entry) && sourceOf(entry) === source)) return undefined;
+  const literalMatches = enabled.filter((entry) => isLiteralEntry(entry) && sourceOf(entry) === source);
+  if (literalMatches.length === 0) return undefined;
   const candidate = persistedSpelling(env, source, { ...context, root: undefined }, "candidate", true);
   if (!isAnchoredPath(env, source)) {
     const stored = persistedSpelling(env, source, context, "stored", true);
     if (typeof stored !== "object" || typeof candidate !== "object" || stored.path !== candidate.path) return undefined;
+  }
+  if (context.scope === "directory" && hasDirectoryCatalogLiteralCollision(enabled, literalMatches, matchesExpanded)) {
+    throw new Error(directoryCatalogPathCollisionMessage(source));
   }
   const differentInterpretation =
     operand === exactStoredSpelling ||
@@ -1555,6 +1585,7 @@ function updatePersistedSkillByIdentity(
   const key = persistedKey(operand);
   const adding = action === "add";
   const sourceExpands = expandsVariables(source, isLiteralEntry(storedSource));
+  const sourceProjectCatalog = scope === "directory" && isProjectCatalogEntry(storedSource);
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
@@ -1563,7 +1594,9 @@ function updatePersistedSkillByIdentity(
     !adding &&
     stored === source &&
     !(scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, stored, literal));
-  const canDeduplicate = (stored: string, literal: boolean): boolean => {
+  const canDeduplicate = (entry: unknown, stored: string, literal: boolean): boolean => {
+    // A directory catalog pin is trust-gated while an explicit path activation is not.
+    if (scope === "directory" && isProjectCatalogEntry(entry) !== sourceProjectCatalog) return false;
     if (sourceExpands !== expandsVariables(stored, literal)) return false;
     // Only the same variable spelling is a repeat, regardless of where other spellings point today.
     if (sourceExpands) return stored === source;
@@ -1580,7 +1613,7 @@ function updatePersistedSkillByIdentity(
     // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
     if (typeof operand !== "object") return stored === key ? { stored, identity: key } : undefined;
     if (!looksLikePath(stored)) return undefined;
-    if (adding && !canDeduplicate(stored, literal)) return undefined;
+    if (adding && !canDeduplicate(entry, stored, literal)) return undefined;
     if (adding && sourceExpands) return { stored, identity: operand };
     const identity = comparableStoredIdentity(env, stored, context, literal, adding ? "dedupe" : "stored");
     return persistedKey(identity) === key ? { stored, identity } : undefined;
@@ -1598,10 +1631,20 @@ function updatePersistedSkillByIdentity(
   };
   const withoutMatches = (enabled: unknown[]): unknown[] => {
     if (selector) {
+      if (selector === "--stored-catalog") {
+        return enabled.filter(
+          (entry) => !(scope === "directory" && isProjectCatalogEntry(entry) && sourceOf(entry) === source),
+        );
+      }
       const literal = selector === "--stored-literal";
       if (scope === "repo" && context.root === undefined && isCheckoutRelativeSkill(env, source, literal))
         return enabled;
-      return enabled.filter((entry) => sourceOf(entry) !== source || isLiteralEntry(entry) !== literal);
+      return enabled.filter(
+        (entry) =>
+          sourceOf(entry) !== source ||
+          isLiteralEntry(entry) !== literal ||
+          (scope === "directory" && isProjectCatalogEntry(entry)),
+      );
     }
     const exact = withoutExactLiteralMatches(
       env,
@@ -1619,7 +1662,7 @@ function updatePersistedSkillByIdentity(
       typeof operand === "object" && scope === "repo"
         ? (stored: string, literal?: boolean) => isCheckoutRelativeSkill(env, stored, literal)
         : undefined;
-    return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, isRelative);
+    return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, scope, isRelative);
   };
 
   return withSkillConfigLock(env, path, (assertCurrent) => {
@@ -1729,7 +1772,7 @@ function readActiveSkillEntries(
       }
       const active: ActiveSkillEntry = { scope, source };
       if (isLiteralEntry(entry)) active.literal = true;
-      if (scope === "directory" && isObjectRecord(entry) && entry.projectCatalog === true) active.projectCatalog = true;
+      if (scope === "directory" && isProjectCatalogEntry(entry)) active.projectCatalog = true;
       entries.push(active);
     }
   };
@@ -1996,7 +2039,7 @@ export function usage(allowSession = false): string[] {
     `  ${command} search <query>`,
     `  ${command} add <skill-or-path> ${scopes}`,
     `  ${command} remove <skill-or-path> ${scopes}`,
-    `  ${command} remove <--global|--repo|--directory> <--stored-literal|--stored-expanding> -- <saved-spelling>`,
+    `  ${command} remove <--global|--repo|--directory> <--stored-literal|--stored-expanding|--stored-catalog> -- <saved-spelling>`,
     ...(allowSession ? [`  ${command} reload`] : []),
   ];
 }
@@ -2024,14 +2067,18 @@ function anchoredRepoEntryPaths(
 }
 
 function storedRemovalCommand(
-  { literal, scope, source }: ActiveSkillEntry,
+  { literal, projectCatalog, scope, source }: ActiveSkillEntry,
   surface: string,
   interactive: boolean | undefined,
 ): string {
   if (interactive && (source.trim() !== source || /[\r\n]/.test(source))) {
     return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
   }
-  const selector: StoredSelector = literal ? "--stored-literal" : "--stored-expanding";
+  const selector: StoredSelector = projectCatalog
+    ? "--stored-catalog"
+    : literal
+      ? "--stored-literal"
+      : "--stored-expanding";
   const command = `${surface} remove --${scope} ${selector} --`;
   if (interactive) return `${source} (remove with: ${command} ${source})`;
   const posix = `'${source.replaceAll("'", "'\"'\"'")}'`;
@@ -2041,9 +2088,11 @@ function storedRemovalCommand(
 
 function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
   const literal = new Set(entries.map((entry) => entry.literal === true));
+  const catalog = new Set(entries.map((entry) => entry.projectCatalog === true));
   const expanding = entries.filter(({ source, literal }) => expandsVariables(source, literal === true));
   return (
     literal.size > 1 ||
+    catalog.size > 1 ||
     (expanding.length > 0 && expanding.length < entries.length) ||
     new Set(expanding.map(({ source }) => source)).size > 1
   );
@@ -2314,8 +2363,12 @@ function persistedAddForm(
   return persistedForm(env, source, normalized, context);
 }
 
-function isStoredSelector(flag: string | undefined): flag is StoredSelector {
-  return flag === "--stored-literal" || flag === "--stored-expanding";
+function isStoredSelector(flag: string | undefined, scope: SkillScope): flag is StoredSelector {
+  return (
+    flag === "--stored-literal" ||
+    flag === "--stored-expanding" ||
+    (flag === "--stored-catalog" && scope === "directory")
+  );
 }
 
 function parseMutationArgs(
@@ -2338,7 +2391,7 @@ function parseMutationArgs(
       scope === "session" ||
       before.length !== 2 ||
       before[0] !== `--${scope}` ||
-      !isStoredSelector(selector)
+      !isStoredSelector(selector, scope)
     ) {
       throw new Error(usage);
     }
@@ -2839,7 +2892,7 @@ function parseInteractiveMutationArgs(command: string, rest: string): string[] |
   if (prefix && interactiveScopeFlags.has(prefix[0])) {
     const literal = splitFirstToken(prefix[1]);
     if (literal?.[0] === "--") return [command, prefix[0], "--", literal[1]];
-    if (literal && command === "remove" && isStoredSelector(literal[0])) {
+    if (literal && command === "remove" && isStoredSelector(literal[0], prefix[0].slice(2) as SkillScope)) {
       const operand = splitFirstToken(literal[1]);
       if (operand?.[0] === "--") return [command, prefix[0], literal[0], "--", operand[1]];
     }

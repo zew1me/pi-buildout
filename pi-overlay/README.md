@@ -18,9 +18,9 @@ Existing bare-name entries are unchanged; remove and re-add them from the checko
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
 removal command. For example, `/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record.
-Use `--stored-expanding` to select the same saved spelling as an expanding record. These selectors are only for
-persisted scopes and do not resolve or expand the operand. The CLI lists separate POSIX shell and PowerShell forms to
-keep the saved spelling intact.
+Use `--stored-expanding` to select the same saved spelling as an expanding record, or `--stored-catalog` in directory
+scope to select a pinned checkout catalog record. These selectors are only for persisted scopes and do not resolve or
+expand the operand. The CLI lists separate POSIX shell and PowerShell forms to keep the saved spelling intact.
 
 ## Layout
 
