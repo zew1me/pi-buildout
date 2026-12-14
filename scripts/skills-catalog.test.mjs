@@ -1019,7 +1019,27 @@ exec git "$@"
     assert.equal(maybeSave(), false, "an unparseable config may contain suppressed skills once repaired");
     assert.equal(await exists(join(agentDir, "trust.json")), false);
     await rm(repoConfig);
-    assert.equal(maybeSave(), true, "ordinary project resources still save trust when the repo config is absent");
+    const directoryConfig = join(agentDir, "directory-skills.json");
+    const directoryKey = await realpath(cwd);
+    await writeJson(directoryConfig, {
+      [directoryKey]: {
+        enabled: [
+          {
+            source: ".agents/skills/review/SKILL.md",
+            literal: true,
+            projectCatalog: true,
+            catalogName: "review",
+          },
+        ],
+      },
+    });
+    assert.equal(maybeSave(), false, "ordinary project resources cannot authorize a suppressed directory catalog pin");
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    await writeFile(directoryConfig, "{");
+    assert.equal(maybeSave(), false, "an unparseable directory config may contain suppressed pins once repaired");
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    await rm(directoryConfig);
+    assert.equal(maybeSave(), true, "ordinary project resources still save trust when persisted configs are absent");
     assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
     await rm(join(agentDir, "trust.json"));
     host.autoTrustOnReloadCwd = cwd;
