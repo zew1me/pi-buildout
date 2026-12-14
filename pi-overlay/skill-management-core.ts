@@ -1917,6 +1917,7 @@ function markStoredRemovalCollisions(
     }
     if (typeof identity !== "object") continue;
     const checkoutRelative = scope === "repo" && isCheckoutRelativeSkill(env, source, literal);
+    if (!checkoutRelative && identity.path !== identity.canonical) exact.add(entry);
     const key = `${scope}:${checkoutRelative ? "relative" : "other"}:${identity.canonical}`;
     const group = pathGroups.get(key) ?? [];
     group.push(entry);

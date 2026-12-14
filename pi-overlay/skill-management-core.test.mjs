@@ -5990,3 +5990,68 @@ test("directory add aborts under the lock if a plain directory becomes a Git che
   assert.deepEqual(readStored(store, config)[cwd].enabled, ["review"]);
   assert.equal(probeHeldStates.at(-1), true);
 });
+
+test("active prints exact removal selectors for noncanonical directory and global aliases while keeping direct paths", async () => {
+  const cwd = "/work";
+  const dirConfig = "/agent/directory-skills.json";
+  const globalConfig = "/agent/skills.json";
+  let dirAliasTarget = "/work/first.md";
+  let globalAliasTarget = "/outside/first.md";
+  const { env, store } = createEnvironment({
+    files: {
+      [cwd]: "",
+      "/work/a.md": "",
+      "/work/b.md": "",
+      "/work/first.md": "",
+      "/outside/a.md": "",
+      "/outside/b.md": "",
+      "/outside/first.md": "",
+    },
+  });
+  env.path = posix;
+  env.fs.realpathSync = (path) => {
+    if (path === "/work/a.md") return dirAliasTarget;
+    if (path === "/outside/a.md") return globalAliasTarget;
+    return path;
+  };
+  const options = { cwd, agentDir: "/agent" };
+  for (const args of [
+    ["add", "./a.md", "--directory"],
+    ["add", "./b.md", "--directory"],
+    ["add", "/outside/a.md", "--global"],
+    ["add", "/outside/b.md", "--global"],
+  ]) {
+    const added = await runSkillsCommand(env, args, options);
+    assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  }
+
+  // Noncanonical aliases get exact stored selectors before any collision; direct paths keep ordinary operands.
+  const activeBefore = await runSkillsCommand(env, ["active"], options);
+  assert.deepEqual(activeBefore.lines, [
+    "Active skills:",
+    exactCliRow("global", "/outside/a.md"),
+    "  global: /outside/b.md",
+    exactCliRow("directory", "./a.md"),
+    "  directory: /work/b.md",
+  ]);
+
+  // Retargeting `a.md` to `b.md` after listing still removes only `a.md` when using the listed selector.
+  dirAliasTarget = "/work/b.md";
+  globalAliasTarget = "/outside/b.md";
+
+  const removedDir = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-expanding", "--", "./a.md"],
+    options,
+  );
+  assert.equal(removedDir.exitCode, 0, removedDir.lines.join("\n"));
+  assert.deepEqual(readStored(store, dirConfig)[cwd].enabled, ["./b.md"]);
+
+  const removedGlobal = await runSkillsCommand(
+    env,
+    ["remove", "--global", "--stored-expanding", "--", "/outside/a.md"],
+    options,
+  );
+  assert.equal(removedGlobal.exitCode, 0, removedGlobal.lines.join("\n"));
+  assert.deepEqual(readStored(store, globalConfig).enabled, ["/outside/b.md"]);
+});
