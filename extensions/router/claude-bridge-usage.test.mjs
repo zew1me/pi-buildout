@@ -191,6 +191,30 @@ test("expires a reading at the earliest reset, counting a named plan window whos
   assert.equal(overage?.resetAt, weekly * 1_000);
 });
 
+test("never ends a hold at Extra Usage's reset, which says nothing about the plan", () => {
+  const monthEnd = NOW_SEC + 20 * 86_400;
+  // Extra Usage rejected and no plan window reported a reset: the plan's own reset is unknown, so there is no end to
+  // hold the group until. The reading still expires at the event's reset.
+  const unknown = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "overage",
+      "anthropic-ratelimit-unified-reset": String(monthEnd),
+    },
+    NOW,
+  );
+  assert.deepEqual(unknown, { fraction: 1, rejected: true, resetAt: monthEnd * 1_000 });
+  // An event with no representative claim at all cannot say whose reset it carries either.
+  const unclaimed = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-reset": String(monthEnd),
+    },
+    NOW,
+  );
+  assert.equal(unclaimed?.exhaustedUntil, undefined);
+});
+
 test("ignores a rejection whose window has already reset, or whose reset cannot be read", () => {
   const rejected = {
     "anthropic-ratelimit-unified-status": "rejected",

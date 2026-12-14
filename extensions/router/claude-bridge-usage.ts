@@ -160,12 +160,15 @@ function planResets(
 ): { resetAt?: number; exhaustedUntil?: number } {
   const top = planTopReset === undefined ? [] : [planTopReset];
   const resets = [...windows.flatMap((window) => (window.resetAt === undefined ? [] : [window.resetAt])), ...top];
-  const resetAt = resets.length ? Math.min(...resets) : topReset;
+  // The plan's own reset. Without one the reading can still expire at the event's reset (`resetAt`), but a hold has no
+  // end to be extended to: the top-level reset may be Extra Usage's.
+  const planReset = resets.length ? Math.min(...resets) : undefined;
+  const resetAt = planReset ?? topReset;
   const full = windows.flatMap((window) =>
     window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
   );
   const exhausted = rejected ? [...full, ...top] : full;
-  const exhaustedUntil = exhausted.length ? Math.max(...exhausted) : rejected ? resetAt : undefined;
+  const exhaustedUntil = exhausted.length ? Math.max(...exhausted) : rejected ? planReset : undefined;
   return {
     ...(resetAt === undefined ? {} : { resetAt }),
     ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }),
