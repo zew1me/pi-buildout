@@ -1386,6 +1386,67 @@ describe("router extension", () => {
     }
   });
 
+  it("scopes an Antigravity group hold to the pools the router routes", async () => {
+    const neon = antigravityModel("gemini-4-neon");
+    const sonnet = antigravityModel("claude-sonnet-5-5");
+    const prompt = "add a retry flag across the client";
+    const bothPools = {
+      tiers: {
+        medium: [
+          { provider: "antigravity", modelId: "gemini-4-neon", effort: "medium" },
+          { provider: "antigravity", modelId: "claude-sonnet-5-5", effort: "medium" },
+        ],
+      },
+    };
+    // Gemini is used up (99 %) and Claude/GPT has room (20 %), with a hold already on the group.
+    for (const { config, lifted } of [
+      // A Claude/GPT route shares the group's hold, and its pool has room: the hold lifts. Gemini routes stay out on
+      // their own fraction.
+      { config: bothPools, lifted: true },
+      // Only Gemini routes exist (the default): the Claude/GPT pool's room is irrelevant and the hold stays.
+      { config: {}, lifted: false },
+    ]) {
+      let clock = 1_000_000_000;
+      const h = harness({
+        config,
+        authed: ["antigravity", "openai-codex"],
+        catalog: [...CATALOG, neon, sonnet],
+        now: () => clock,
+        antigravityRun: async ({ args }) => ({
+          code: 0,
+          stdout: args[0] === "--version" ? "1.5.22" : agyUsage(0.99, 0.2),
+          stderr: "",
+          timedOut: false,
+        }),
+      });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("agent_end", {
+        messages: [
+          {
+            role: "assistant",
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            stopReason: "error",
+            errorMessage: "agy rate limit (ResourceExhausted): Antigravity quota exhausted; resets in 2h",
+            content: [],
+            timestamp: 1,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          },
+        ],
+      });
+      await h.command().handler("status", h.ctx);
+      assert.match(h.notes.at(-1), /cooldowns: .*group:antigravity/, "the failure should hold the group");
+      // The poll starts after the failure, so its reading can say something about it.
+      clock += 1_000;
+      await h.fire("input", { text: prompt });
+      await eventuallyStatus(h, (text) => {
+        assert.match(text, /Antigravity CLI quota/);
+      });
+      assert.equal(/cooldowns: .*group:antigravity/.test(h.notes.at(-1) ?? ""), !lifted);
+      await h.fire("session_shutdown");
+    }
+  });
+
   it("refreshes Antigravity CLI quota in the background for native bridge routes only", async () => {
     const gemini = model("antigravity", "gemini-4-neon", { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
     /** @type {string[][]} */

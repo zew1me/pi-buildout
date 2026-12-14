@@ -166,8 +166,9 @@ only.
   `agy usage --output-format json` in the background with a hard timeout and output cap. It needs agy 1.5.22 or later,
   never falls back to `-p /usage` (older agy versions bill that as a model turn), and never reads or copies agy's login.
   `AGY_BIN` selects the binary to run, as it does for the bridge, and `PI_ROUTER_ANTIGRAVITY_USAGE=0` disables the poll
-  for that process. Gemini and Claude/GPT models draw on separate pools, so each model follows its own pool's reading;
-  the group's hold follows the Gemini pool, which is what the router routes by default.
+  for that process. Gemini and Claude/GPT models draw on separate pools, so each model follows its own pool's reading.
+  The group's hold follows only the pools of the Antigravity models the router can send to (Gemini, by default): a
+  reading lifts it when one of those pools has room, and extends it only when all of them are used up.
 
 Antigravity caveats:
 

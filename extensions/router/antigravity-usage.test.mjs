@@ -7,6 +7,7 @@ import {
   ANTIGRAVITY_MIN_USAGE_VERSION,
   ANTIGRAVITY_PROVIDER,
   AntigravityUsage,
+  antigravityGroupMeter,
   antigravityPoolForModel,
   isNativeAntigravityModel,
   parseAgyVersion,
@@ -255,6 +256,49 @@ test("reports the pool a model draws on, so one pool's exhaustion never speaks f
   // A different binary is a different login: the sample is dropped, not reused.
   assert.equal(poll.fractionFor("/other/agy", "gemini-4-neon"), undefined);
   assert.equal(poll.fractionFor(undefined, "gemini-4-neon"), undefined);
+});
+
+test("derives a group's meter only from the pools its routed models draw on", () => {
+  /** @param {Parameters<typeof antigravityGroupMeter>[0]["pools"]} pools */
+  const snapshot = (pools) => ({
+    requestedAt: NOW,
+    sampledAt: NOW,
+    validUntil: NOW + 1,
+    version: "1.5.30",
+    usedFraction: 1,
+    pools,
+  });
+  const gemini = { usedFraction: 0.99, exhaustedUntil: NOW + 5_000 };
+  const thirdParty = { usedFraction: 0.2 };
+  const both = snapshot({ gemini, "3p": thirdParty });
+
+  // Gemini is the only pool routed: it speaks for the group, whatever the Claude/GPT pool says.
+  assert.deepEqual(antigravityGroupMeter(both, ["gemini-4-neon", "gemini-4-carbon"]), {
+    fraction: 0.99,
+    requestedAt: NOW,
+    exhaustedUntil: NOW + 5_000,
+  });
+  // Claude/GPT is the only pool routed: a used-up Gemini pool must not speak for it.
+  assert.deepEqual(antigravityGroupMeter(both, ["claude-sonnet-5-5"]), { fraction: 0.2, requestedAt: NOW });
+  // Both are routed and one has room: the group has room, so a hold lifts (the used-up pool's models stay excluded by
+  // their own fraction), and no reset is offered to extend it with.
+  assert.deepEqual(antigravityGroupMeter(both, ["gemini-4-neon", "claude-sonnet-5-5"]), {
+    fraction: 0.2,
+    requestedAt: NOW,
+  });
+  // Both are routed and both used up: the group is out until the first pool frees up.
+  const bothOut = snapshot({ gemini, "3p": { usedFraction: 1, exhaustedUntil: NOW + 3_000 } });
+  assert.deepEqual(antigravityGroupMeter(bothOut, ["gemini-4-neon", "claude-sonnet-5-5"]), {
+    fraction: 0.99,
+    requestedAt: NOW,
+    exhaustedUntil: NOW + 3_000,
+  });
+  // A used-up pool whose reset is unknown offers no end to extend a hold to.
+  const unknownReset = snapshot({ gemini, "3p": { usedFraction: 1 } });
+  assert.equal(antigravityGroupMeter(unknownReset, ["gemini-4-neon", "claude-sonnet-5-5"])?.exhaustedUntil, undefined);
+  // Nothing routed, or no routed pool in the reading: no signal.
+  assert.equal(antigravityGroupMeter(both, []), undefined);
+  assert.equal(antigravityGroupMeter(snapshot({ gemini }), ["claude-sonnet-5-5"]), undefined);
 });
 
 test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on signed-out responses", async () => {

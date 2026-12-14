@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { QUOTA_ASYMPTOTE } from "./core/quota.ts";
+import type { MeterSample } from "./core/quota.ts";
 import { object } from "./usage-poller.ts";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
@@ -320,6 +321,26 @@ function formatPool(label: string, summary: AntigravityPoolSummary): string {
 /** Gemini models share the `gemini` pool; every other model agy serves (Claude, GPT) shares the `3p` pool. */
 export function antigravityPoolForModel(modelId: string): AntigravityPool {
   return /^gemini(?:-|$)/iu.test(modelId) ? "gemini" : "3p";
+}
+
+/**
+ * What a poll says about the provider's quota group, from the pools its routed models draw on. A group hold is shared
+ * by every route in the group, so a reading lifts it when any routed pool has room (a used-up pool still excludes its
+ * own models by their own fraction) and extends it only once every routed pool is used up, to when the first frees up.
+ * Pools no routed model draws on are ignored: a Gemini route's hold must not follow the Claude/GPT pool, or the reverse.
+ */
+export function antigravityGroupMeter(
+  snapshot: AntigravitySnapshot,
+  modelIds: readonly string[],
+): MeterSample | undefined {
+  const pools = [...new Set(modelIds.map(antigravityPoolForModel))].flatMap((name) => snapshot.pools[name] ?? []);
+  if (pools.length === 0) return undefined;
+  const resets = pools.flatMap((pool) => (pool.exhaustedUntil === undefined ? [] : [pool.exhaustedUntil]));
+  return {
+    fraction: Math.min(...pools.map((pool) => pool.usedFraction)),
+    requestedAt: snapshot.requestedAt,
+    ...(resets.length === pools.length ? { exhaustedUntil: Math.min(...resets) } : {}),
+  };
 }
 
 /**

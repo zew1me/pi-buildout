@@ -45,6 +45,7 @@ import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
 import {
   ANTIGRAVITY_PROVIDER,
   AntigravityUsage,
+  antigravityGroupMeter,
   isNativeAntigravityModel,
   resolveAntigravityBinary,
 } from "./antigravity-usage.ts";
@@ -197,15 +198,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     now,
     ...(options.antigravityRun && { runCommand: options.antigravityRun }),
     onSample: (snapshot) => {
-      // The routed Antigravity models are Gemini's, so the group's hold follows the Gemini pool alone: the
-      // Claude/GPT pool being out must neither extend nor lift it.
-      const gemini = snapshot.pools.gemini;
-      if (!gemini) return;
-      reconcileMeter(ANTIGRAVITY_PROVIDER, {
-        fraction: gemini.usedFraction,
-        requestedAt: snapshot.requestedAt,
-        ...(gemini.exhaustedUntil === undefined ? {} : { exhaustedUntil: gemini.exhaustedUntil }),
-      });
+      // The group's hold follows only the pools of the models the router can send there.
+      const meter = antigravityGroupMeter(snapshot, routedModelIds(ANTIGRAVITY_PROVIDER));
+      if (meter) reconcileMeter(ANTIGRAVITY_PROVIDER, meter);
     },
   });
 
@@ -430,6 +425,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         void codexUsage.refresh(config.codexUsagePollMs, codexLogin.current());
       }
     });
+  }
+
+  /** The models the router can send to a provider: the baseline and every tier route. */
+  function routedModelIds(provider: string): string[] {
+    return [config.baseline, ...TIERS.flatMap((tier) => config.tiers[tier])]
+      .filter((route) => route.provider === provider)
+      .map((route) => route.modelId);
   }
 
   function antigravityBinary(ctx: ExtensionContext): string | undefined {
