@@ -5809,7 +5809,7 @@ test("checkout-keyed directory and repo adds reject subdirectory catalog names b
     assert.equal(added.exitCode, 0, added.lines.join("\n"));
   }
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")[root].enabled, [
-    { source: ".agents/skills/root-wide/SKILL.md", literal: true, projectCatalog: true },
+    { source: ".agents/skills/root-wide/SKILL.md", literal: true, projectCatalog: true, catalogName: "root-wide" },
   ]);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, ["root-wide"]);
 
@@ -6196,7 +6196,12 @@ test("directory catalog pins stay distinct from explicit path activations and re
     }
     const saved = readStored(store, config)[root].enabled;
     assert.equal(saved.length, 2);
-    const catalogEntry = { source: ".agents/skills/review/SKILL.md", literal: true, projectCatalog: true };
+    const catalogEntry = {
+      source: ".agents/skills/review/SKILL.md",
+      literal: true,
+      projectCatalog: true,
+      catalogName: "review",
+    };
     const explicitEntry = ".agents/skills/review/SKILL.md";
     assert.deepEqual(saved, order[0] === "review" ? [catalogEntry, explicitEntry] : [explicitEntry, catalogEntry]);
 
@@ -6251,7 +6256,7 @@ test("directory catalog pins stay distinct from explicit path activations and re
     0,
   );
   assert.deepEqual(readStored(store, config)[root].enabled, [
-    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true },
+    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true, catalogName: "tagged" },
     { source: ".agents/skills/$TAG/SKILL.md", literal: true },
   ]);
   const dollarActive = await runSkillsCommand(env, ["active"], options);
@@ -6270,7 +6275,7 @@ test("directory catalog pins stay distinct from explicit path activations and re
   );
   assert.equal(removeExplicitLiteral.exitCode, 0, removeExplicitLiteral.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[root].enabled, [
-    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true },
+    { source: ".agents/skills/$TAG/SKILL.md", literal: true, projectCatalog: true, catalogName: "tagged" },
   ]);
   const removeCatalogLiteral = await runSkillsCommand(
     env,
@@ -6286,6 +6291,75 @@ test("directory catalog pins stay distinct from explicit path activations and re
     assert.equal(rejected.exitCode, 1);
     assert.match(firstLine(rejected), /^Usage:/);
   }
+});
+
+test("pinned directory catalog skills remain removable by activation name without touching same-named paths or resolving the catalog", async () => {
+  const root = "/work";
+  const sub = `${root}/nested`;
+  const config = "/agent/directory-skills.json";
+  const catalogFile = `${root}/.agents/skills/review/SKILL.md`;
+  const localDir = `${root}/review`;
+  let trusted = true;
+  let catalogReads = 0;
+  let packageResolves = 0;
+  const { env, store } = createEnvironment({
+    files: { [root]: "", [sub]: "", [catalogFile]: "", [localDir]: "" },
+    git: { "rev-parse --show-toplevel": root, "remote get-url origin": "https://github.com/team/app.git" },
+  });
+  env.path = posix;
+  env.fs.isDirectory = (path) => [root, sub, localDir].includes(path);
+  env.createSettingsManager = () => ({ isProjectTrusted: () => trusted });
+  env.loadSkillsFromDir = ({ dir }) => {
+    catalogReads += 1;
+    return dir === `${root}/.agents/skills`
+      ? { skills: [{ name: "review", description: "", filePath: catalogFile }] }
+      : { skills: [] };
+  };
+  const resolvePackages = env.resolvePackageResources;
+  env.resolvePackageResources = async (args) => {
+    packageResolves += 1;
+    return await resolvePackages(args);
+  };
+  const options = { cwd: root, agentDir: "/agent" };
+
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+  assert.equal((await runSkillsCommand(env, ["add", "./review", "--directory"], options)).exitCode, 0);
+  const pinned = {
+    source: ".agents/skills/review/SKILL.md",
+    literal: true,
+    projectCatalog: true,
+    catalogName: "review",
+  };
+  assert.deepEqual(readStored(store, config)[root].enabled, [pinned, "./review"]);
+
+  // Bare-name removal matches the saved catalogName before the cwd path fallback and never consults the catalog.
+  catalogReads = 0;
+  packageResolves = 0;
+  const removedCatalog = await runSkillsCommand(env, ["remove", "review", "--directory"], options);
+  assert.equal(removedCatalog.exitCode, 0, removedCatalog.lines.join("\n"));
+  assert.equal(catalogReads, 0);
+  assert.equal(packageResolves, 0);
+  assert.deepEqual(readStored(store, config)[root].enabled, ["./review"]);
+
+  // Re-add the catalog pin, then remove the explicit path with `./review`; the catalog pin stays enabled.
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+  const removedPath = await runSkillsCommand(env, ["remove", "./review", "--directory"], options);
+  assert.equal(removedPath.exitCode, 0, removedPath.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, [pinned]);
+
+  // Deleting the catalog file and revoking trust still leaves the pin removable by bare name from any subdirectory.
+  store.delete(catalogFile);
+  trusted = false;
+  catalogReads = 0;
+  packageResolves = 0;
+  const removedDeleted = await runSkillsCommand(env, ["remove", "review", "--directory"], {
+    cwd: sub,
+    agentDir: "/agent",
+  });
+  assert.equal(removedDeleted.exitCode, 0, removedDeleted.lines.join("\n"));
+  assert.equal(catalogReads, 0);
+  assert.equal(packageResolves, 0);
+  assert.equal(readStored(store, config)[root], undefined);
 });
 
 /**

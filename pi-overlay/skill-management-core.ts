@@ -115,9 +115,10 @@ export type ActiveSkillEntry = {
   source: string;
   literal?: true;
   projectCatalog?: true;
+  catalogName?: string;
 };
 
-type PersistedSkillSource = string | { source: string; literal: true; projectCatalog?: true };
+type PersistedSkillSource = string | { source: string; literal: true; projectCatalog?: true; catalogName?: string };
 
 export type SkillCommandOptions = {
   cwd: string;
@@ -878,6 +879,12 @@ function isProjectCatalogEntry(entry: unknown): boolean {
   return isObjectRecord(entry) && entry.projectCatalog === true;
 }
 
+function catalogNameOf(entry: unknown): string | undefined {
+  if (!isProjectCatalogEntry(entry)) return undefined;
+  const name = (entry as JsonRecord).catalogName;
+  return typeof name === "string" && name.trim() !== "" && !looksLikePath(name) ? name : undefined;
+}
+
 function expandSavedPath(env: SkillEnvironment, source: string, literal = false): string {
   return (literal ? source : expandEnvironmentVariables(env, source).value).trim();
 }
@@ -1586,6 +1593,7 @@ function updatePersistedSkillByIdentity(
   const adding = action === "add";
   const sourceExpands = expandsVariables(source, isLiteralEntry(storedSource));
   const sourceProjectCatalog = scope === "directory" && isProjectCatalogEntry(storedSource);
+  const sourceCatalogName = sourceProjectCatalog ? catalogNameOf(storedSource) : undefined;
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
@@ -1597,6 +1605,12 @@ function updatePersistedSkillByIdentity(
   const canDeduplicate = (entry: unknown, stored: string, literal: boolean): boolean => {
     // A directory catalog pin is trust-gated while an explicit path activation is not.
     if (scope === "directory" && isProjectCatalogEntry(entry) !== sourceProjectCatalog) return false;
+    if (sourceProjectCatalog) {
+      const existingName = catalogNameOf(entry);
+      if (existingName !== undefined && sourceCatalogName !== undefined && existingName !== sourceCatalogName) {
+        return false;
+      }
+    }
     if (sourceExpands !== expandsVariables(stored, literal)) return false;
     // Only the same variable spelling is a repeat, regardless of where other spellings point today.
     if (sourceExpands) return stored === source;
@@ -1611,7 +1625,12 @@ function updatePersistedSkillByIdentity(
       return canRemoveExactSpelling(stored, literal) ? { stored, identity: key } : undefined;
     }
     // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
-    if (typeof operand !== "object") return stored === key ? { stored, identity: key } : undefined;
+    if (typeof operand !== "object") {
+      if (stored === key || (scope === "directory" && catalogNameOf(entry) === key)) {
+        return { stored, identity: key };
+      }
+      return undefined;
+    }
     if (!looksLikePath(stored)) return undefined;
     if (adding && !canDeduplicate(entry, stored, literal)) return undefined;
     if (adding && sourceExpands) return { stored, identity: operand };
@@ -1772,7 +1791,11 @@ function readActiveSkillEntries(
       }
       const active: ActiveSkillEntry = { scope, source };
       if (isLiteralEntry(entry)) active.literal = true;
-      if (scope === "directory" && isProjectCatalogEntry(entry)) active.projectCatalog = true;
+      if (scope === "directory" && isProjectCatalogEntry(entry)) {
+        active.projectCatalog = true;
+        const catalogName = catalogNameOf(entry);
+        if (catalogName !== undefined) active.catalogName = catalogName;
+      }
       entries.push(active);
     }
   };
@@ -2357,7 +2380,12 @@ function persistedAddForm(
   if (context.scope === "directory" && catalogScope === "checkout" && resolved !== undefined) {
     // Pin the selected checkout skill rather than repeating catalog lookup from a different cwd.
     const path = persistedForm(env, source, resolved, context);
-    return { source: typeof path === "string" ? path : path.source, literal: true, projectCatalog: true };
+    return {
+      source: typeof path === "string" ? path : path.source,
+      literal: true,
+      projectCatalog: true,
+      catalogName: source,
+    };
   }
   if (!looksLikePath(source) && normalized === source) return source;
   return persistedForm(env, source, normalized, context);
