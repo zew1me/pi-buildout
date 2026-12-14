@@ -172,7 +172,11 @@ export function parseClaudeBridgeRateLimitHeaders(
   const fullResets = windows.flatMap((window) =>
     window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
   );
-  const exhaustedUntil = fullResets.length ? Math.max(...fullResets) : rejected ? resetAt : undefined;
+  // A rejected event's own window is the exhausted one, and its reset is the event's top-level `reset`, which can come
+  // long after the other windows' resets. Extra Usage ("overage") is no plan window: its reset says nothing about the plan.
+  const exhaustedResets =
+    rejected && claimAbbr !== undefined && topReset !== undefined ? [...fullResets, topReset] : fullResets;
+  const exhaustedUntil = exhaustedResets.length ? Math.max(...exhaustedResets) : rejected ? resetAt : undefined;
 
   return {
     fraction: rejected ? 1 : Math.max(...windows.map((window) => window.utilization)),

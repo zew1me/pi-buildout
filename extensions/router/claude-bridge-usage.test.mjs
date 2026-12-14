@@ -132,6 +132,42 @@ test("ignores overage headers when subscription status is allowed, and marks rej
   });
 });
 
+test("holds a rejected plan window until its own reset, not the sooner reset of another window", () => {
+  const fiveHourReset = NOW_SEC + 7_200;
+  const weeklyReset = NOW_SEC + 3 * 86_400;
+  // The weekly window was rejected but its utilization was not reported; only the 5-hour window (60 %) is.
+  const weekly = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "seven_day",
+      "anthropic-ratelimit-unified-reset": String(weeklyReset),
+      "anthropic-ratelimit-unified-5h-utilization": "0.6",
+      "anthropic-ratelimit-unified-5h-reset": String(fiveHourReset),
+    },
+    NOW,
+  );
+  assert.deepEqual(weekly, {
+    fraction: 1,
+    rejected: true,
+    // The reading is only good until the earliest window moves, but the hold must outlast the exhausted one.
+    resetAt: fiveHourReset * 1_000,
+    exhaustedUntil: weeklyReset * 1_000,
+  });
+
+  // Extra Usage is not a plan window: its far-off reset must not become the hold's end.
+  const overage = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "overage",
+      "anthropic-ratelimit-unified-reset": String(NOW_SEC + 20 * 86_400),
+      "anthropic-ratelimit-unified-5h-utilization": "0.6",
+      "anthropic-ratelimit-unified-5h-reset": String(fiveHourReset),
+    },
+    NOW,
+  );
+  assert.equal(overage?.exhaustedUntil, fiveHourReset * 1_000);
+});
+
 test("rejects malformed allowlisted headers and ignores expired windows", () => {
   assert.equal(
     parseClaudeBridgeRateLimitHeaders(
