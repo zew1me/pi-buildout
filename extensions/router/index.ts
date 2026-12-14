@@ -205,7 +205,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     ...(options.antigravityRun && { runCommand: options.antigravityRun }),
     onSample: (snapshot) => {
       // The group's hold follows only the pools of the models the router can send there.
-      const meter = antigravityGroupMeter(snapshot, routedModelIds(ANTIGRAVITY_PROVIDER));
+      const meter = antigravityGroupMeter(snapshot, antigravityRouted);
       if (meter) reconcileMeter(ANTIGRAVITY_PROVIDER, meter);
     },
   });
@@ -227,6 +227,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let lastDispatched: RouteRef | undefined;
   /** Actual request model, including continuations, direct (compaction) calls, and retries that keep the model. */
   let routedResponseModel: Model<Api> | undefined;
+  /** Models of the Antigravity routes usable when the last refresh began: the pools a reading speaks for. */
+  let antigravityRouted: readonly string[] = [];
   /** Cache share of the last response, tied to the route that produced it. */
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
@@ -433,26 +435,38 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     });
   }
 
-  /** The models the router can send to a provider: the baseline and every tier route. */
-  function routedModelIds(provider: string): string[] {
-    return [config.baseline, ...TIERS.flatMap((tier) => config.tiers[tier])]
-      .filter((route) => route.provider === provider)
-      .map((route) => route.modelId);
+  /**
+   * The Antigravity routes the router can send a request to now: the baseline and every tier route that is in the
+   * catalog, is the bridge's own model, has credentials and has its effort available. Candidate selection drops the
+   * rest, so a reading must not speak for their pools.
+   */
+  function usableAntigravityRoutes(ctx: ExtensionContext): RouteRef[] {
+    const registry = ctx.modelRegistry;
+    return [config.baseline, ...TIERS.flatMap((tier) => config.tiers[tier])].filter((route) => {
+      if (route.provider !== ANTIGRAVITY_PROVIDER) return false;
+      const model = registry.find(route.provider, route.modelId);
+      return (
+        model !== undefined &&
+        isNativeAntigravityModel(model) &&
+        registry.hasConfiguredAuth(model) &&
+        resolveRouteEffort(model, route) !== undefined
+      );
+    });
   }
 
   function antigravityBinary(ctx: ExtensionContext): string | undefined {
     if (config.antigravityUsagePollMs === 0) return undefined;
-    const registry = ctx.modelRegistry;
     if (isNativeAntigravityModel(ctx.model)) return resolveAntigravityBinary(env);
     if (!isRouterModel(ctx.model)) return undefined;
-    const canUse = (route: RouteRef) => {
-      if (route.provider !== ANTIGRAVITY_PROVIDER) return false;
-      const model = registry.find(route.provider, route.modelId);
-      return model !== undefined && isNativeAntigravityModel(model) && registry.hasConfiguredAuth(model);
-    };
-    if (canUse(config.baseline) || TIERS.some((tier) => config.tiers[tier].some(canUse))) {
-      return resolveAntigravityBinary(env);
-    }
+    return usableAntigravityRoutes(ctx).length > 0 ? resolveAntigravityBinary(env) : undefined;
+  }
+
+  /** Prompt-driven, like the other meters: routing never waits for it. */
+  function refreshAntigravityUsage(ctx: ExtensionContext): void {
+    const binary = antigravityBinary(ctx);
+    // The reading arrives later and speaks for the pools of the routes usable now. A sample callback has no context.
+    antigravityRouted = binary === undefined ? [] : usableAntigravityRoutes(ctx).map((route) => route.modelId);
+    void antigravityUsage.refresh(config.antigravityUsagePollMs, binary, env);
   }
 
   /** `allowProbe`: a held group due a probe is eligible; only paths that `dispatch` the result may pass it. */
@@ -829,7 +843,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("input", (event, ctx) => {
-    void antigravityUsage.refresh(config.antigravityUsagePollMs, antigravityBinary(ctx), env);
+    refreshAntigravityUsage(ctx);
     if (!isRouterModel(ctx.model)) return { action: "continue" };
     refreshGoUsage(ctx);
     refreshCodexUsage(ctx);

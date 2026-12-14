@@ -1457,18 +1457,21 @@ describe("router extension", () => {
       },
     };
     // Gemini is used up (99 %) and Claude/GPT has room (20 %), with a hold already on the group.
-    for (const { config, lifted } of [
+    for (const { config, catalog, lifted } of [
       // A Claude/GPT route shares the group's hold, and its pool has room: the hold lifts. Gemini routes stay out on
       // their own fraction.
-      { config: bothPools, lifted: true },
+      { config: bothPools, catalog: [...CATALOG, neon, sonnet], lifted: true },
       // Only Gemini routes exist (the default): the Claude/GPT pool's room is irrelevant and the hold stays.
-      { config: {}, lifted: false },
+      { config: {}, catalog: [...CATALOG, neon, sonnet], lifted: false },
+      // The Claude/GPT route is configured but the router cannot use it (it is not in the catalog), so its pool's room
+      // is irrelevant too.
+      { config: bothPools, catalog: [...CATALOG, neon], lifted: false },
     ]) {
       let clock = 1_000_000_000;
       const h = harness({
         config,
         authed: ["antigravity", "openai-codex"],
-        catalog: [...CATALOG, neon, sonnet],
+        catalog,
         now: () => clock,
         antigravityRun: async ({ args }) => ({
           code: 0,
