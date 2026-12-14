@@ -6379,3 +6379,69 @@ test("trust status includes directory catalog pins while keeping explicit direct
   assert.equal(repositoryRelativeSkillStatus(env, root, "/agent"), "unknown");
   assert.equal(repositoryRelativeSkillStatus(env, root, "/agent", "potential"), "unknown");
 });
+
+test("directory catalogName matches bare-name removal without masking a conflicting catalog add", async () => {
+  const root = "/work";
+  const config = "/agent/directory-skills.json";
+  const checkoutSkill = `${root}/.agents/skills/review/SKILL.md`;
+  const userSkill = "/agent/skills/review/SKILL.md";
+  let userCatalogHasReview = false;
+  const { env, store } = createEnvironment({
+    files: { [root]: "", [checkoutSkill]: "", [userSkill]: "" },
+    git: { "rev-parse --show-toplevel": root, "remote get-url origin": "https://github.com/team/app.git" },
+  });
+  env.path = posix;
+  env.fs.isDirectory = (path) => path === root;
+  env.createSettingsManager = () => ({ isProjectTrusted: () => true });
+  env.loadSkillsFromDir = ({ dir }) => {
+    if (dir === "/agent/skills" && userCatalogHasReview) {
+      return { skills: [{ name: "review", description: "User review", filePath: userSkill }] };
+    }
+    if (dir === `${root}/.agents/skills`) {
+      return { skills: [{ name: "review", description: "Checkout review", filePath: checkoutSkill }] };
+    }
+    return { skills: [] };
+  };
+  const options = { cwd: root, agentDir: "/agent" };
+
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+  const pinned = {
+    source: ".agents/skills/review/SKILL.md",
+    literal: true,
+    projectCatalog: true,
+    catalogName: "review",
+  };
+  assert.deepEqual(readStored(store, config)[root].enabled, [pinned]);
+  // Re-adding the same checkout pin stays idempotent.
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+
+  // Adding a higher-priority user catalog skill of the same name must not silently succeed against the checkout pin.
+  userCatalogHasReview = true;
+  const conflict = await runSkillsCommand(env, ["add", "review", "--directory"], options);
+  assert.equal(conflict.exitCode, 1, conflict.lines.join("\n"));
+  assert.match(firstLine(conflict), /checkout catalog pin for review is already active/u);
+  assert.deepEqual(readStored(store, config)[root].enabled, [pinned]);
+
+  // Removing by bare name still uses catalogName, after which adding saves the user catalog entry.
+  assert.equal((await runSkillsCommand(env, ["remove", "review", "--directory"], options)).exitCode, 0);
+  assert.equal(readStored(store, config)[root], undefined);
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+  assert.deepEqual(
+    (
+      await resolveActiveSkillPaths(env, {
+        ...options,
+        settingsManager: { isProjectTrusted: () => true },
+        resolveResourcePath: (path) => path,
+      })
+    ).paths,
+    [userSkill],
+  );
+
+  // Conversely, when bare "review" is already active, adding a checkout pin of the same name reports a conflict.
+  userCatalogHasReview = false;
+  const reverseConflict = await runSkillsCommand(env, ["add", "review", "--directory"], options);
+  assert.equal(reverseConflict.exitCode, 1, reverseConflict.lines.join("\n"));
+  assert.match(firstLine(reverseConflict), /catalog skill review is already active/u);
+  assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+});

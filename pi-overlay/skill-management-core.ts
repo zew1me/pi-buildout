@@ -1398,6 +1398,31 @@ function expandsVariables(source: string, literal: boolean): boolean {
   return !literal && source.search(environmentVariableReference) !== -1;
 }
 
+function rejectDirectoryCatalogNameConflict(
+  scope: SkillScope,
+  enabled: unknown[],
+  storedSource: PersistedSkillSource,
+  operand: PersistedIdentity,
+  match: (entry: unknown) => PersistedMatch,
+): void {
+  if (scope !== "directory" || enabled.some((entry) => match(entry) === "same")) return;
+  if (typeof operand !== "object" && typeof storedSource === "string") {
+    const pinned = enabled.find((entry) => catalogNameOf(entry) === storedSource);
+    if (pinned !== undefined) {
+      throw new Error(
+        `Cannot enable catalog skill ${storedSource} for directory scope because a checkout catalog pin for ${storedSource} is already active (${sourceOf(pinned) ?? storedSource}); remove it first.`,
+      );
+    }
+    return;
+  }
+  const pinnedName = catalogNameOf(storedSource);
+  if (pinnedName !== undefined && enabled.some((entry) => sourceOf(entry) === pinnedName)) {
+    throw new Error(
+      `Cannot pin checkout catalog skill ${pinnedName} for directory scope because catalog skill ${pinnedName} is already active; remove it first.`,
+    );
+  }
+}
+
 function updatePersistedSkillByIdentity(
   env: SkillEnvironment,
   action: "add" | "remove",
@@ -1458,7 +1483,7 @@ function updatePersistedSkillByIdentity(
     }
     // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
     if (typeof operand !== "object") {
-      if (stored === key || (scope === "directory" && catalogNameOf(entry) === key)) {
+      if (stored === key || (!adding && scope === "directory" && catalogNameOf(entry) === key)) {
         return { stored, identity: key };
       }
       return undefined;
@@ -1528,6 +1553,7 @@ function updatePersistedSkillByIdentity(
 
     const enabled = enabledEntries(target);
     if (action === "add") {
+      rejectDirectoryCatalogNameConflict(scope, enabled, storedSource, operand, match);
       target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
     } else {
       const retained = withoutMatches(enabled);
