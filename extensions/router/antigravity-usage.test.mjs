@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  ANTIGRAVITY_MIN_USAGE_VERSION,
+  ANTIGRAVITY_PROVIDER,
+  AntigravityUsage,
+  isNativeAntigravityModel,
+  parseAgyVersion,
+  parseAntigravityUsageOutput,
+  resolveAntigravityBinary,
+} from "./antigravity-usage.ts";
+
+const NOW = Date.parse("2026-12-14T10:00:00Z");
+const INTERVAL = 60_000;
+
+function usageEnvelope({
+  geminiWeekly = 0.51,
+  gemini5h = 0.92,
+  thirdPartyWeekly = 1,
+  thirdParty5h = 1,
+  weeklyReset = "2026-12-20T08:42:03Z",
+  fiveHourReset = "2026-12-14T13:24:48Z",
+  extra = {},
+} = {}) {
+  return JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    duration_seconds: 0,
+    num_turns: 0,
+    usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", window: "weekly", remaining_fraction: geminiWeekly, reset_time: weeklyReset },
+              { id: "gemini-5h", window: "5h", remaining_fraction: gemini5h, reset_time: fiveHourReset },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", window: "weekly", remaining_fraction: thirdPartyWeekly },
+              { id: "3p-5h", window: "5h", remaining_fraction: thirdParty5h },
+            ],
+          },
+        ],
+      },
+    },
+    ...extra,
+  });
+}
+
+test("recognizes only pi-antigravity-bridge models", () => {
+  const model = { provider: ANTIGRAVITY_PROVIDER, baseUrl: "agy-bridge://antigravity", api: "agy-bridge" };
+  assert.equal(isNativeAntigravityModel(model), true);
+  assert.equal(isNativeAntigravityModel({ provider: "antigravity", baseUrl: "agy-bridge://antigravity" }), true);
+  assert.equal(isNativeAntigravityModel({ ...model, baseUrl: "https://proxy.example/v1" }), false);
+  assert.equal(isNativeAntigravityModel({ ...model, api: "google-generative-ai" }), false);
+  assert.equal(isNativeAntigravityModel({ ...model, provider: "google" }), false);
+  assert.equal(isNativeAntigravityModel({ provider: "antigravity" }), false);
+  assert.equal(isNativeAntigravityModel(undefined), false);
+});
+
+test("resolves AGY_BIN safely and honors PI_ROUTER_ANTIGRAVITY_USAGE=0", () => {
+  assert.equal(resolveAntigravityBinary({}), "agy");
+  assert.equal(resolveAntigravityBinary({ AGY_BIN: " /usr/local/bin/agy " }), "/usr/local/bin/agy");
+  assert.equal(resolveAntigravityBinary({ PI_ROUTER_ANTIGRAVITY_USAGE: "0" }), undefined);
+  assert.equal(resolveAntigravityBinary({ AGY_BIN: "--malicious" }), undefined);
+  assert.equal(resolveAntigravityBinary({ AGY_BIN: "agy\nrm" }), undefined);
+});
+
+test("enforces agy >= 1.5.22 without print-mode fallback", () => {
+  assert.equal(ANTIGRAVITY_MIN_USAGE_VERSION, "1.5.22");
+  assert.equal(parseAgyVersion("1.5.22\n"), "1.5.22");
+  assert.equal(parseAgyVersion("agy version 1.5.30"), "1.5.30");
+  assert.equal(parseAgyVersion("1.10.0"), "1.10.0");
+  assert.equal(parseAgyVersion("1.5.21"), undefined);
+  assert.equal(parseAgyVersion("1.4.2"), undefined);
+  assert.equal(parseAgyVersion("dev build"), undefined);
+});
+
+test("parses per-pool usage, tolerates missing/epoch reset times, and ignores disabled buckets", () => {
+  const stdout = `debug banner\n${usageEnvelope()}\n`;
+  const parsed = parseAntigravityUsageOutput(stdout, NOW - 500, NOW, INTERVAL, "1.5.30");
+  assert.equal(parsed.status, "ok");
+  assert.equal(parsed.snapshot.version, "1.5.30");
+  assert.ok(Math.abs(parsed.snapshot.usedFraction - 0.49) < 1e-9);
+  assert.ok(Math.abs((parsed.snapshot.pools.gemini?.usedFraction ?? 0) - 0.49) < 1e-9);
+  assert.ok(Math.abs((parsed.snapshot.pools.gemini?.fiveHourFraction ?? 0) - 0.08) < 1e-9);
+  assert.ok(Math.abs((parsed.snapshot.pools.gemini?.weeklyFraction ?? 0) - 0.49) < 1e-9);
+  assert.equal(parsed.snapshot.pools["3p"]?.usedFraction, 0);
+  assert.equal(parsed.snapshot.pools["3p"]?.resetAt, undefined);
+
+  const disabledPayload = JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", window: "5h", remaining_fraction: 0, reset_time: "2026-12-14T11:00:00Z" },
+              {
+                id: "gemini-unused",
+                window: "weekly",
+                remaining_fraction: 1,
+                disabled: true,
+                reset_time: "1970-01-01T00:00:00Z",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const exhausted = parseAntigravityUsageOutput(disabledPayload, NOW, NOW, INTERVAL, "1.5.30");
+  assert.equal(exhausted.status, "ok");
+  assert.equal(exhausted.snapshot.usedFraction, 1);
+  assert.equal(exhausted.snapshot.pools.gemini?.exhaustedUntil, Date.parse("2026-12-14T11:00:00Z"));
+});
+
+test("rejects malformed buckets, empty groups, and billed model-turn envelopes", () => {
+  assert.equal(
+    parseAntigravityUsageOutput(
+      JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }),
+      NOW,
+      NOW,
+      INTERVAL,
+      "1.5.30",
+    ).status,
+    "invalid",
+  );
+  assert.equal(
+    parseAntigravityUsageOutput(
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: { groups: [{ name: "Gemini", buckets: [{ id: "gemini-5h", remaining_fraction: "bad" }] }] },
+        },
+      }),
+      NOW,
+      NOW,
+      INTERVAL,
+      "1.5.30",
+    ).status,
+    "invalid",
+  );
+  assert.equal(
+    parseAntigravityUsageOutput(usageEnvelope({ extra: { num_turns: 1 } }), NOW, NOW, INTERVAL, "1.5.30").status,
+    "model-turn",
+  );
+  assert.equal(
+    parseAntigravityUsageOutput(usageEnvelope({ extra: { conversation_id: "conv-1" } }), NOW, NOW, INTERVAL, "1.5.30")
+      .status,
+    "model-turn",
+  );
+  assert.equal(
+    parseAntigravityUsageOutput(
+      usageEnvelope({ extra: { denied_actions: [{ action: "run_command" }] } }),
+      NOW,
+      NOW,
+      INTERVAL,
+      "1.5.30",
+    ).status,
+    "model-turn",
+  );
+});
+
+test("polls silent usage subcommand, caches version, sets AGY_CLI_DISABLE_AUTO_UPDATE, and formats display", async () => {
+  let now = NOW;
+  /** @type {import("./antigravity-usage.ts").AntigravityCommandSpec[]} */
+  const specs = [];
+  /** @type {import("./antigravity-usage.ts").AntigravitySnapshot[]} */
+  const samples = [];
+  const poll = new AntigravityUsage({
+    now: () => now,
+    onSample: (sample) => samples.push(sample),
+    runCommand: async (spec) => {
+      specs.push(spec);
+      if (spec.args[0] === "--version") return { code: 0, stdout: "1.5.30\n", stderr: "", timedOut: false };
+      return { code: 0, stdout: usageEnvelope(), stderr: "", timedOut: false };
+    },
+  });
+
+  await Promise.all([
+    poll.refresh(INTERVAL, "agy", { PATH: "/usr/bin" }),
+    poll.refresh(INTERVAL, "agy", { PATH: "/usr/bin" }),
+  ]);
+  assert.equal(specs.length, 2);
+  assert.deepEqual(specs[0]?.args, ["--version"]);
+  assert.deepEqual(specs[1]?.args, ["usage", "--output-format", "json"]);
+  assert.equal(specs[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(samples.length, 1);
+  assert.ok(Math.abs((poll.fraction("agy") ?? 0) - 0.49) < 1e-9);
+  assert.equal(
+    poll.display("agy"),
+    "Antigravity CLI quota (host account): Gemini 49% used (5h 8%, weekly 49%), Claude/GPT 0% used (5h 0%, weekly 0%)",
+  );
+
+  // Throttled within interval; second poll reuses cached --version.
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(specs.length, 2);
+  now += INTERVAL;
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(specs.length, 3);
+  assert.deepEqual(specs[2]?.args, ["usage", "--output-format", "json"]);
+});
+
+test("latches unsupported binaries (< 1.5.22 or model-turn) and backs off on signed-out responses", async () => {
+  let now = NOW;
+  let versionCalls = 0;
+  const oldPoll = new AntigravityUsage({
+    now: () => now,
+    runCommand: async () => {
+      versionCalls++;
+      return { code: 0, stdout: "1.5.21\n", stderr: "", timedOut: false };
+    },
+  });
+  await oldPoll.refresh(INTERVAL, "agy");
+  now += INTERVAL;
+  await oldPoll.refresh(INTERVAL, "agy");
+  assert.equal(versionCalls, 1);
+  assert.equal(oldPoll.display("agy"), undefined);
+
+  /** @type {string[]} */
+  const rejected = [];
+  let usageCalls = 0;
+  let signedOut = true;
+  const authPoll = new AntigravityUsage({
+    now: () => now,
+    onAuthRejected: (bin) => rejected.push(bin),
+    runCommand: async (spec) => {
+      if (spec.args[0] === "--version") return { code: 0, stdout: "1.5.30\n", stderr: "", timedOut: false };
+      usageCalls++;
+      if (signedOut) {
+        return { code: 1, stdout: "", stderr: "Error: Please sign in to view account usage.", timedOut: false };
+      }
+      return { code: 0, stdout: usageEnvelope({ geminiWeekly: 0.8 }), stderr: "", timedOut: false };
+    },
+  });
+  await authPoll.refresh(INTERVAL, "agy");
+  assert.deepEqual(rejected, ["agy"]);
+  assert.equal(authPoll.fraction("agy"), undefined);
+  now += INTERVAL;
+  await authPoll.refresh(INTERVAL, "agy");
+  assert.equal(usageCalls, 1); // Backed off past a normal interval.
+  now += 5 * 60_000;
+  signedOut = false;
+  await authPoll.refresh(INTERVAL, "agy");
+  assert.equal(usageCalls, 2);
+  assert.ok(Math.abs((authPoll.fraction("agy") ?? 0) - 0.2) < 1e-9);
+});
+
+test("clears live sample on failure, expiration, binary switch, or stop()", async () => {
+  let now = NOW;
+  let fail = false;
+  const poll = new AntigravityUsage({
+    now: () => now,
+    runCommand: async (spec) => {
+      if (spec.args[0] === "--version") return { code: 0, stdout: "1.5.30\n", stderr: "", timedOut: false };
+      if (fail) return { code: 1, stdout: "", stderr: "network error", timedOut: false };
+      return {
+        code: 0,
+        stdout: usageEnvelope({ fiveHourReset: new Date(NOW + 90_000).toISOString() }),
+        stderr: "",
+        timedOut: false,
+      };
+    },
+  });
+  await poll.refresh(INTERVAL, "agy");
+  assert.ok(poll.display("agy"));
+  assert.equal(poll.display("/other/agy"), undefined);
+  assert.equal(poll.display("agy"), undefined);
+
+  await poll.refresh(INTERVAL, "agy");
+  assert.ok(poll.display("agy"));
+  now += 90_000;
+  assert.equal(poll.display("agy"), undefined);
+
+  await poll.refresh(INTERVAL, "agy");
+  assert.ok(poll.display("agy"));
+  now += INTERVAL;
+  fail = true;
+  await poll.refresh(INTERVAL, "agy");
+  assert.equal(poll.display("agy"), undefined);
+
+  poll.stop();
+  assert.equal(poll.snapshot("agy"), undefined);
+});
+
+test("default spawn runner executes a real script with AGY_CLI_DISABLE_AUTO_UPDATE and respects timeout", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "router-agy-usage-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const scriptPath = join(dir, "fake-agy");
+  await writeFile(
+    scriptPath,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "1.5.30"
+  exit 0
+fi
+if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+  exit 9
+fi
+echo '${usageEnvelope({ geminiWeekly: 0.75, gemini5h: 0.9 })}'
+`,
+  );
+  await chmod(scriptPath, 0o755);
+
+  const poll = new AntigravityUsage({ now: () => NOW });
+  await poll.refresh(INTERVAL, scriptPath);
+  assert.ok(Math.abs((poll.fraction(scriptPath) ?? 0) - 0.25) < 1e-9);
+  assert.equal(
+    poll.display(scriptPath),
+    "Antigravity CLI quota (host account): Gemini 25% used (5h 10%, weekly 25%), Claude/GPT 0% used (5h 0%, weekly 0%)",
+  );
+
+  const slowPath = join(dir, "slow-agy");
+  await writeFile(
+    slowPath,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "1.5.30"
+  exit 0
+fi
+sleep 5
+`,
+  );
+  await chmod(slowPath, 0o755);
+  const timedPoll = new AntigravityUsage({ now: () => NOW, timeoutMs: 100 });
+  await timedPoll.refresh(INTERVAL, slowPath);
+  assert.equal(timedPoll.snapshot(slowPath), undefined);
+});
