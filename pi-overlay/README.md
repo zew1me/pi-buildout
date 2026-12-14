@@ -11,6 +11,10 @@ Repository and directory scopes require Git 2.20 or newer; older Git is unsuppor
 `git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
 output.
 
+Adding a checkout-root catalog skill by name with `--directory` saves the selected file rather than looking up the name
+again at reload. The file still requires project trust, and a missing file does not fall back to a same-named skill.
+Existing bare-name entries are unchanged; remove and re-add them from the checkout root to pin the intended file.
+
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
 removal command. For example, `/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record.

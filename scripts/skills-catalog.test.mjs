@@ -1320,7 +1320,8 @@ test(
           // Subdirectory `.agents/skills` cannot be activated by bare name for checkout-scoped directory or repo buckets.
           const nestedDir = join(cwd, "nested-sub");
           await writeSkill(join(nestedDir, ".agents", "skills", "sub-only"), "sub-only", "subdirectory skill");
-          await writeSkill(join(cwd, ".agents", "skills", "root-wide"), "root-wide", "checkout root skill");
+          const rootSkillDir = join(cwd, ".agents", "skills", "root-wide");
+          await writeSkill(rootSkillDir, "root-wide", "checkout root skill");
           const { ProjectTrustStore } = await import(
             pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href
           );
@@ -1335,13 +1336,38 @@ test(
             assert.equal(rejected.code, 1, rejected.stdout);
             assert.match(rejected.stderr, /only discoverable from this working directory/);
           }
+          await writeSkill(join(nestedDir, ".agents", "skills", "root-wide"), "root-wide", "nearer catalog skill");
           const acceptedRoot = await runPatchedCli(patchedPackage, ["skills", "add", "root-wide", "--directory"], {
-            cwd: nestedDir,
+            cwd,
             agentDir,
           });
           assert.equal(acceptedRoot.code, 0, acceptedRoot.stderr);
-          assert.ok((await reload(true, cwd)).skills.some(({ name }) => name === "root-wide"));
-          assert.ok((await reload(true, nestedDir)).skills.some(({ name }) => name === "root-wide"));
+          for (const launchCwd of [cwd, nestedDir]) {
+            const loaded = (await reload(true, launchCwd)).skills.find(({ name }) => name === "root-wide");
+            assert.equal(loaded?.filePath, join(rootSkillDir, "SKILL.md"));
+          }
+          const untrusted = await reload(false, nestedDir);
+          assert.equal(
+            untrusted.skills.some(({ name }) => name === "root-wide"),
+            false,
+          );
+          for (const args of [["list"], ["search", "root-wide"]]) {
+            const catalog = await runPatchedCli(patchedPackage, ["skills", ...args], { cwd: nestedDir, agentDir });
+            assert.equal(catalog.code, 0, catalog.stderr);
+            assert.match(catalog.stdout, /root-wide\tnearer catalog skill/);
+            assert.doesNotMatch(catalog.stdout, /root-wide\tcheckout root skill/);
+          }
+          await rm(join(rootSkillDir, "SKILL.md"));
+          assert.equal(
+            (await reload(true, nestedDir)).skills.some(({ name }) => name === "root-wide"),
+            false,
+          );
+          const removedRoot = await runPatchedCli(
+            patchedPackage,
+            ["skills", "remove", join(rootSkillDir, "SKILL.md"), "--directory"],
+            { cwd: nestedDir, agentDir },
+          );
+          assert.equal(removedRoot.code, 0, removedRoot.stderr);
         }
       }
     } finally {

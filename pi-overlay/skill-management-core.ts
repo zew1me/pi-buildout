@@ -114,9 +114,10 @@ export type ActiveSkillEntry = {
   scope: PersistedScope;
   source: string;
   literal?: true;
+  projectCatalog?: true;
 };
 
-type PersistedSkillSource = string | { source: string; literal: true };
+type PersistedSkillSource = string | { source: string; literal: true; projectCatalog?: true };
 
 export type SkillCommandOptions = {
   cwd: string;
@@ -1530,8 +1531,14 @@ function readActiveSkillEntries(
     for (const entry of enabledEntries(config)) {
       const source = sourceOf(entry);
       if (source === undefined) continue;
-      if (source.trim()) entries.push(isLiteralEntry(entry) ? { scope, source, literal: true } : { scope, source });
-      else onWarn?.(`Ignoring an empty active skill path in ${scope} scope`);
+      if (!source.trim()) {
+        onWarn?.(`Ignoring an empty active skill path in ${scope} scope`);
+        continue;
+      }
+      const active: ActiveSkillEntry = { scope, source };
+      if (isLiteralEntry(entry)) active.literal = true;
+      if (scope === "directory" && isObjectRecord(entry) && entry.projectCatalog === true) active.projectCatalog = true;
+      entries.push(active);
     }
   };
   append("global", safeRead(env.path.join(agentDir, "skills.json")));
@@ -1630,8 +1637,11 @@ export function repositoryRelativeSkillStatus(
   return present ? "present" : "absent";
 }
 
-function getProjectAgentSkillDirEntries(env: SkillEnvironment, cwd: string): { dir: string; cwdScoped: boolean }[] {
-  const dirs: { dir: string; cwdScoped: boolean }[] = [];
+type CatalogScope = "user" | "checkout" | "cwd";
+type CatalogDirectory = { dir: string; catalogScope: CatalogScope };
+
+function getProjectAgentSkillDirEntries(env: SkillEnvironment, cwd: string): CatalogDirectory[] {
+  const dirs: CatalogDirectory[] = [];
   const repoRoot = findRepoRoot(env, cwd);
   const resolvedCwd = env.path.resolve(cwd);
   if (!env.fs.existsSync(resolvedCwd)) return dirs;
@@ -1653,7 +1663,7 @@ function getProjectAgentSkillDirEntries(env: SkillEnvironment, cwd: string): { d
     // Only `<checkoutRoot>/.agents/skills` is searched from every working directory in that checkout.
     dirs.push({
       dir: env.path.join(current, ".agents", "skills"),
-      cwdScoped: stopAt === undefined || current !== stopAt,
+      catalogScope: current === stopAt ? "checkout" : "cwd",
     });
     if (current === stopAt) break;
     const parent = env.path.dirname(current);
@@ -1666,14 +1676,14 @@ function getProjectAgentSkillDirEntries(env: SkillEnvironment, cwd: string): { d
 function getSkillCatalogDirEntries(
   env: SkillEnvironment,
   { cwd, agentDir, projectTrusted = false }: { cwd: string; agentDir: string; projectTrusted?: boolean },
-): { dir: string; cwdScoped: boolean }[] {
-  const dirs: { dir: string; cwdScoped: boolean }[] = [
-    { dir: env.path.join(agentDir, "skills"), cwdScoped: false },
-    { dir: env.path.join(env.homedir(), ".agents", "skills"), cwdScoped: false },
+): CatalogDirectory[] {
+  const dirs: CatalogDirectory[] = [
+    { dir: env.path.join(agentDir, "skills"), catalogScope: "user" },
+    { dir: env.path.join(env.homedir(), ".agents", "skills"), catalogScope: "user" },
   ];
   if (projectTrusted) {
     dirs.push(
-      { dir: env.path.join(cwd, env.configDirName, "skills"), cwdScoped: true },
+      { dir: env.path.join(cwd, env.configDirName, "skills"), catalogScope: "cwd" },
       ...getProjectAgentSkillDirEntries(env, cwd),
     );
   }
@@ -1687,7 +1697,7 @@ export function getSkillCatalogDirs(
   return getSkillCatalogDirEntries(env, options).map(({ dir }) => dir);
 }
 
-type CatalogSkillEntry = CatalogSkill & { cwdScoped: boolean };
+type CatalogSkillEntry = CatalogSkill & { catalogScope: CatalogScope };
 
 async function getSkillCatalogEntries(
   env: SkillEnvironment,
@@ -1695,18 +1705,18 @@ async function getSkillCatalogEntries(
 ): Promise<CatalogSkillEntry[]> {
   const manager = settingsManager ?? env.createSettingsManager(cwd, agentDir);
   const found = new Map<string, CatalogSkillEntry>();
-  const addSkills = (skills: CatalogSkill[], cwdScoped: boolean): void => {
+  const addSkills = (skills: CatalogSkill[], catalogScope: CatalogScope): void => {
     for (const skill of skills) {
-      if (!found.has(skill.name)) found.set(skill.name, { ...skill, cwdScoped });
+      if (!found.has(skill.name)) found.set(skill.name, { ...skill, catalogScope });
     }
   };
 
-  for (const { dir, cwdScoped } of getSkillCatalogDirEntries(env, {
+  for (const { dir, catalogScope } of getSkillCatalogDirEntries(env, {
     cwd,
     agentDir,
     projectTrusted: manager.isProjectTrusted(),
   })) {
-    addSkills(env.loadSkillsFromDir({ dir, source: "path" }).skills, cwdScoped);
+    addSkills(env.loadSkillsFromDir({ dir, source: "path" }).skills, catalogScope);
   }
 
   const resolved =
@@ -1714,18 +1724,21 @@ async function getSkillCatalogEntries(
   const addResolvedSkills = (resources: ResolvedSkillResource[]): void => {
     const enabled = resources.filter((resource) => resource.enabled);
     if (enabled.length === 0) {
-      addSkills(env.loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: false }).skills, false);
+      addSkills(env.loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: false }).skills, "user");
       return;
     }
     // Partition into contiguous runs of project-scoped vs user-scoped resources so precedence stays identical
     // while recording whether the winning skill only exists in this working directory's project settings.
     let start = 0;
     while (start < enabled.length) {
-      const cwdScoped = enabled[start]?.metadata.scope === "project";
+      const project = enabled[start]?.metadata.scope === "project";
       let end = start + 1;
-      while (end < enabled.length && (enabled[end]?.metadata.scope === "project") === cwdScoped) end += 1;
+      while (end < enabled.length && (enabled[end]?.metadata.scope === "project") === project) end += 1;
       const paths = enabled.slice(start, end).map((resource) => resource.path);
-      addSkills(env.loadSkills({ cwd, agentDir, skillPaths: paths, includeDefaults: false }).skills, cwdScoped);
+      addSkills(
+        env.loadSkills({ cwd, agentDir, skillPaths: paths, includeDefaults: false }).skills,
+        project ? "cwd" : "user",
+      );
       start = end;
     }
   };
@@ -1746,11 +1759,13 @@ export async function getSkillCatalog(env: SkillEnvironment, options: SkillCatal
   }));
 }
 
+type SkillSourceResolution = { normalized: string; resolved: string | undefined; catalogScope?: CatalogScope };
+
 async function resolveSkillSource(
   env: SkillEnvironment,
   source: string,
   options: SkillCatalogOptions,
-): Promise<{ normalized: string; resolved: string | undefined; cwdScoped?: boolean }> {
+): Promise<SkillSourceResolution> {
   if (looksLikePath(source)) {
     const resolvedPath = resolveSkillPath(env, source, options.cwd);
     if (!env.fs.existsSync(resolvedPath)) return { normalized: resolvedPath, resolved: undefined };
@@ -1771,7 +1786,7 @@ async function resolveSkillSource(
   return {
     normalized,
     resolved: isCatalogName ? catalogSkill?.filePath : resolvedPath,
-    ...(isCatalogName && catalogSkill?.cwdScoped ? { cwdScoped: true } : {}),
+    ...(catalogSkill ? { catalogScope: catalogSkill.catalogScope } : {}),
   };
 }
 
@@ -2090,15 +2105,20 @@ async function runCatalogCommand(
   };
 }
 
-/** What `add` writes for a resolved source: a catalog name as is, a path in its {@link persistedForm}. */
+/** What `add` writes for a resolved source: a catalog name, or a path in its {@link persistedForm}. */
 function persistedAddForm(
   env: SkillEnvironment,
   source: string,
-  target: string,
+  { normalized, resolved, catalogScope }: SkillSourceResolution,
   context: EntryContext,
 ): PersistedSkillSource {
-  if (!looksLikePath(source) && target === source) return source;
-  return persistedForm(env, source, target, context);
+  if (context.scope === "directory" && catalogScope === "checkout" && resolved !== undefined) {
+    // Pin the selected checkout skill rather than repeating catalog lookup from a different cwd.
+    const path = persistedForm(env, source, resolved, context);
+    return { source: typeof path === "string" ? path : path.source, literal: true, projectCatalog: true };
+  }
+  if (!looksLikePath(source) && normalized === source) return source;
+  return persistedForm(env, source, normalized, context);
 }
 
 function isStoredSelector(flag: string | undefined): flag is StoredSelector {
@@ -2170,7 +2190,7 @@ async function runMutationCommand(
     ? updatePersistedSkill(
         env,
         "add",
-        persistedAddForm(env, source, resolution.normalized, {
+        persistedAddForm(env, source, resolution, {
           ...resolvedTarget.context,
           root: resolvedTarget.checkoutRoot ?? resolvedTarget.context.root,
         }),
@@ -2187,14 +2207,14 @@ async function runMutationCommand(
 function validateSkillActivation(
   env: SkillEnvironment,
   source: string,
-  { resolved, cwdScoped }: { resolved: string | undefined; cwdScoped?: boolean },
+  { resolved, catalogScope }: SkillSourceResolution,
   scope: SkillScope,
   target: MutationTarget | undefined,
 ): void {
   if (!resolved) throw new Error(skillNotFoundMessage(env, source));
   const issue = skillLoadPathIssue(resolved);
   if (issue) throw new Error(`Cannot activate ${source}: ${issue}.`);
-  if (cwdScoped && (scope === "repo" || (scope === "directory" && target?.directoryInCheckout))) {
+  if (catalogScope === "cwd" && (scope === "repo" || (scope === "directory" && target?.directoryInCheckout))) {
     throw new Error(
       `Cannot activate catalog skill ${source} by name for ${scope} scope because it is only discoverable from this working directory; add its path instead (${resolved}).`,
     );
@@ -2340,8 +2360,9 @@ async function resolvePersistedSkillPaths(
   }
 
   const resolveEntryPath = activeEntryPathResolver(env, context, directoryKey, repoRoot);
-  const requiresTrust = ({ source, scope, literal }: ActiveSkillEntry): boolean =>
-    scope === "repo" && isCheckoutRelativeSkill(env, source, literal) && !manager().isProjectTrusted();
+  const requiresTrust = ({ source, scope, literal, projectCatalog }: ActiveSkillEntry): boolean =>
+    (projectCatalog === true || (scope === "repo" && isCheckoutRelativeSkill(env, source, literal))) &&
+    !manager().isProjectTrusted();
   const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
     looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
   for (const entry of entries) {
@@ -2368,7 +2389,7 @@ function activeEntryDiagnostic(
   if (needsTrust) {
     return {
       type: "warning",
-      message: "Repository-relative active skill requires project trust; use /trust and restart Pi",
+      message: `${entry.projectCatalog ? "Directory catalog" : "Repository-relative active"} skill requires project trust; use /trust and restart Pi`,
       path: entry.source,
     };
   }

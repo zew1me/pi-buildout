@@ -410,7 +410,8 @@ The overlay keeps that spelling when a canonical spelling would lose the suffix,
 spelling from shadowing it in Pi's canonical path merge. It does not copy the skill-loading or path-merge code. The
 retained Pi 1.9.0, 1.9.1, and 1.10.0 releases (`v1.9.0`, `v1.9.1`, and `v1.10.0`, MIT) likewise use the supplied file's
 directory as the skill base and as the fallback name. The overlay also retains validated Markdown-to-Markdown aliases so
-those values survive reload; no upstream loader code was copied for this change.
+those values survive reload; no upstream loader code was copied for this change. Pi's 1.10.0 `docs/skills.md` documents
+the cwd-first project catalog order and trust checks preserved by the overlay.
 
 Pi 1.10.0 (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`, MIT) admits explicitly listed manifest files in
 `src/core/package-manager.ts` before `src/core/resource-loader.ts` deduplicates them. The overlay preserves Pi's

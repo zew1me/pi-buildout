@@ -5790,7 +5790,9 @@ test("checkout-keyed directory and repo adds reject subdirectory catalog names b
     });
     assert.equal(added.exitCode, 0, added.lines.join("\n"));
   }
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")[root].enabled, ["root-wide"]);
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")[root].enabled, [
+    { source: ".agents/skills/root-wide/SKILL.md", literal: true, projectCatalog: true },
+  ]);
   assert.deepEqual(readStored(store, "/agent/repo-skills.json")["github.com:team/app"].enabled, ["root-wide"]);
 
   // Outside Git, a plain directory bucket belongs only to that directory, so its local catalog name is allowed.
