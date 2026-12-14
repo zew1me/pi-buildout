@@ -221,6 +221,8 @@ function acquireSkillConfigLock(env: SkillEnvironment, path: string): SkillConfi
 const configLockStaleMs = 10_000;
 // Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
 const configLockCommitMarginMs = 2_000;
+const configLockReleaseStatAttempts = 3;
+const configLockReleaseStatRetryMs = 10;
 const configLockChangedMessage = "Skill configuration lock expired or changed before writing; retry the command.";
 
 type ConfigLockStat = { dev: number; ino: number; birthtimeMs: number; mtimeMs: number };
@@ -262,6 +264,19 @@ function readAcquisitionStat<T>(read: () => T): { ok: true; value: T } | { ok: f
   }
 }
 
+function verifyLockOwnershipForRelease(check: () => boolean, sleepSync: (milliseconds: number) => void): boolean {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return check();
+    } catch (error) {
+      // A missing lock needs no removal; any other stat error means ownership could not be verified.
+      if (errorCode(error) === "ENOENT") return false;
+      if (attempt >= configLockReleaseStatAttempts) throw error;
+      sleepSync(configLockReleaseStatRetryMs);
+    }
+  }
+}
+
 /**
  * Wraps `proper-lockfile`'s synchronous lock with ownership verification at acquisition, commit, and release.
  */
@@ -287,13 +302,19 @@ export function createVerifiedConfigLock<TStat extends ConfigLockStat>(
     };
 
     const isOwnedLock = (path: string): boolean => {
-      if (acquired !== undefined) return readStamp(path)?.identity === acquired.identity;
-      if (probedIdentity === undefined) return false;
-      try {
-        return configLockStatIdentity(deps.fs.statSync(path)) === probedIdentity;
-      } catch {
-        return false;
+      if (acquired !== undefined) {
+        const expected = acquired.identity;
+        return verifyLockOwnershipForRelease(
+          () => configLockBigIntIdentity(deps.fs.statBigIntSync(path)) === expected,
+          deps.sleepSync,
+        );
       }
+      if (probedIdentity === undefined) return false;
+      const expected = probedIdentity;
+      return verifyLockOwnershipForRelease(
+        () => configLockStatIdentity(deps.fs.statSync(path)) === expected,
+        deps.sleepSync,
+      );
     };
 
     const release = deps.lockSync(lockfilePath, {

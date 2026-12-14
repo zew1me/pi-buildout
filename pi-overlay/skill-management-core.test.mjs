@@ -6156,3 +6156,141 @@ test("createVerifiedConfigLock rejects a lock replaced between probe and final s
   handle.release();
   assert.equal(removedOwned, 1, "probed identity fallback still removes our own lock");
 });
+
+test("createVerifiedConfigLock retries transient release stat failures and reports persistent ones without losing a committed write", async () => {
+  const lockPath = "/agent/directory-skills.json.lock";
+  const owned = {
+    dev: 1,
+    ino: 303,
+    birthtimeMs: 2_000,
+    mtimeMs: 2_000,
+    birthtimeNs: 2_000_000_000n,
+    mtimeNs: 2_000_000_000n,
+  };
+  const replacement = {
+    dev: 1,
+    ino: 404,
+    birthtimeMs: 14_000,
+    mtimeMs: 14_000,
+    birthtimeNs: 14_000_000_000n,
+    mtimeNs: 14_000_000_000n,
+  };
+
+  // 1. Transient EIO during release-time ownership stat retries and still removes the owned lock.
+  let transientFailures = 1;
+  let transientRmdirs = 0;
+  /** @type {number[]} */
+  const transientSleeps = [];
+  let inRelease = false;
+  const transientLock = createVerifiedConfigLock({
+    now: () => 2_500,
+    sleepSync: (ms) => transientSleeps.push(ms),
+    lockSync: (file, { fs }) => {
+      fs.mkdirSync(file);
+      fs.statSync(file);
+      return () => {
+        inRelease = true;
+        fs.rmdirSync(file);
+      };
+    },
+    fs: {
+      mkdirSync: () => undefined,
+      realpathSync: (p) => p,
+      statSync: () => ({ ...owned }),
+      statBigIntSync: () => {
+        if (inRelease && transientFailures > 0) {
+          transientFailures -= 1;
+          throw Object.assign(new Error("transient release stat failure"), { code: "EIO" });
+        }
+        return toBigIntLockStat(owned);
+      },
+      utimesSync: () => undefined,
+      rmdirSync: () => {
+        transientRmdirs += 1;
+      },
+    },
+  });
+  const transientHandle = transientLock("/agent", { realpath: false, lockfilePath: lockPath });
+  transientHandle.release();
+  assert.equal(transientRmdirs, 1);
+  assert.deepEqual(transientSleeps, [10]);
+
+  // 2. Persistent EIO reports through the cleanup error path without removing the lock or failing a committed write.
+  let persistentRmdirs = 0;
+  /** @type {number[]} */
+  const persistentSleeps = [];
+  let releasePhase = false;
+  const { env, store, reported } = createEnvironment({
+    files: { "/work": "", "/work/review": "" },
+  });
+  env.path = posix;
+  env.lockSync = createVerifiedConfigLock({
+    now: () => 2_500,
+    sleepSync: (ms) => persistentSleeps.push(ms),
+    lockSync: (file, { fs }) => {
+      fs.mkdirSync(file);
+      fs.statSync(file);
+      return () => {
+        releasePhase = true;
+        fs.rmdirSync(file);
+      };
+    },
+    fs: {
+      mkdirSync: () => undefined,
+      realpathSync: (p) => p,
+      statSync: () => ({ ...owned }),
+      statBigIntSync: () => {
+        if (releasePhase) throw Object.assign(new Error("persistent release stat failure"), { code: "EIO" });
+        return toBigIntLockStat(owned);
+      },
+      utimesSync: () => undefined,
+      rmdirSync: () => {
+        persistentRmdirs += 1;
+      },
+    },
+  });
+  const added = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd: "/work", agentDir: "/agent" });
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["./review"]);
+  assert.equal(persistentRmdirs, 0, "unverified lock must not be removed");
+  assert.deepEqual(persistentSleeps, [10, 10]);
+  assert.equal(reported.length, 1);
+  assert.match(reported[0] ?? "", /Could not release skill configuration lock.*persistent release stat failure/);
+
+  // 3. ENOENT or a confirmed replacement lock skips removal cleanly without retrying or throwing.
+  for (const mode of ["missing", "replaced"]) {
+    let rmdirs = 0;
+    /** @type {number[]} */
+    const modeSleeps = [];
+    let releasing = false;
+    const modeLock = createVerifiedConfigLock({
+      now: () => 2_500,
+      sleepSync: (ms) => modeSleeps.push(ms),
+      lockSync: (file, { fs }) => {
+        fs.mkdirSync(file);
+        fs.statSync(file);
+        return () => {
+          releasing = true;
+          fs.rmdirSync(file);
+        };
+      },
+      fs: {
+        mkdirSync: () => undefined,
+        realpathSync: (p) => p,
+        statSync: () => ({ ...owned }),
+        statBigIntSync: () => {
+          if (releasing && mode === "missing") throw Object.assign(new Error("gone"), { code: "ENOENT" });
+          return toBigIntLockStat(releasing && mode === "replaced" ? replacement : owned);
+        },
+        utimesSync: () => undefined,
+        rmdirSync: () => {
+          rmdirs += 1;
+        },
+      },
+    });
+    const modeHandle = modeLock("/agent", { realpath: false, lockfilePath: lockPath });
+    modeHandle.release();
+    assert.equal(rmdirs, 0, `${mode} lock must not be removed`);
+    assert.deepEqual(modeSleeps, [], `${mode} lock must not trigger retries`);
+  }
+});
