@@ -147,6 +147,32 @@ function collectPlanWindows(
 }
 
 /**
+ * When a reading's windows reset: the sample is good until the earliest of them, and a hold lasts until the latest
+ * exhausted one. The event's own window may be one whose utilization was not reported, so its top-level reset (`planTopReset`,
+ * set only when it names a plan window: Extra Usage's reset says nothing about the plan) counts too. A rejected event's own
+ * window is the exhausted one, and its reset can come long after the other windows' resets.
+ */
+function planResets(
+  windows: readonly ParsedWindow[],
+  rejected: boolean,
+  planTopReset: number | undefined,
+  topReset: number | undefined,
+): { resetAt?: number; exhaustedUntil?: number } {
+  const top = planTopReset === undefined ? [] : [planTopReset];
+  const resets = [...windows.flatMap((window) => (window.resetAt === undefined ? [] : [window.resetAt])), ...top];
+  const resetAt = resets.length ? Math.min(...resets) : topReset;
+  const full = windows.flatMap((window) =>
+    window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
+  );
+  const exhausted = rejected ? [...full, ...top] : full;
+  const exhaustedUntil = exhausted.length ? Math.max(...exhausted) : rejected ? resetAt : undefined;
+  return {
+    ...(resetAt === undefined ? {} : { resetAt }),
+    ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }),
+  };
+}
+
+/**
  * Parses allowlisted `anthropic-ratelimit-unified-*` headers emitted by `pi-claude-bridge` from Claude Agent SDK
  * `rate_limit_event` messages. Retains only numeric metering values and a sanitized `rejected` boolean.
  */
@@ -167,22 +193,12 @@ export function parseClaudeBridgeRateLimitHeaders(
   if (!windows) return undefined;
   if (!rejected && windows.length === 0) return undefined;
 
-  const futureResets = windows.flatMap((window) => (window.resetAt === undefined ? [] : [window.resetAt]));
-  const resetAt = futureResets.length ? Math.min(...futureResets) : topReset;
-  const fullResets = windows.flatMap((window) =>
-    window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
-  );
-  // A rejected event's own window is the exhausted one, and its reset is the event's top-level `reset`, which can come
-  // long after the other windows' resets. Extra Usage ("overage") is no plan window: its reset says nothing about the plan.
-  const exhaustedResets =
-    rejected && claimAbbr !== undefined && topReset !== undefined ? [...fullResets, topReset] : fullResets;
-  const exhaustedUntil = exhaustedResets.length ? Math.max(...exhaustedResets) : rejected ? resetAt : undefined;
+  const planTopReset = claimAbbr === undefined ? undefined : topReset;
 
   return {
     fraction: rejected ? 1 : Math.max(...windows.map((window) => window.utilization)),
     rejected,
-    ...(resetAt === undefined ? {} : { resetAt }),
-    ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }),
+    ...planResets(windows, rejected, planTopReset, topReset),
   };
 }
 

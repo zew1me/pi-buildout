@@ -168,6 +168,29 @@ test("holds a rejected plan window until its own reset, not the sooner reset of 
   assert.equal(overage?.exhaustedUntil, fiveHourReset * 1_000);
 });
 
+test("expires a reading at the earliest reset, counting a named plan window whose utilization was not reported", () => {
+  const soon = NOW_SEC + 1_200;
+  const weekly = NOW_SEC + 3 * 86_400;
+  const headers = {
+    "anthropic-ratelimit-unified-status": "allowed_warning",
+    "anthropic-ratelimit-unified-7d-utilization": "0.5",
+    "anthropic-ratelimit-unified-7d-reset": String(weekly),
+    "anthropic-ratelimit-unified-reset": String(soon),
+  };
+  // The event is about the 5-hour window, which resets first but has no utilization header of its own.
+  const plan = parseClaudeBridgeRateLimitHeaders(
+    { ...headers, "anthropic-ratelimit-unified-representative-claim": "five_hour" },
+    NOW,
+  );
+  assert.equal(plan?.resetAt, soon * 1_000);
+  // Extra Usage's reset is not the plan's: it neither shortens nor replaces the plan windows' resets.
+  const overage = parseClaudeBridgeRateLimitHeaders(
+    { ...headers, "anthropic-ratelimit-unified-representative-claim": "overage" },
+    NOW,
+  );
+  assert.equal(overage?.resetAt, weekly * 1_000);
+});
+
 test("rejects malformed allowlisted headers and ignores expired windows", () => {
   assert.equal(
     parseClaudeBridgeRateLimitHeaders(
