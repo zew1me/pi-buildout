@@ -710,55 +710,6 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     assert.equal(inheritedGit.stdout.trim(), "Skills: none", "inherited Git settings must not select another checkout");
     assert.deepEqual(await directoryPaths(plainDirectory), [plainSkill]);
 
-    if (process.platform !== "win32") {
-      // Replace the lock on the under-lock checkout probe, without waiting for a wall-clock timeout.
-      const lockAgent = join(worktreeRoot, "lock-agent");
-      const lockConfig = join(lockAgent, "directory-skills.json");
-      const lockPath = `${lockConfig}.lock`;
-      const replacement = join(lockAgent, "concurrent.json");
-      const wrapperBin = join(temporaryRoot, "lock-test-bin");
-      const wrapper = join(wrapperBin, "git");
-      const otherBucket = { [await realpath(plainDirectory)]: { enabled: ["concurrent-skill"] } };
-      await writeJson(lockConfig, {});
-      await writeJson(replacement, otherBucket);
-      await mkdir(wrapperBin);
-      await writeFile(
-        wrapper,
-        `#!/bin/sh
-set -e
-if [ -d "$PI_TEST_LOCK" ] && [ -f "$PI_TEST_REPLACEMENT" ]; then
-  mv "$PI_TEST_LOCK" "$PI_TEST_LOCK.displaced"
-  mkdir "$PI_TEST_LOCK"
-  mv "$PI_TEST_REPLACEMENT" "$PI_TEST_CONFIG"
-fi
-PATH=$PI_TEST_REAL_PATH
-export PATH
-exec git "$@"
-`,
-      );
-      await chmod(wrapper, 0o755);
-      const realPath = process.env.PATH ?? "";
-      const concurrentAdd = await runPatchedCli(
-        patchedPackage,
-        ["skills", "add", "./.agents/skills/local", "--directory"],
-        {
-          agentDir: lockAgent,
-          cwd: mainCheckout,
-          env: {
-            PATH: `${wrapperBin}${delimiter}${realPath}`,
-            PI_TEST_REAL_PATH: realPath,
-            PI_TEST_LOCK: lockPath,
-            PI_TEST_REPLACEMENT: replacement,
-            PI_TEST_CONFIG: lockConfig,
-          },
-        },
-      );
-      assert.equal(concurrentAdd.code, 1, `${concurrentAdd.stdout}\n${concurrentAdd.stderr}`);
-      assert.match(`${concurrentAdd.stdout}\n${concurrentAdd.stderr}`, /configuration lock expired or changed/);
-      assert.deepEqual(JSON.parse(await readFile(lockConfig, "utf8")), otherBucket);
-      assert.equal(await exists(lockPath), true, "the displaced writer must not delete the replacement lock");
-    }
-
     // Git exits 128 both outside a repository and for a malformed config, but only the former may use cwd.
     const brokenCheckout = join(worktreeRoot, "broken");
     const brokenSubdirectory = join(brokenCheckout, "sub");

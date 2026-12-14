@@ -8,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   configLocation,
-  createVerifiedConfigLock,
   enabledEntries,
   expandEnvironmentVariables,
   getActiveSkillEntries,
@@ -153,11 +152,8 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
     lockSync: (_directory, { lockfilePath }) => {
       const lock = { lockfilePath, held: true };
       locks.push(lock);
-      return {
-        assertCurrent: () => undefined,
-        release: () => {
-          lock.held = false;
-        },
+      return () => {
+        lock.held = false;
       };
     },
     sleepSync: (milliseconds) => sleeps.push(milliseconds),
@@ -1036,6 +1032,12 @@ test("updatePersistedSkill holds the configuration lock across the whole read-mo
   const { env, store, locks } = createEnvironment();
   const readFileSync = env.fs.readFileSync;
   const renameSync = env.fs.renameSync;
+  const lockSync = env.lockSync;
+  env.lockSync = (directory, options) => {
+    assert.equal(directory, "/agent");
+    assert.deepEqual(options, { realpath: false, lockfilePath: "/agent/skills.json.lock" });
+    return lockSync(directory, options);
+  };
   /** @type {boolean[]} */
   const heldDuring = [];
   env.fs.readFileSync = (path, encoding) => {
@@ -1203,7 +1205,7 @@ function throwingRelease() {
 
 /** Takes a lock whose release fails. */
 function failingRelease() {
-  return { assertCurrent: () => undefined, release: throwingRelease };
+  return throwingRelease;
 }
 
 test("a failed lock release is reported without replacing the update's result or error", () => {
@@ -5506,38 +5508,6 @@ test("interactive active can remove a global variable path with spaces after its
   assert.deepEqual(readStored(store, config).enabled, [variablePath]);
 });
 
-test("a slow directory recheck cannot commit a snapshot after losing the lock", async () => {
-  const cwd = "/work";
-  const skill = "/work/review";
-  const config = "/agent/directory-skills.json";
-  const concurrent = JSON.stringify({ "/other": { enabled: ["concurrent"] } });
-  const { env, store, locks, writes } = createEnvironment({ files: { [cwd]: "", [skill]: "" } });
-  env.path = posix;
-  let replaced = false;
-  const load = env.loadSkills;
-  env.loadSkills = (options) => {
-    if (locks.at(-1)?.held) {
-      store.set(config, concurrent);
-      replaced = true;
-    }
-    return load(options);
-  };
-  const lock = env.lockSync;
-  env.lockSync = (...args) => ({
-    ...lock(...args),
-    assertCurrent: () => {
-      assert.ok(store.has(`${config}.4242.tmp`), "the staged write is checked just before rename");
-      if (replaced) throw new Error("Skill configuration lock expired or changed before writing; retry the command.");
-    },
-  });
-  const result = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd, agentDir: "/agent" });
-  assert.equal(result.exitCode, 1);
-  assert.match(firstLine(result), /lock expired or changed/);
-  assert.equal(store.get(config), concurrent);
-  assert.equal(store.has(`${config}.4242.tmp`), false);
-  assert.deepEqual(writes, []);
-});
-
 test("an in-checkout alias to a path with trailing whitespace stays checkout-relative", async () => {
   const cwd = "/work";
   const clone = "/clone";
@@ -6360,242 +6330,4 @@ test("pinned directory catalog skills remain removable by activation name withou
   assert.equal(catalogReads, 0);
   assert.equal(packageResolves, 0);
   assert.equal(readStored(store, config)[root], undefined);
-});
-
-/**
- * @param {{ dev: number; ino: number; birthtimeMs: number; mtimeMs: number; birthtimeNs: bigint; mtimeNs: bigint }} entry
- */
-function toBigIntLockStat(entry) {
-  return {
-    dev: BigInt(entry.dev),
-    ino: BigInt(entry.ino),
-    birthtimeNs: entry.birthtimeNs,
-    mtimeNs: entry.mtimeNs,
-    mtimeMs: BigInt(Math.trunc(entry.mtimeMs)),
-  };
-}
-
-test("createVerifiedConfigLock rejects a lock replaced between probe and final stamp without removing the replacement", () => {
-  const lockPath = "/agent/directory-skills.json.lock";
-  let current = {
-    dev: 1,
-    ino: 101,
-    birthtimeMs: 1_000,
-    mtimeMs: 1_000,
-    birthtimeNs: 1_000_000_000n,
-    mtimeNs: 1_000_000_000n,
-  };
-  let releasedTrackedLock = false;
-  let rmdirCalls = 0;
-  const lockSync = createVerifiedConfigLock({
-    now: () => 1_500,
-    sleepSync: () => undefined,
-    lockSync: (file, { fs }) => {
-      fs.mkdirSync(file);
-      fs.statSync(file);
-      // Simulate another writer reclaiming the expired lock before lockSync returns.
-      current = {
-        dev: 1,
-        ino: 202,
-        birthtimeMs: 12_000,
-        mtimeMs: 12_000,
-        birthtimeNs: 12_000_000_000n,
-        mtimeNs: 12_000_000_000n,
-      };
-      return () => {
-        releasedTrackedLock = true;
-        fs.rmdirSync(file);
-      };
-    },
-    fs: {
-      mkdirSync: () => undefined,
-      realpathSync: (p) => p,
-      statSync: () => ({ ...current }),
-      statBigIntSync: () => toBigIntLockStat(current),
-      utimesSync: () => undefined,
-      rmdirSync: () => {
-        rmdirCalls += 1;
-      },
-    },
-  });
-
-  assert.throws(
-    () => lockSync("/agent", { realpath: false, lockfilePath: lockPath }),
-    /Skill configuration lock expired or changed before writing; retry the command\./,
-  );
-  assert.equal(releasedTrackedLock, true, "proper-lockfile tracking must be released on mismatch");
-  assert.equal(rmdirCalls, 0, "the replacement lock must never be removed");
-
-  // If the initial bigint stamp fails transiently, assertCurrent fails closed and release still removes our probed lock.
-  let failBigInt = true;
-  let removedOwned = 0;
-  const fallbackLock = createVerifiedConfigLock({
-    now: () => 1_500,
-    sleepSync: () => undefined,
-    lockSync: (file, { fs }) => {
-      fs.mkdirSync(file);
-      fs.statSync(file);
-      return () => {
-        fs.rmdirSync(file);
-      };
-    },
-    fs: {
-      mkdirSync: () => undefined,
-      realpathSync: (p) => p,
-      statSync: () => ({ ...current }),
-      statBigIntSync: () => {
-        if (failBigInt) {
-          failBigInt = false;
-          throw Object.assign(new Error("transient io error"), { code: "EIO" });
-        }
-        return toBigIntLockStat(current);
-      },
-      utimesSync: () => undefined,
-      rmdirSync: () => {
-        removedOwned += 1;
-      },
-    },
-  });
-  const handle = fallbackLock("/agent", { realpath: false, lockfilePath: lockPath });
-  assert.throws(() => handle.assertCurrent(), /Skill configuration lock expired or changed/);
-  handle.release();
-  assert.equal(removedOwned, 1, "probed identity fallback still removes our own lock");
-});
-
-test("createVerifiedConfigLock retries transient release stat failures and reports persistent ones without losing a committed write", async () => {
-  const lockPath = "/agent/directory-skills.json.lock";
-  const owned = {
-    dev: 1,
-    ino: 303,
-    birthtimeMs: 2_000,
-    mtimeMs: 2_000,
-    birthtimeNs: 2_000_000_000n,
-    mtimeNs: 2_000_000_000n,
-  };
-  const replacement = {
-    dev: 1,
-    ino: 404,
-    birthtimeMs: 14_000,
-    mtimeMs: 14_000,
-    birthtimeNs: 14_000_000_000n,
-    mtimeNs: 14_000_000_000n,
-  };
-
-  // 1. Transient EIO during release-time ownership stat retries and still removes the owned lock.
-  let transientFailures = 1;
-  let transientRmdirs = 0;
-  /** @type {number[]} */
-  const transientSleeps = [];
-  let inRelease = false;
-  const transientLock = createVerifiedConfigLock({
-    now: () => 2_500,
-    sleepSync: (ms) => transientSleeps.push(ms),
-    lockSync: (file, { fs }) => {
-      fs.mkdirSync(file);
-      fs.statSync(file);
-      return () => {
-        inRelease = true;
-        fs.rmdirSync(file);
-      };
-    },
-    fs: {
-      mkdirSync: () => undefined,
-      realpathSync: (p) => p,
-      statSync: () => ({ ...owned }),
-      statBigIntSync: () => {
-        if (inRelease && transientFailures > 0) {
-          transientFailures -= 1;
-          throw Object.assign(new Error("transient release stat failure"), { code: "EIO" });
-        }
-        return toBigIntLockStat(owned);
-      },
-      utimesSync: () => undefined,
-      rmdirSync: () => {
-        transientRmdirs += 1;
-      },
-    },
-  });
-  const transientHandle = transientLock("/agent", { realpath: false, lockfilePath: lockPath });
-  transientHandle.release();
-  assert.equal(transientRmdirs, 1);
-  assert.deepEqual(transientSleeps, [10]);
-
-  // 2. Persistent EIO reports through the cleanup error path without removing the lock or failing a committed write.
-  let persistentRmdirs = 0;
-  /** @type {number[]} */
-  const persistentSleeps = [];
-  let releasePhase = false;
-  const { env, store, reported } = createEnvironment({
-    files: { "/work": "", "/work/review": "" },
-  });
-  env.path = posix;
-  env.lockSync = createVerifiedConfigLock({
-    now: () => 2_500,
-    sleepSync: (ms) => persistentSleeps.push(ms),
-    lockSync: (file, { fs }) => {
-      fs.mkdirSync(file);
-      fs.statSync(file);
-      return () => {
-        releasePhase = true;
-        fs.rmdirSync(file);
-      };
-    },
-    fs: {
-      mkdirSync: () => undefined,
-      realpathSync: (p) => p,
-      statSync: () => ({ ...owned }),
-      statBigIntSync: () => {
-        if (releasePhase) throw Object.assign(new Error("persistent release stat failure"), { code: "EIO" });
-        return toBigIntLockStat(owned);
-      },
-      utimesSync: () => undefined,
-      rmdirSync: () => {
-        persistentRmdirs += 1;
-      },
-    },
-  });
-  const added = await runSkillsCommand(env, ["add", "./review", "--directory"], { cwd: "/work", agentDir: "/agent" });
-  assert.equal(added.exitCode, 0, added.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json")["/work"].enabled, ["./review"]);
-  assert.equal(persistentRmdirs, 0, "unverified lock must not be removed");
-  assert.deepEqual(persistentSleeps, [10, 10]);
-  assert.equal(reported.length, 1);
-  assert.match(reported[0] ?? "", /Could not release skill configuration lock.*persistent release stat failure/);
-
-  // 3. ENOENT or a confirmed replacement lock skips removal cleanly without retrying or throwing.
-  for (const mode of ["missing", "replaced"]) {
-    let rmdirs = 0;
-    /** @type {number[]} */
-    const modeSleeps = [];
-    let releasing = false;
-    const modeLock = createVerifiedConfigLock({
-      now: () => 2_500,
-      sleepSync: (ms) => modeSleeps.push(ms),
-      lockSync: (file, { fs }) => {
-        fs.mkdirSync(file);
-        fs.statSync(file);
-        return () => {
-          releasing = true;
-          fs.rmdirSync(file);
-        };
-      },
-      fs: {
-        mkdirSync: () => undefined,
-        realpathSync: (p) => p,
-        statSync: () => ({ ...owned }),
-        statBigIntSync: () => {
-          if (releasing && mode === "missing") throw Object.assign(new Error("gone"), { code: "ENOENT" });
-          return toBigIntLockStat(releasing && mode === "replaced" ? replacement : owned);
-        },
-        utimesSync: () => undefined,
-        rmdirSync: () => {
-          rmdirs += 1;
-        },
-      },
-    });
-    const modeHandle = modeLock("/agent", { realpath: false, lockfilePath: lockPath });
-    modeHandle.release();
-    assert.equal(rmdirs, 0, `${mode} lock must not be removed`);
-    assert.deepEqual(modeSleeps, [], `${mode} lock must not trigger retries`);
-  }
 });

@@ -98,10 +98,10 @@ index 4764559..dccb1ad 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..0b062b3
+index 0000000..d3f2650
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2299 @@
+@@ -0,0 +1,2166 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -143,13 +143,12 @@ index 0000000..0b062b3
 +        });
 +    }
 +}
-+function writeJson(env, path, value, assertCurrent) {
++function writeJson(env, path, value) {
 +    env.fs.mkdirSync(env.path.dirname(path), { recursive: true });
 +    const tempPath = `${path}.${String(env.processId())}.tmp`;
 +    const content = `${JSON.stringify(value, null, 2)}\n`;
 +    try {
 +        env.fs.writeFileSync(tempPath, content);
-+        assertCurrent();
 +        env.fs.renameSync(tempPath, path);
 +    }
 +    catch (error) {
@@ -182,147 +181,15 @@ index 0000000..0b062b3
 +        }
 +    }
 +}
-+const configLockStaleMs = 10_000;
-+// Leave time for the final rename after the lease check. Synchronous work cannot rely on the heartbeat.
-+const configLockCommitMarginMs = 2_000;
-+const configLockReleaseStatAttempts = 3;
-+const configLockReleaseStatRetryMs = 10;
-+const configLockChangedMessage = "Skill configuration lock expired or changed before writing; retry the command.";
-+function configLockStatIdentity(stat) {
-+    return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeMs)}:${String(stat.mtimeMs)}`;
-+}
-+function configLockBigIntIdentity(stat) {
-+    return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.birthtimeNs)}:${String(stat.mtimeNs)}`;
-+}
-+function readAcquisitionStat(read) {
-+    try {
-+        return { ok: true, value: read() };
-+    }
-+    catch (error) {
-+        return { ok: false, missing: errorCode(error) === "ENOENT" };
-+    }
-+}
-+function verifyLockOwnershipForRelease(check, sleepSync) {
-+    for (let attempt = 1;; attempt += 1) {
-+        try {
-+            return check();
-+        }
-+        catch (error) {
-+            // A missing lock needs no removal; any other stat error means ownership could not be verified.
-+            if (errorCode(error) === "ENOENT")
-+                return false;
-+            if (attempt >= configLockReleaseStatAttempts)
-+                throw error;
-+            sleepSync(configLockReleaseStatRetryMs);
-+        }
-+    }
-+}
-+/**
-+ * Wraps `proper-lockfile`'s synchronous lock with ownership verification at acquisition, commit, and release.
-+ */
-+export function createVerifiedConfigLock(deps) {
-+    const now = deps.now ?? Date.now;
-+    return (_directory, options) => {
-+        const { lockfilePath } = options;
-+        let acquired;
-+        let probedIdentity;
-+        let created = false;
-+        let locking = true;
-+        let allowRemove = true;
-+        const readStamp = (path) => {
-+            try {
-+                const stat = deps.fs.statBigIntSync(path);
-+                return { identity: configLockBigIntIdentity(stat), mtimeMs: Number(stat.mtimeMs) };
-+            }
-+            catch {
-+                return undefined;
-+            }
-+        };
-+        const isOwnedLock = (path) => {
-+            if (acquired !== undefined) {
-+                const expected = acquired.identity;
-+                return verifyLockOwnershipForRelease(() => configLockBigIntIdentity(deps.fs.statBigIntSync(path)) === expected, deps.sleepSync);
-+            }
-+            if (probedIdentity === undefined)
-+                return false;
-+            const expected = probedIdentity;
-+            return verifyLockOwnershipForRelease(() => configLockStatIdentity(deps.fs.statSync(path)) === expected, deps.sleepSync);
-+        };
-+        const release = deps.lockSync(lockfilePath, {
-+            ...options,
-+            stale: configLockStaleMs,
-+            fs: {
-+                mkdirSync: (path) => {
-+                    deps.fs.mkdirSync(path);
-+                    if (path === lockfilePath) {
-+                        created = true;
-+                        probedIdentity = undefined;
-+                    }
-+                },
-+                realpathSync: deps.fs.realpathSync,
-+                statSync: (path) => {
-+                    const stat = deps.fs.statSync(path);
-+                    if (created && path === lockfilePath)
-+                        probedIdentity = configLockStatIdentity(stat);
-+                    return stat;
-+                },
-+                utimesSync: deps.fs.utimesSync,
-+                rmdirSync: (path) => {
-+                    // During acquisition the library may remove a stale lock. During cleanup never remove its replacement.
-+                    if (locking || (allowRemove && isOwnedLock(path)))
-+                        deps.fs.rmdirSync(path);
-+                },
-+            },
-+        });
-+        locking = false;
-+        const abandonLock = () => {
-+            allowRemove = false;
-+            try {
-+                release();
-+            }
-+            catch {
-+                // Clear proper-lockfile's in-memory entry and heartbeat timer without removing a replacement lock.
-+            }
-+            throw new Error(configLockChangedMessage);
-+        };
-+        // Confirm the lock at lockfilePath still matches the probed acquisition before adopting its final stamp.
-+        const stampRead = readAcquisitionStat(() => deps.fs.statBigIntSync(lockfilePath));
-+        if (!stampRead.ok && stampRead.missing)
-+            abandonLock();
-+        const finalRead = readAcquisitionStat(() => deps.fs.statSync(lockfilePath));
-+        if (!finalRead.ok && finalRead.missing)
-+            abandonLock();
-+        if (finalRead.ok) {
-+            if (probedIdentity !== undefined && configLockStatIdentity(finalRead.value) !== probedIdentity)
-+                abandonLock();
-+            if (stampRead.ok) {
-+                acquired = {
-+                    identity: configLockBigIntIdentity(stampRead.value),
-+                    mtimeMs: Number(stampRead.value.mtimeMs),
-+                };
-+            }
-+        }
-+        return {
-+            release,
-+            assertCurrent: () => {
-+                if (acquired === undefined ||
-+                    readStamp(lockfilePath)?.identity !== acquired.identity ||
-+                    now() - acquired.mtimeMs >= configLockStaleMs - configLockCommitMarginMs) {
-+                    throw new Error(configLockChangedMessage);
-+                }
-+            },
-+        };
-+    };
-+}
 +/**
 + * Runs a read-modify-write of one configuration file under its lock.
 + *
 + * A failed release is reported rather than thrown, so it never hides the update's own result or error.
 + */
 +function withSkillConfigLock(env, path, fn) {
-+    const { assertCurrent, release } = acquireSkillConfigLock(env, path);
++    const release = acquireSkillConfigLock(env, path);
 +    try {
-+        return fn(assertCurrent);
++        return fn();
 +    }
 +    finally {
 +        try {
@@ -1356,7 +1223,7 @@ index 0000000..0b062b3
 +            : undefined;
 +        return withoutPathMatches(enabled, source, operand, sourceExpands, matchingIdentity, scope, isRelative);
 +    };
-+    return withSkillConfigLock(env, path, (assertCurrent) => {
++    return withSkillConfigLock(env, path, () => {
 +        rejectRedirectedRemovalBase(env, action, scope, location.key);
 +        const config = readJson(env, path);
 +        if (repoIdentity && configuredRepoIdentity(repoIdentity, config).key !== location.key) {
@@ -1392,7 +1259,7 @@ index 0000000..0b062b3
 +            throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
 +        }
 +        recheckDirectoryAdd?.();
-+        writeJson(env, path, config, assertCurrent);
++        writeJson(env, path, config);
 +        return true;
 +    });
 +}
@@ -2404,10 +2271,10 @@ index 0000000..0b062b3
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..3ed3ed9
+index 0000000..d8c3be1
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,181 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -2420,7 +2287,7 @@ index 0000000..3ed3ed9
 + */
 +import { execFileSync } from "node:child_process";
 +import chalk from "chalk";
-+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync, } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, } from "node:fs";
 +import { homedir } from "node:os";
 +import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 +import { fileURLToPath, pathToFileURL } from "node:url";
@@ -2438,24 +2305,6 @@ index 0000000..3ed3ed9
 +const sleepSync = (milliseconds) => {
 +    Atomics.wait(lockWait, 0, 0, milliseconds);
 +};
-+const acquireVerifiedConfigLock = core.createVerifiedConfigLock({
-+    lockSync: (file, options) => lockfile.lockSync(file, options),
-+    fs: {
-+        mkdirSync: (path) => {
-+            mkdirSync(path);
-+        },
-+        realpathSync: (path) => realpathSync(path),
-+        statSync: (path) => statSync(path),
-+        statBigIntSync: (path) => statSync(path, { bigint: true }),
-+        utimesSync: (path, atime, mtime) => {
-+            utimesSync(path, atime, mtime);
-+        },
-+        rmdirSync: (path) => {
-+            rmdirSync(path);
-+        },
-+    },
-+    sleepSync,
-+});
 +const env = {
 +    fs: {
 +        directoryIdentity: (path) => {
@@ -2507,7 +2356,7 @@ index 0000000..3ed3ed9
 +        return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
 +    },
 +    processId: () => process.pid,
-+    lockSync: acquireVerifiedConfigLock,
++    lockSync: (directory, options) => lockfile.lockSync(directory, options),
 +    sleepSync,
 +    reportError: (message) => {
 +        console.error(message);

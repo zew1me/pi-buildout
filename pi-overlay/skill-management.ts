@@ -18,9 +18,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  rmdirSync,
   statSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -65,25 +63,6 @@ const lockWait = new Int32Array(new SharedArrayBuffer(4));
 const sleepSync = (milliseconds: number): void => {
   Atomics.wait(lockWait, 0, 0, milliseconds);
 };
-
-const acquireVerifiedConfigLock = core.createVerifiedConfigLock({
-  lockSync: (file, options) => lockfile.lockSync(file, options),
-  fs: {
-    mkdirSync: (path) => {
-      mkdirSync(path);
-    },
-    realpathSync: (path) => realpathSync(path),
-    statSync: (path) => statSync(path),
-    statBigIntSync: (path) => statSync(path, { bigint: true }),
-    utimesSync: (path, atime, mtime) => {
-      utimesSync(path, atime, mtime);
-    },
-    rmdirSync: (path) => {
-      rmdirSync(path);
-    },
-  },
-  sleepSync,
-});
 
 const env: SkillEnvironment = {
   fs: {
@@ -136,7 +115,7 @@ const env: SkillEnvironment = {
     return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
   },
   processId: () => process.pid,
-  lockSync: acquireVerifiedConfigLock,
+  lockSync: (directory, options) => lockfile.lockSync(directory, options),
   sleepSync,
   reportError: (message) => {
     console.error(message);

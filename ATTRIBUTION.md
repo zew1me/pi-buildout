@@ -390,10 +390,15 @@ call sites.
 
 The persisted-skill lock in `pi-overlay/skill-management-core.ts` (`acquireSkillConfigLock` and `withSkillConfigLock`)
 is a modified adaptation of the `acquireTrustLockSync` and `withTrustFileLock` pattern in Pi's MIT-licensed
-`src/core/trust-manager.ts`: a synchronous `proper-lockfile` lock on a sibling `.lock` path, retried only on `ELOCKED`,
-and released in `finally`. It differs by waiting with `Atomics.wait` instead of busy-spinning, allowing more attempts,
-and reporting rather than throwing a failed release so the update's own result or error is preserved. The shell binds
-Pi's existing `proper-lockfile` dependency; no new upstream dependency is introduced.
+[`src/core/trust-manager.ts`](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/src/core/trust-manager.ts)
+(reviewed in the `v1.9.0` package): a direct synchronous `proper-lockfile` lock on a sibling `.lock` path, with
+`realpath: false`, retries only on `ELOCKED`, and release in `finally`. Pi's existing dependency handles lock ownership,
+staleness, and cleanup with its standard filesystem adapter and defaults. The overlay keeps its existing CLI policy of
+waiting with `Atomics.wait` instead of busy-spinning, allowing more attempts, and reporting rather than throwing a
+failed release so the update's own result or error is preserved. It does not copy the trust store or lock library.
+[`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-lockfile) (MIT, installed release) was consulted to
+confirm the default acquisition and release behavior; the overlay no longer interposes on the library's filesystem
+calls.
 
 `pi-overlay/versions/<version>/integration.patch` is a modified-code patch against Pi's MIT-licensed TypeScript sources:
 `src/core/resource-loader.ts`, `src/core/slash-commands.ts`, `src/main.ts`, `src/modes/interactive/interactive-mode.ts`,
@@ -417,11 +422,6 @@ Pi 1.10.0 (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`, MIT) admits explicitly li
 `src/core/package-manager.ts` before `src/core/resource-loader.ts` deduplicates them. The overlay preserves Pi's
 loadable order and applies its own Markdown alias preference to the combined CLI and persisted paths. It does not copy
 Pi's package resolution or path merge code.
-
-[`proper-lockfile` 4.1.2](https://github.com/moxystudio/node-proper-lockfile) (MIT, installed release) was consulted for
-its `lockSync` filesystem adapter, mtime-based expiry and release behavior. The overlay keeps its public locking API,
-checks the lease before atomic rename, and guards cleanup against an observed replacement; it does not copy the lock
-implementation, heartbeat, or stale-lock recovery code.
 
 On Windows, repository and directory scopes reject entries whose drive comes from the loading process (`D:review`,
 `\review`). The exemption for Git Bash, MSYS, Cygwin, and WSL drive spellings (`/c/work`, `/mnt/c/work`,
