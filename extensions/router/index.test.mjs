@@ -1413,6 +1413,93 @@ describe("router extension", () => {
     }
   });
 
+  it("does not carry an earlier Retry-After into a later failure through a 200 for an exhausted plan", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    // A 429 with a long Retry-After, then (a new request) a 200 reporting an exhausted plan, then a plain failure.
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": "3600" } });
+    clock += 1_000;
+    await h.fire("after_provider_response", {
+      status: 200,
+      headers: {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "anthropic-ratelimit-unified-reset": BRIDGE_RESET_SECONDS,
+      },
+    });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "temporary upstream error",
+          content: [],
+          timestamp: 2,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    await h.command().handler("status", h.ctx);
+    const until = /cooldowns: .*?claude-bridge\/claude-sonnet-5-5 until (\S+)/.exec(h.notes.at(-1) ?? "")?.[1];
+    assert.ok(until, "the failure should cool the route down");
+    // The 200 was a new request: the earlier request's hour-long Retry-After is not this failure's.
+    assert.ok(Date.parse(until) - clock < 10 * 60_000, `cooled until ${until}`);
+    await h.fire("session_shutdown");
+  });
+
+  it("keeps a Claude hold through a header-less 200 while a fresh reading says the plan is exhausted", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 1,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    clock += 1_000;
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", claudeRateLimit(0.99));
+    clock += 10_000;
+    // A 200 with no rate-limit headers says nothing about the plan, so it cannot contradict the fresh reading.
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /cooldowns: .*group:claude-bridge/);
+    await h.fire("session_shutdown");
+  });
+
   it("routes around an exhausted Gemini pool but not around an exhausted Claude/GPT pool", async () => {
     const neon = antigravityModel("gemini-4-neon");
     const prompt = "add a retry flag across the client";

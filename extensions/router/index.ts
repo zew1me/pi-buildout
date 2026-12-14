@@ -865,31 +865,38 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return { action: "continue" };
   });
 
+  /**
+   * Records a claude-bridge response's plan reading and says whether the plan is at its limit. The bridge answers HTTP
+   * 200 whatever the plan says (it can serve a rejected plan from Extra Usage), so only the headers tell whether quota
+   * is available; a response without them says nothing, so a fresh reading still stands.
+   */
+  function captureClaudePlan(model: Model<Api> | undefined, headers: Record<string, string>): boolean {
+    if (!isNativeClaudeBridgeModel(model)) return false;
+    const reading = config.claudeBridgeUsage
+      ? claudeBridgeUsage.recordHeaders(headers)
+      : parseClaudeBridgeRateLimitHeaders(headers, now());
+    const fraction = reading?.fraction ?? (config.claudeBridgeUsage ? claudeBridgeUsage.fraction() : undefined);
+    return (fraction ?? 0) >= QUOTA_ASYMPTOTE;
+  }
+
   pi.on("after_provider_response", (event, ctx) => {
     // Pi 1.9 omits the model from this event. Use the model returned by the current virtual request, not the user
     // route's bookkeeping (`lastDispatched`), which does not track direct/continuation calls or all retries.
     const model = isRouterModel(ctx.model) ? routedResponseModel : ctx.model;
-    // The bridge answers HTTP 200 whatever the plan says: it can serve a rejected plan from Extra Usage, so only the
-    // headers tell whether quota is available. A plan at its limit must not have its hold cleared by that 200.
-    let planExhausted = false;
-    if (isNativeClaudeBridgeModel(model)) {
-      const reading = config.claudeBridgeUsage
-        ? claudeBridgeUsage.recordHeaders(event.headers)
-        : parseClaudeBridgeRateLimitHeaders(event.headers, now());
-      planExhausted = (reading?.fraction ?? 0) >= QUOTA_ASYMPTOTE;
-    }
+    const planExhausted = captureClaudePlan(model, event.headers);
     // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
     if (!lastDispatched || !isRouterModel(ctx.model)) return;
     const group = quotaGroupFor(config, lastDispatched.provider);
     const used = parseRateLimitUsedFraction(event.headers);
     let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
     if (event.status >= 200 && event.status < 300) {
+      // This is a new request: an earlier request's Retry-After is not its failure's, whatever the plan says.
+      lastRetryAfterMs = undefined;
       if (!planExhausted) {
         const key = groupCooldownKey(group);
         const hold = next.cooldowns[key];
         clearedHold = hold ? { key, hold } : undefined;
         next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
-        lastRetryAfterMs = undefined;
       }
     } else {
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
