@@ -159,8 +159,10 @@ only.
   `pi-claude-bridge` hands them to Pi as `anthropic-ratelimit-unified-*` headers on its responses. The router reads
   those headers and sends nothing itself: no polling, no credentials, no Anthropic API or admin key. The fraction is the
   highest plan window the event reports (5-hour, weekly, per-model weekly). Extra Usage ("overage") is ignored, and a
-  `rejected` status counts as fully used. A reading holds until its window resets or ten minutes pass without another.
-  It can understate a window the event did not mention. Set `"claudeBridgeUsage": false` to turn it off.
+  `rejected` status counts as fully used. A reading holds until its window resets or ten minutes pass without another; a
+  rejection whose window has already reset is ignored. It can understate a window the event did not mention. The bridge
+  answers HTTP 200 even for a rejected plan (it can serve it from Extra Usage), so the router reads the headers, not the
+  status, to decide whether quota is available. Set `"claudeBridgeUsage": false` to turn the meter off.
 - **Antigravity, polled from the CLI.** After a prompt, at most once per `antigravityUsagePollMs` (default `60000`,
   minimum `10000`, `0` to disable), and only while an Antigravity bridge route is selected or routable, the router runs
   `agy usage --output-format json` in the background with a hard timeout and output cap. It needs agy 1.5.22 or later,
