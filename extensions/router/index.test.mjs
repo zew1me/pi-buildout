@@ -1355,6 +1355,64 @@ describe("router extension", () => {
     await h.fire("session_shutdown");
   });
 
+  it("keeps a Claude quota hold through the HTTP 200 the bridge reports for an exhausted plan", async () => {
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const prompt = "add a retry flag across the client";
+    const rejected = {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      "anthropic-ratelimit-unified-reset": BRIDGE_RESET_SECONDS,
+    };
+    // The bridge answers 200 whatever the plan says, so a 200 only clears the hold when the plan has room.
+    for (const { name, headers, config, held } of [
+      { name: "rejected plan", headers: rejected, config: {}, held: true },
+      { name: "allowed but at its limit", headers: claudeRateLimit(0.99).headers, config: {}, held: true },
+      {
+        name: "rejected plan, capture turned off",
+        headers: rejected,
+        config: { claudeBridgeUsage: false },
+        held: true,
+      },
+      { name: "plan with room", headers: claudeRateLimit(0.2).headers, config: {}, held: false },
+    ]) {
+      let clock = 1_000_000_000;
+      const h = harness({
+        answers: IMPLEMENT,
+        authed: ["claude-bridge", "openai-codex"],
+        catalog: [...CATALOG, sonnet],
+        now: () => clock,
+        // Shadow mode sends every request to the baseline, so the router has dispatched to Claude.
+        config: {
+          mode: "shadow",
+          baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+          ...config,
+        },
+      });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("agent_end", {
+        messages: [
+          {
+            role: "assistant",
+            provider: "claude-bridge",
+            model: "claude-sonnet-5-5",
+            stopReason: "error",
+            errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+            content: [],
+            timestamp: 1,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          },
+        ],
+      });
+      clock += 1_000;
+      const routed = await h.route({ reason: "user", messages: h.user(prompt) });
+      assert.equal(routed.model.provider, "claude-bridge", name);
+      await h.fire("after_provider_response", { status: 200, headers });
+      await h.command().handler("status", h.ctx);
+      assert.equal(/cooldowns: .*group:claude-bridge/.test(h.notes.at(-1) ?? ""), held, name);
+      await h.fire("session_shutdown");
+    }
+  });
+
   it("routes around an exhausted Gemini pool but not around an exhausted Claude/GPT pool", async () => {
     const neon = antigravityModel("gemini-4-neon");
     const prompt = "add a retry flag across the client";

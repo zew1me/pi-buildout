@@ -93,15 +93,6 @@ function parseUtilization(raw: string): number | undefined {
   return Math.min(value, 1);
 }
 
-/**
- * True when `pi-claude-bridge` synthesized a `rejected` subscription status (`status: 200` on the wire so
- * overage-backed turns can still stream, but the subscription plan window itself is exhausted).
- */
-export function isClaudeBridgeRateLimitRejected(headers: Record<string, string>): boolean {
-  const lower = normalizeHeaders(headers);
-  return lower[`${HEADER_PREFIX}status`]?.trim() === "rejected";
-}
-
 function resolveClaimAbbreviation(raw: string | undefined): string | undefined {
   const claim = raw?.trim();
   if (!claim) return undefined;

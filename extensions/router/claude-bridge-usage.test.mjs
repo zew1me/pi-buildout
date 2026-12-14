@@ -3,7 +3,6 @@ import { test } from "node:test";
 import {
   CLAUDE_BRIDGE_PROVIDER,
   ClaudeBridgeUsage,
-  isClaudeBridgeRateLimitRejected,
   isNativeClaudeBridgeModel,
   parseClaudeBridgeRateLimitHeaders,
 } from "./claude-bridge-usage.ts";
@@ -123,7 +122,6 @@ test("ignores overage headers when subscription status is allowed, and marks rej
     "anthropic-ratelimit-unified-representative-claim": "five_hour",
     "anthropic-ratelimit-unified-reset": String(NOW_SEC + 3_600),
   };
-  assert.equal(isClaudeBridgeRateLimitRejected(rejectedHeaders), true);
   assert.deepEqual(parseClaudeBridgeRateLimitHeaders(rejectedHeaders, NOW), {
     fraction: 1,
     rejected: true,

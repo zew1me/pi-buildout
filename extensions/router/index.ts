@@ -30,6 +30,7 @@ import {
   parseRateLimitUsedFraction,
   parseRetryAfterMs,
   probeDue,
+  QUOTA_ASYMPTOTE,
   reconcileGroupHold,
   recordObservedFraction,
   usageEvent,
@@ -50,7 +51,12 @@ import {
   resolveAntigravityBinary,
 } from "./antigravity-usage.ts";
 import type { AntigravityCommandRunner } from "./antigravity-usage.ts";
-import { CLAUDE_BRIDGE_PROVIDER, ClaudeBridgeUsage, isNativeClaudeBridgeModel } from "./claude-bridge-usage.ts";
+import {
+  CLAUDE_BRIDGE_PROVIDER,
+  ClaudeBridgeUsage,
+  isNativeClaudeBridgeModel,
+  parseClaudeBridgeRateLimitHeaders,
+} from "./claude-bridge-usage.ts";
 import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
 import type { CodexCredential } from "./codex-usage.ts";
 import { GoLogin } from "./go-login.ts";
@@ -848,8 +854,14 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     // Pi 1.9 omits the model from this event. Use the model returned by the current virtual request, not the user
     // route's bookkeeping (`lastDispatched`), which does not track direct/continuation calls or all retries.
     const model = isRouterModel(ctx.model) ? routedResponseModel : ctx.model;
-    if (config.claudeBridgeUsage && isNativeClaudeBridgeModel(model)) {
-      claudeBridgeUsage.recordHeaders(event.headers);
+    // The bridge answers HTTP 200 whatever the plan says: it can serve a rejected plan from Extra Usage, so only the
+    // headers tell whether quota is available. A plan at its limit must not have its hold cleared by that 200.
+    let planExhausted = false;
+    if (isNativeClaudeBridgeModel(model)) {
+      const reading = config.claudeBridgeUsage
+        ? claudeBridgeUsage.recordHeaders(event.headers)
+        : parseClaudeBridgeRateLimitHeaders(event.headers, now());
+      planExhausted = (reading?.fraction ?? 0) >= QUOTA_ASYMPTOTE;
     }
     // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
     if (!lastDispatched || !isRouterModel(ctx.model)) return;
@@ -857,11 +869,13 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     const used = parseRateLimitUsedFraction(event.headers);
     let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
     if (event.status >= 200 && event.status < 300) {
-      const key = groupCooldownKey(group);
-      const hold = next.cooldowns[key];
-      clearedHold = hold ? { key, hold } : undefined;
-      next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
-      lastRetryAfterMs = undefined;
+      if (!planExhausted) {
+        const key = groupCooldownKey(group);
+        const hold = next.cooldowns[key];
+        clearedHold = hold ? { key, hold } : undefined;
+        next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
+        lastRetryAfterMs = undefined;
+      }
     } else {
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
     }
