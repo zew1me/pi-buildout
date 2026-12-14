@@ -163,7 +163,8 @@ test("holds a rejected plan window until its own reset, not the sooner reset of 
     },
     NOW,
   );
-  assert.equal(overage?.exhaustedUntil, fiveHourReset * 1_000);
+  // Neither Extra Usage's reset nor the healthy 5-hour window's is when the rejection ends: there is none to hold until.
+  assert.equal(overage?.exhaustedUntil, undefined);
 });
 
 test("expires a reading at the earliest reset, counting a named plan window whose utilization was not reported", () => {
@@ -258,6 +259,43 @@ test("ignores a rejection whose window has already reset, or whose reset cannot 
     NOW,
   );
   assert.equal(allowed?.fraction, 0.3);
+});
+
+test("ignores any rejection whose reset has passed, and never holds a rejection until a healthy window's reset", () => {
+  const expired = String(NOW_SEC - 5);
+  const healthy = {
+    "anthropic-ratelimit-unified-7d-utilization": "0.3",
+    "anthropic-ratelimit-unified-7d-reset": String(NOW_SEC + 3 * 86_400),
+  };
+  // Whatever window the event is about, a reset that has passed or cannot be read makes the rejection stale.
+  for (const claim of ["overage", undefined]) {
+    const headers = {
+      "anthropic-ratelimit-unified-status": "rejected",
+      ...(claim && { "anthropic-ratelimit-unified-representative-claim": claim }),
+      ...healthy,
+    };
+    assert.equal(
+      parseClaudeBridgeRateLimitHeaders({ ...headers, "anthropic-ratelimit-unified-reset": expired }, NOW),
+      undefined,
+      `${claim ?? "unclaimed"}, expired reset`,
+    );
+    assert.equal(
+      parseClaudeBridgeRateLimitHeaders({ ...headers, "anthropic-ratelimit-unified-reset": "soon" }, NOW),
+      undefined,
+      `${claim ?? "unclaimed"}, unreadable reset`,
+    );
+  }
+  // The rejected window's own reset is unknown (no top-level reset): the healthy 7-day window's reset is not its end.
+  const unknownEnd = parseClaudeBridgeRateLimitHeaders(
+    {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      ...healthy,
+    },
+    NOW,
+  );
+  assert.equal(unknownEnd?.fraction, 1);
+  assert.equal(unknownEnd?.exhaustedUntil, undefined);
 });
 
 test("rejects malformed allowlisted headers and ignores expired windows", () => {

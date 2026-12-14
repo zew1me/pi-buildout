@@ -159,7 +159,9 @@ function planResets(
     window.utilization >= QUOTA_ASYMPTOTE && window.resetAt !== undefined ? [window.resetAt] : [],
   );
   const exhausted = rejected ? [...full, ...top] : full;
-  const exhaustedUntil = exhausted.length ? Math.max(...exhausted) : rejected ? planReset : undefined;
+  // A rejection's own window is known only through the event's reset: another window's reset, healthy or not, is not
+  // when this one ends, so without it there is no end to hold the group until.
+  const exhaustedUntil = exhausted.length ? Math.max(...exhausted) : undefined;
   return {
     ...(resetAt === undefined ? {} : { resetAt }),
     ...(exhaustedUntil === undefined ? {} : { exhaustedUntil }),
@@ -183,11 +185,11 @@ export function parseClaudeBridgeRateLimitHeaders(
       ? topResetParsed.resetAt
       : undefined;
 
-  // A rejected plan window whose reset has passed (the bridge can hold an event until the next provider call) or cannot
-  // be read says nothing about the plan now: caching it would exclude the route for the whole TTL.
+  // A rejection whose reset has passed (the bridge can hold an event until the next provider call) or cannot be read is
+  // stale whichever window it is about: caching it would exclude the route for the whole TTL.
   const resetUnusable =
     topResetParsed.malformed || (topResetParsed.resetAt !== undefined && topResetParsed.resetAt <= now);
-  if (rejected && claimAbbr !== undefined && resetUnusable) return undefined;
+  if (rejected && resetUnusable) return undefined;
 
   const windows = collectPlanWindows(lower, claimAbbr, now);
   if (!windows) return undefined;
