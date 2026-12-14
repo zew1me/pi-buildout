@@ -803,6 +803,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("agent_end", (event, ctx) => {
+    // An aborted run can discard queued input without routing it.
+    steerPending = false;
     // Every response counts against its provider's quota, whichever model the user selected.
     const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {

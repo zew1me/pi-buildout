@@ -1091,6 +1091,20 @@ describe("router extension", () => {
     assert.equal(h.classifyCalls, 1);
   });
 
+  it("routes a new task normally after earlier steering was discarded", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("input", { text: "also add logging", source: "interactive", streamingBehavior: "steer" });
+    await h.fire("agent_end", { messages: [] });
+    const calls = h.classifyCalls;
+    const text = "new task: document the build process";
+    await h.fire("input", { text, source: "interactive" });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user(text) });
+    assert.notEqual(next.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(h.classifyCalls, calls + 1);
+  });
+
   it("skips the classifier when the rules pre-pass settles the turn", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
