@@ -1122,13 +1122,14 @@ test(
         };
         const configPath = join(agentDir, scope === "directory" ? "directory-skills.json" : "repo-skills.json");
         const config = async () => JSON.parse(await readFile(configPath, "utf8"));
-        const reload = async (projectTrusted, checkout = cwd, loaderOptions = {}) => {
+        const reload = async (projectTrusted, checkout = cwd, loaderOptions = {}, inspect = undefined) => {
           const loader = new DefaultResourceLoader({
             ...loaderOptions,
             cwd: checkout,
             agentDir,
             settingsManager: SettingsManager.create(checkout, agentDir, { projectTrusted }),
           });
+          inspect?.(loader);
           await loader.reload();
           return loader.getSkills();
         };
@@ -1307,10 +1308,31 @@ test(
             await writeFile(reviewMd, "---\nname: explicit-md\ndescription: Explicit markdown skill\n---\nReview.\n");
             await symlink(reviewMd, competingLink);
             const trailingUrl = `${pathToFileURL(explicitDir).href}/review%20`;
-            const loadedExplicit = await reload(true, cwd, {
-              noSkills: true,
-              additionalSkillPaths: [trailingUrl, reviewMd],
-            });
+            /** @type {string[][]} */
+            const mergedPrimaryPaths = [];
+            const loadedExplicit = await reload(
+              true,
+              cwd,
+              {
+                noSkills: true,
+                additionalSkillPaths: [trailingUrl, reviewMd],
+              },
+              (loader) => {
+                const mergePaths = loader.mergePaths.bind(loader);
+                loader.mergePaths = (primary, additional) => {
+                  mergedPrimaryPaths.push([...primary]);
+                  return mergePaths(primary, additional);
+                };
+              },
+            );
+            assert.ok(
+              mergedPrimaryPaths.some((operands) => {
+                const urlIndex = operands.indexOf(trailingUrl);
+                const mdIndex = operands.indexOf(reviewMd);
+                return urlIndex !== -1 && mdIndex !== -1 && urlIndex < mdIndex;
+              }),
+              `expected mergePaths to receive ${trailingUrl} before ${reviewMd}, got ${JSON.stringify(mergedPrimaryPaths)}`,
+            );
             assert.deepEqual(
               loadedExplicit.skills.map(({ name }) => name),
               ["explicit-md"],
