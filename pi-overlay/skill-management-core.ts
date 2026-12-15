@@ -721,6 +721,13 @@ function catalogNameOf(entry: unknown): string | undefined {
   return typeof name === "string" && name.trim() !== "" && !looksLikePath(name) ? name : undefined;
 }
 
+function userCatalogPathOf(entry: unknown): string | undefined {
+  if (isProjectCatalogEntry(entry) || !isObjectRecord(entry)) return undefined;
+  const source = sourceOf(entry);
+  if (source === undefined || looksLikePath(source)) return undefined;
+  return typeof entry.userCatalogPath === "string" ? entry.userCatalogPath : undefined;
+}
+
 function expandSavedPath(env: SkillEnvironment, source: string, literal = false): string {
   return (literal ? source : expandEnvironmentVariables(env, source).value).trim();
 }
@@ -1421,6 +1428,29 @@ function expandsVariables(source: string, literal: boolean): boolean {
   return !literal && source.search(environmentVariableReference) !== -1;
 }
 
+function directoryBareNameConflictMessage(operand: string, existing: unknown): string {
+  const existingPath = userCatalogPathOf(existing);
+  if (existingPath === undefined) {
+    return `Cannot pin user catalog skill ${operand} for directory scope because catalog skill ${operand} is already active; remove it first.`;
+  }
+  const location = existingPath ? ` (${existingPath})` : "";
+  return `Cannot enable catalog skill ${operand} for directory scope because a user catalog pin for ${operand} is already active${location}; remove it first.`;
+}
+
+function matchesCatalogNameEntry(
+  entry: unknown,
+  stored: string,
+  key: string,
+  adding: boolean,
+  scope: SkillScope,
+  sourceUserCatalogPath: string | undefined,
+): boolean {
+  if (stored === key) {
+    return !adding || scope !== "directory" || userCatalogPathOf(entry) === sourceUserCatalogPath;
+  }
+  return !adding && scope === "directory" && catalogNameOf(entry) === key;
+}
+
 function rejectDirectoryCatalogNameConflict(
   scope: SkillScope,
   enabled: unknown[],
@@ -1436,6 +1466,8 @@ function rejectDirectoryCatalogNameConflict(
         `Cannot enable catalog skill ${operand} for directory scope because a checkout catalog pin for ${operand} is already active (${sourceOf(pinned) ?? operand}); remove it first.`,
       );
     }
+    const existing = enabled.find((entry) => sourceOf(entry) === operand);
+    if (existing !== undefined) throw new Error(directoryBareNameConflictMessage(operand, existing));
     return;
   }
   const pinnedName = catalogNameOf(storedSource);
@@ -1508,6 +1540,7 @@ function updatePersistedSkillByIdentity(
   const sourceExpands = expandsVariables(source, isLiteralEntry(storedSource));
   const sourceProjectCatalog = scope === "directory" && isProjectCatalogEntry(storedSource);
   const sourceCatalogName = sourceProjectCatalog ? catalogNameOf(storedSource) : undefined;
+  const sourceUserCatalogPath = scope === "directory" ? userCatalogPathOf(storedSource) : undefined;
   const checkoutRelative =
     scope === "repo" && action === "add"
       ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
@@ -1540,10 +1573,9 @@ function updatePersistedSkillByIdentity(
     }
     // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
     if (typeof operand !== "object") {
-      if (stored === key || (!adding && scope === "directory" && catalogNameOf(entry) === key)) {
-        return { stored, identity: key };
-      }
-      return undefined;
+      return matchesCatalogNameEntry(entry, stored, key, adding, scope, sourceUserCatalogPath)
+        ? { stored, identity: key }
+        : undefined;
     }
     if (!looksLikePath(stored)) return undefined;
     if (adding && !canDeduplicate(entry, stored, literal)) return undefined;
@@ -1694,17 +1726,13 @@ function readActiveSkillEntries(
       }
       const active: ActiveSkillEntry = { scope, source };
       if (isLiteralEntry(entry)) active.literal = true;
+      const userCatalogPath = userCatalogPathOf(entry);
       if (scope === "directory" && isProjectCatalogEntry(entry)) {
         active.projectCatalog = true;
         const catalogName = catalogNameOf(entry);
         if (catalogName !== undefined) active.catalogName = catalogName;
-      } else if (
-        scope === "directory" &&
-        !looksLikePath(source) &&
-        isObjectRecord(entry) &&
-        typeof entry.userCatalogPath === "string"
-      ) {
-        active.userCatalogPath = entry.userCatalogPath;
+      } else if (scope === "directory" && userCatalogPath !== undefined) {
+        active.userCatalogPath = userCatalogPath;
       }
       entries.push(active);
     }

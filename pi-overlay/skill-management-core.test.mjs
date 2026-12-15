@@ -5851,6 +5851,86 @@ test("a checkout-wide user catalog activation keeps its selected file across wor
   assert.equal(readStored(store, config)[root], undefined);
 });
 
+test("repeated directory user-catalog add stays idempotent and rejects conflicting pins or legacy names", async () => {
+  const root = "/work/app";
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const firstFile = `${agentDir}/skills/old/review/SKILL.md`;
+  const secondFile = `${agentDir}/skills/new/review/SKILL.md`;
+  const { env, store, writes } = createEnvironment({ files: { [root]: "", [firstFile]: "" } });
+  env.path = posix;
+  env.fs.isDirectory = (path) => path === root;
+  /** @type {Record<string, string>} */
+  const roots = { [root]: root };
+  withCheckouts(env, roots);
+  let activeFile = firstFile;
+  env.loadSkillsFromDir = ({ dir }) => ({
+    skills:
+      dir === `${agentDir}/skills` && store.has(activeFile)
+        ? [{ name: "review", description: "User review", filePath: activeFile }]
+        : [],
+  });
+  env.loadSkills = ({ skillPaths }) => ({
+    skills:
+      skillPaths.includes(activeFile) && store.has(activeFile)
+        ? [{ name: "review", description: "User review", filePath: activeFile }]
+        : [],
+  });
+  const options = { cwd: root, agentDir };
+  const addReview = () => runSkillsCommand(env, ["add", "review", "--directory"], options);
+
+  // Initial add pins the selected user-catalog file, and an identical repeat remains idempotent.
+  assert.equal((await addReview()).exitCode, 0);
+  const firstPin = { source: "review", userCatalogPath: firstFile };
+  assert.deepEqual(readStored(store, config)[root].enabled, [firstPin]);
+  assert.equal((await addReview()).exitCode, 0);
+  assert.deepEqual(readStored(store, config)[root].enabled, [firstPin]);
+
+  // Moving the user-catalog file must fail closed instead of reporting Enabled while keeping the missing pin.
+  store.delete(firstFile);
+  store.set(secondFile, "");
+  activeFile = secondFile;
+  const writesBeforeConflict = writes.length;
+  const moved = await addReview();
+  assert.equal(moved.exitCode, 1, moved.lines.join("\n"));
+  assert.match(
+    firstLine(moved),
+    /user catalog pin for review is already active.*old\/review\/SKILL\.md.*remove it first/u,
+  );
+  assert.deepEqual(readStored(store, config)[root].enabled, [firstPin]);
+  assert.equal(writes.length, writesBeforeConflict);
+
+  // If the directory stops being a checkout, an unpinned bare add also conflicts with the saved user-catalog pin.
+  delete roots[root];
+  const unpinnedConflict = await addReview();
+  assert.equal(unpinnedConflict.exitCode, 1, unpinnedConflict.lines.join("\n"));
+  assert.match(
+    firstLine(unpinnedConflict),
+    /user catalog pin for review is already active.*old\/review\/SKILL\.md.*remove it first/u,
+  );
+  assert.deepEqual(readStored(store, config)[root].enabled, [firstPin]);
+  assert.equal(writes.length, writesBeforeConflict);
+
+  // Removing and re-adding inside the checkout pins the newly selected file and reloads it.
+  roots[root] = root;
+  assert.equal((await runSkillsCommand(env, ["remove", "review", "--directory"], options)).exitCode, 0);
+  assert.equal((await addReview()).exitCode, 0);
+  assert.deepEqual(readStored(store, config)[root].enabled, [{ source: "review", userCatalogPath: secondFile }]);
+  assert.deepEqual(
+    (await resolveActiveSkillPaths(env, { cwd: root, agentDir, resolveResourcePath: (path) => path })).paths,
+    [secondFile],
+  );
+
+  // An existing legacy unpinned bare-name entry also reports a conflict instead of silently staying unpinned.
+  store.set(config, JSON.stringify({ [root]: { enabled: ["review"] } }));
+  const writesBeforeLegacyConflict = writes.length;
+  const legacyConflict = await addReview();
+  assert.equal(legacyConflict.exitCode, 1, legacyConflict.lines.join("\n"));
+  assert.match(firstLine(legacyConflict), /Cannot pin user catalog skill review.*already active; remove it first/u);
+  assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+  assert.equal(writes.length, writesBeforeLegacyConflict);
+});
+
 test("active prints exact removal selectors for fixed directory and global aliases that now share a target", async () => {
   const cwd = "/work";
   const dirConfig = "/agent/directory-skills.json";
