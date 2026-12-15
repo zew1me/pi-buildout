@@ -92,7 +92,8 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
     fs: {
       directoryIdentity: (path) => path,
       existsSync: (path) => store.has(path),
-      isDirectory: (path) => env.fs.existsSync(path),
+      isDirectory: (path) => env.fs.existsSync(path) && !path.endsWith(".md"),
+      isFile: (path) => env.fs.existsSync(path) && !env.fs.isDirectory(path),
       mkdirSync: () => undefined,
       readFileSync: (path) => {
         const value = store.get(path);
@@ -2123,6 +2124,40 @@ test("a directory file add rejects a Markdown file replaced by a skill directory
     (await resolveActiveSkillPaths(env, { cwd: root, agentDir, resolveResourcePath: (path) => path })).paths,
     [userSkill],
   );
+});
+
+test("a checkout catalog pin still requires a file if its type changes after discovery", async () => {
+  const root = "/work/app";
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const filePath = `${root}/.agents/skills/review.md`;
+  const before = JSON.stringify({ [root]: { enabled: ["existing"] } });
+  const { env, store, writes } = createEnvironment({ files: { [root]: "", [filePath]: "", [config]: before } });
+  env.path = posix;
+  withCheckouts(env, { [root]: root });
+  const skill = { name: "review", description: "Checkout review", filePath };
+  let replaced = false;
+  env.fs.isDirectory = (path) => path === root || (path === filePath && replaced);
+  env.loadSkillsFromDir = ({ dir }) => ({ skills: dir === `${root}/.agents/skills` ? [skill] : [] });
+  env.loadSkills = ({ skillPaths }) => ({
+    skills: skillPaths.includes(filePath) ? [{ ...skill, filePath: replaced ? `${filePath}/SKILL.md` : filePath }] : [],
+  });
+  env.resolvePackageResources = () => {
+    replaced = true;
+    return Promise.resolve({ skills: [] });
+  };
+  const options = { cwd: root, agentDir, settingsManager: { isProjectTrusted: () => true } };
+
+  const added = await runSkillsCommand(env, ["add", "review", "--directory"], options);
+  assert.equal(added.exitCode, 1);
+  assert.match(firstLine(added), /No longer a Markdown file.*retry/u);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  // The same directory remains a valid explicit path operand.
+  const explicit = await runSkillsCommand(env, ["add", "./.agents/skills/review.md", "--directory"], options);
+  assert.equal(explicit.exitCode, 0, explicit.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, ["existing", ".agents/skills/review.md"]);
 });
 
 test("directory mutations do not fall back to a subdirectory when Git times out", async () => {

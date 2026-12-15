@@ -82,6 +82,13 @@ const env: SkillEnvironment = {
         return false;
       }
     },
+    isFile: (path) => {
+      try {
+        return statSync(path).isFile();
+      } catch {
+        return false;
+      }
+    },
     mkdirSync,
     readFileSync,
     // The native call returns the filesystem's own spelling on macOS and Windows, so casing aliases on a

@@ -37,6 +37,7 @@ type FileSystemSeam = {
   directoryIdentity: (path: string) => string | undefined;
   existsSync: (path: string) => boolean;
   isDirectory: (path: string) => boolean;
+  isFile: (path: string) => boolean;
   mkdirSync: (path: string, options: { recursive: true }) => void;
   readFileSync: (path: string, encoding: "utf-8") => string;
   realpathSync: (path: string) => string;
@@ -1117,6 +1118,11 @@ function isMarkdownFileSpelling(env: SkillEnvironment, path: string): boolean {
   return path.endsWith(".md") && !env.fs.isDirectory(path);
 }
 
+/** Use Pi's explicit-file rule for pins, which must never be interpreted as directories. */
+function isMarkdownFile(env: SkillEnvironment, path: string): boolean {
+  return path.endsWith(".md") && env.fs.isFile(path);
+}
+
 function canonicalSkillPath(env: SkillEnvironment, path: string): string {
   return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 }
@@ -1186,7 +1192,7 @@ function directoryAddRecheck(
       : userCatalogPath === undefined
         ? undefined
         : persistedCanonicalPath(env, userCatalogPath, false);
-  const requireMarkdownFile = needsMarkdownSpelling || userCatalogPath !== undefined;
+  const requireMarkdownFile = needsMarkdownSpelling || isProjectCatalogEntry(source) || userCatalogPath !== undefined;
 
   return () => {
     const previous = resolvedTarget.location.key;
@@ -1205,7 +1211,7 @@ function directoryAddRecheck(
     ) {
       throw new Error(`Skill path changed while adding ${path}; retry the command.`);
     }
-    if (requireMarkdownFile && !isMarkdownFileSpelling(env, path)) {
+    if (requireMarkdownFile && !isMarkdownFile(env, path)) {
       throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
     }
     if (!containsSkills(env, path, options)) {

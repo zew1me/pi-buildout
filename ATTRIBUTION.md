@@ -424,6 +424,11 @@ package identities in
 The overlay records the file selected from the user catalog in a checkout-wide directory activation, so a later catalog
 lookup cannot change the selection. It preserves Pi's catalog precedence and does not copy package-manager code.
 
+For directory catalog pins, the overlay follows Pi's explicit-file eligibility rule: a supplied `.md` spelling must
+resolve to a regular file, following symlinks. This was verified against the MIT-licensed `core/skills` runtime in Pi
+1.9.0 (`1a6ac0bd5f435e21e35f1f9314ac24765664820d`) and 1.10.0 (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`). The overlay
+binds the check through its filesystem seam; it does not copy Pi's skill parser or directory traversal.
+
 Pi 1.10.0 (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`, MIT) admits explicitly listed manifest files in
 `src/core/package-manager.ts` before `src/core/resource-loader.ts` deduplicates them. The overlay preserves Pi's
 loadable order and applies its own Markdown alias preference to the combined CLI and persisted paths. It does not copy
