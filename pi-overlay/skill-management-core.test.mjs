@@ -6065,6 +6065,46 @@ test("repeated directory user-catalog add stays idempotent and rejects conflicti
   assert.equal(writes.length, writesBeforeLegacyConflict);
 });
 
+test("active prints a usable protected removal command for a flag-shaped directory catalog name", async () => {
+  const cwd = "/work";
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const skills = ["--review", "review"].map((name) => ({
+    name,
+    description: "Review skill",
+    filePath: `${agentDir}/skills/${name}/SKILL.md`,
+  }));
+  const { env, store } = createEnvironment({
+    files: { [cwd]: "", ...Object.fromEntries(skills.map(({ filePath }) => [filePath, ""])) },
+    git: { "rev-parse --show-toplevel": cwd },
+  });
+  env.path = posix;
+  env.loadSkillsFromDir = ({ dir }) => ({ skills: dir === `${agentDir}/skills` ? skills : [] });
+  const options = { cwd, agentDir };
+  const addFlagged = () => runSkillsCommand(env, ["add", "--directory", "--", "--review"], options);
+
+  assert.equal((await addFlagged()).exitCode, 0);
+  assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
+  const removal = "remove --directory -- --review";
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.ok(active.lines.includes(`  directory: --review (remove with: pi skills ${removal})`));
+  assert.ok(active.lines.includes("  directory: review"));
+  assert.equal((await runSkillsCommand(env, removal.split(" "), options)).exitCode, 0);
+  assert.deepEqual(readStored(store, config)[cwd].enabled, [
+    { source: "review", userCatalogPath: skills[1]?.filePath },
+  ]);
+
+  assert.equal((await addFlagged()).exitCode, 0);
+  const { context, calls } = createInteractiveContext(env);
+  await handleSkillsInteractive(env, "/skills active", context);
+  assert.ok(calls.output[0]?.includes(`  directory: --review (remove with: /skills ${removal})`));
+  await handleSkillsInteractive(env, `/skills ${removal}`, context);
+  assert.deepEqual(calls.warnings, []);
+  assert.deepEqual(readStored(store, config)[cwd].enabled, [
+    { source: "review", userCatalogPath: skills[1]?.filePath },
+  ]);
+});
+
 test("active prints exact removal selectors for fixed directory and global aliases that now share a target", async () => {
   const cwd = "/work";
   const dirConfig = "/agent/directory-skills.json";

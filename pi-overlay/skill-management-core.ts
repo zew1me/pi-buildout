@@ -2141,31 +2141,37 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
 }
 
-function storedRemovalCommand(
-  { catalogName, literal, projectCatalog, scope, source }: ActiveSkillEntry,
+function separatedRemovalCommand(
+  { scope, source }: ActiveSkillEntry,
   surface: string,
   interactive: boolean | undefined,
+  selector?: { flag: string; quoteFlag: boolean },
 ): string {
-  const hasInteractiveCatalogWhitespace =
-    projectCatalog === true && catalogName !== undefined && /\s/.test(catalogName);
-  if (interactive && (source.trim() !== source || /[\r\n]/.test(source) || hasInteractiveCatalogWhitespace)) {
+  const flag = selector?.flag;
+  if (interactive && (source.trim() !== source || /[\r\n]/.test(source) || (flag !== undefined && /\s/.test(flag)))) {
     return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
   }
-  const selectorFlag = projectCatalog
+  const command = (operand: string, selectorFlag = flag) =>
+    `${surface} remove --${scope}${selectorFlag === undefined ? "" : ` ${selectorFlag}`} -- ${operand}`;
+  if (interactive || (selector === undefined && /^[A-Za-z0-9._@-]+$/.test(source))) {
+    return `${source} (remove with: ${command(source)})`;
+  }
+  const shell = (quote: (value: string) => string) =>
+    command(quote(source), selector?.quoteFlag ? quote(selector.flag) : flag);
+  return `${source} (POSIX shell: ${shell(quotePosix)}; PowerShell: ${shell(quotePowerShell)})`;
+}
+
+function storedRemovalCommand(entry: ActiveSkillEntry, surface: string, interactive: boolean | undefined): string {
+  const { catalogName, literal, projectCatalog } = entry;
+  const flag = projectCatalog
     ? catalogName !== undefined
       ? `--stored-catalog=${catalogName}`
       : "--stored-catalog"
     : literal
       ? "--stored-literal"
       : "--stored-expanding";
-  if (interactive) return `${source} (remove with: ${surface} remove --${scope} ${selectorFlag} -- ${source})`;
-  const formatSelector = (quote: (value: string) => string): string =>
-    projectCatalog && catalogName !== undefined && /[^A-Za-z0-9._@-]/.test(catalogName)
-      ? quote(selectorFlag)
-      : selectorFlag;
-  const posix = `${surface} remove --${scope} ${formatSelector(quotePosix)} -- ${quotePosix(source)}`;
-  const powershell = `${surface} remove --${scope} ${formatSelector(quotePowerShell)} -- ${quotePowerShell(source)}`;
-  return `${source} (POSIX shell: ${posix}; PowerShell: ${powershell})`;
+  const quoteFlag = projectCatalog === true && catalogName !== undefined && /[^A-Za-z0-9._@-]/.test(catalogName);
+  return separatedRemovalCommand(entry, surface, interactive, { flag, quoteFlag });
 }
 
 function hasDistinctPathModes(entries: ActiveSkillEntry[]): boolean {
@@ -2317,6 +2323,9 @@ function runActiveCommand(
     literalSpellings.set(scope, spellings);
   }
   const stored = (entry: ActiveSkillEntry): string => {
+    if (entry.source.startsWith("--") && !looksLikePath(entry.source)) {
+      return separatedRemovalCommand(entry, surface, options.allowSession);
+    }
     if (literalSpellings.get(entry.scope)?.has(entry.source)) {
       if (expandsVariables(entry.source, entry.literal === true)) {
         return storedRemovalCommand(entry, surface, options.allowSession);
