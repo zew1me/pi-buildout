@@ -11,9 +11,10 @@ Repository and directory scopes require Git 2.20 or newer; older Git is unsuppor
 `git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
 output.
 
-Adding a checkout-root catalog skill by name with `--directory` saves the selected file rather than looking up the name
-again at reload. The file still requires project trust, and a missing file does not fall back to a same-named skill.
-Existing bare-name entries are unchanged; remove and re-add them from the checkout root to pin the intended file.
+Adding an eligible catalog skill by name with `--directory` inside a checkout saves the selected file rather than
+looking up the name again at reload. Checkout-root catalog pins still require project trust. User catalog pins save a
+literal absolute file path and keep the name as the removal operand. A missing pin does not fall back to a same-named
+skill. Existing bare-name entries are unchanged; remove and re-add them from the checkout root to pin the intended file.
 
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry

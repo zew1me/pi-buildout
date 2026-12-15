@@ -114,9 +114,13 @@ export type ActiveSkillEntry = {
   literal?: true;
   projectCatalog?: true;
   catalogName?: string;
+  userCatalogPath?: string;
 };
 
-type PersistedSkillSource = string | { source: string; literal: true; projectCatalog?: true; catalogName?: string };
+type PersistedSkillSource =
+  | string
+  | { source: string; literal: true; projectCatalog?: true; catalogName?: string }
+  | { source: string; userCatalogPath: string };
 
 export type SkillCommandOptions = {
   cwd: string;
@@ -999,7 +1003,7 @@ function unresolvedSkillDiagnostic(env: SkillEnvironment, entry: ActiveSkillEntr
   return {
     type: "warning",
     message: `Active skill could not be resolved${hint ? `: ${hint}` : ""}`,
-    path: entry.source,
+    path: entry.userCatalogPath ?? entry.source,
   };
 }
 
@@ -1167,7 +1171,7 @@ export function updatePersistedSkill(
   validatedPath?: string,
 ): boolean {
   const spelling = typeof source === "string" ? source : source.source;
-  const literal = typeof source !== "string";
+  const literal = isLiteralEntry(source);
   if (action === "add") {
     const issue = scopedDriveRelativeIssue(env, scope, spelling, literal);
     if (issue) throw new Error(`Cannot persist ${spelling}: ${issue}.`);
@@ -1425,11 +1429,11 @@ function rejectDirectoryCatalogNameConflict(
   match: (entry: unknown) => PersistedMatch,
 ): void {
   if (scope !== "directory" || enabled.some((entry) => match(entry) === "same")) return;
-  if (typeof operand !== "object" && typeof storedSource === "string") {
-    const pinned = enabled.find((entry) => catalogNameOf(entry) === storedSource);
+  if (typeof operand === "string") {
+    const pinned = enabled.find((entry) => catalogNameOf(entry) === operand);
     if (pinned !== undefined) {
       throw new Error(
-        `Cannot enable catalog skill ${storedSource} for directory scope because a checkout catalog pin for ${storedSource} is already active (${sourceOf(pinned) ?? storedSource}); remove it first.`,
+        `Cannot enable catalog skill ${operand} for directory scope because a checkout catalog pin for ${operand} is already active (${sourceOf(pinned) ?? operand}); remove it first.`,
       );
     }
     return;
@@ -1694,6 +1698,13 @@ function readActiveSkillEntries(
         active.projectCatalog = true;
         const catalogName = catalogNameOf(entry);
         if (catalogName !== undefined) active.catalogName = catalogName;
+      } else if (
+        scope === "directory" &&
+        !looksLikePath(source) &&
+        isObjectRecord(entry) &&
+        typeof entry.userCatalogPath === "string"
+      ) {
+        active.userCatalogPath = entry.userCatalogPath;
       }
       entries.push(active);
     }
@@ -2367,13 +2378,18 @@ async function runCatalogCommand(
   };
 }
 
-/** What `add` writes for a resolved source: a catalog name, or a path in its {@link persistedForm}. */
+/** What `add` writes for a resolved source: a catalog name, a pin, or a path in its {@link persistedForm}. */
 function persistedAddForm(
   env: SkillEnvironment,
   source: string,
   { normalized, resolved, catalogScope }: SkillSourceResolution,
-  context: EntryContext,
+  { context: targetContext, checkoutRoot, directoryInCheckout }: MutationTarget,
 ): PersistedSkillSource {
+  const context = { ...targetContext, root: checkoutRoot ?? targetContext.root };
+  if (directoryInCheckout && catalogScope === "user" && resolved !== undefined) {
+    // Keep the name as the removal key, but don't select a new catalog winner on reload.
+    return { source, userCatalogPath: env.path.resolve(resolved) };
+  }
   if (context.scope === "directory" && catalogScope === "checkout" && resolved !== undefined) {
     // Pin the selected checkout skill rather than repeating catalog lookup from a different cwd.
     const path = persistedForm(env, source, resolved, context);
@@ -2457,10 +2473,7 @@ async function runMutationCommand(
     ? updatePersistedSkill(
         env,
         "add",
-        persistedAddForm(env, source, resolution, {
-          ...resolvedTarget.context,
-          root: resolvedTarget.checkoutRoot ?? resolvedTarget.context.root,
-        }),
+        persistedAddForm(env, source, resolution, resolvedTarget),
         scope,
         options,
         resolvedTarget,
@@ -2599,6 +2612,10 @@ export async function resolveActiveSkillPaths(
   return { paths: preferMarkdownAliasPaths(env, candidates), diagnostics: active.diagnostics };
 }
 
+function needsCatalogLookup({ source, userCatalogPath }: ActiveSkillEntry): boolean {
+  return userCatalogPath === undefined && !looksLikePath(source);
+}
+
 async function resolvePersistedSkillPaths(
   env: SkillEnvironment,
   context: ActiveSkillPathsContext,
@@ -2619,7 +2636,7 @@ async function resolvePersistedSkillPaths(
   const manager = () => (settingsManager ??= env.createSettingsManager(cwd, agentDir));
   let catalogPathsByName: Map<string, string> | undefined;
   let directoryUnavailable = false;
-  if (entries.some((entry) => !looksLikePath(entry.source))) {
+  if (entries.some(needsCatalogLookup)) {
     const catalog = await getSkillCatalog(env, { ...context, settingsManager: manager() });
     catalogPathsByName = new Map(catalog.map((skill) => [skill.name, skill.filePath]));
     // Catalog lookup can yield while the base disappears. Validate the captured key, not another checkout lookup.
@@ -2631,7 +2648,7 @@ async function resolvePersistedSkillPaths(
     (projectCatalog === true || (scope === "repo" && isCheckoutRelativeSkill(env, source, literal))) &&
     !manager().isProjectTrusted();
   const resolveEntryPathOrName = (entry: ActiveSkillEntry) =>
-    looksLikePath(entry.source) ? resolveEntryPath(entry) : catalogPathsByName?.get(entry.source);
+    needsCatalogLookup(entry) ? catalogPathsByName?.get(entry.source) : resolveEntryPath(entry);
   for (const entry of entries) {
     if (entry.scope === "directory" && directoryUnavailable) continue;
     const entryIssue = scopedDriveRelativeIssue(env, entry.scope, entry.source, entry.literal);
@@ -2712,7 +2729,16 @@ function activeEntryPathResolver(
   directoryKey: string | undefined,
   repoRoot: string | undefined,
 ): (entry: ActiveSkillEntry) => string | undefined | typeof invalidFileUrl {
-  return ({ source, scope, literal }) => {
+  return ({ source, scope, literal, userCatalogPath }) => {
+    if (userCatalogPath !== undefined) {
+      // The catalog already resolved this file. Do not reinterpret the path or fall back to the name.
+      return env.path.isAbsolute(userCatalogPath) &&
+        !scopedDriveRelativeIssue(env, scope, userCatalogPath, true) &&
+        env.fs.existsSync(userCatalogPath) &&
+        isMarkdownFileSpelling(env, userCatalogPath)
+        ? userCatalogPath
+        : undefined;
+    }
     const value = expandSavedPath(env, source, literal);
     if (value === "") return undefined;
     // A relative repository entry names a path inside its checkout. Without an observed root (a bare

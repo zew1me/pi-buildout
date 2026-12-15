@@ -418,6 +418,12 @@ directory as the skill base and as the fallback name. The overlay also retains v
 those values survive reload; no upstream loader code was copied for this change. Pi's 1.10.0 `docs/skills.md` documents
 the cwd-first project catalog order and trust checks preserved by the overlay.
 
+Pi 1.9.0 (`1a6ac0bd5f435e21e35f1f9314ac24765664820d`, MIT) resolves packages with project scope first and deduplicates
+package identities in
+[`src/core/package-manager.ts`](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/src/core/package-manager.ts).
+The overlay records the file selected from the user catalog in a checkout-wide directory activation, so a later catalog
+lookup cannot change the selection. It preserves Pi's catalog precedence and does not copy package-manager code.
+
 Pi 1.10.0 (`23b38e60d3506a7fefc2b31db65e680f4d7a8350`, MIT) admits explicitly listed manifest files in
 `src/core/package-manager.ts` before `src/core/resource-loader.ts` deduplicates them. The overlay preserves Pi's
 loadable order and applies its own Markdown alias preference to the combined CLI and persisted paths. It does not copy

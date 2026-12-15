@@ -902,7 +902,9 @@ test("directory add refuses to switch its captured target when a parent checkout
     agentDir: "/agent",
   });
   assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
-  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), { "/work": { enabled: ["alpha"] } });
+  assert.deepEqual(readStored(store, "/agent/directory-skills.json"), {
+    "/work": { enabled: [{ source: "alpha", userCatalogPath: "/pkg/alpha/SKILL.md" }] },
+  });
 
   // If the captured invocation directory disappears during catalog lookup, the lock-time check still blocks it.
   delete git["rev-parse --show-toplevel"];
@@ -5807,6 +5809,48 @@ test("checkout-keyed directory and repo adds reject subdirectory catalog names b
   assert.deepEqual(readStored(store, "/agent/directory-skills.json")[plain].enabled, ["plain-local"]);
 });
 
+test("a checkout-wide user catalog activation keeps its selected file across working directories", async () => {
+  const root = "/work/app";
+  const sub = `${root}/docs`;
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const name = "fixture";
+  const filePath = `${agentDir}/packages/fixture/SKILL.md`;
+  const { env, store } = createEnvironment({ files: { [root]: "", [sub]: "", [filePath]: "" } });
+  env.path = posix;
+  env.fs.isDirectory = (path) => path === root || path === sub;
+  withCheckouts(env, { [root]: root, [sub]: root });
+  env.resolvePackageResources = () =>
+    Promise.resolve({
+      skills: [{ enabled: true, path: filePath, metadata: { origin: "package", source: "local", scope: "user" } }],
+    });
+  env.loadSkills = ({ skillPaths }) => ({
+    skills: skillPaths.includes(filePath) && store.has(filePath) ? [{ name, description: "Fixture", filePath }] : [],
+  });
+  const added = await runSkillsCommand(env, ["add", name, "--directory"], { cwd: root, agentDir });
+  assert.equal(added.exitCode, 0, added.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, [{ source: name, userCatalogPath: filePath }]);
+  assert.equal(repositoryRelativeSkillStatus(env, sub, agentDir), "absent", "user pins do not require project trust");
+
+  // Reload and bare-name removal use the saved selection without consulting the live catalog.
+  env.loadSkillsFromDir = () => assert.fail("unexpected catalog directory lookup");
+  env.resolvePackageResources = () => assert.fail("unexpected package resolution");
+  /** @param {string} cwd */
+  const resolveFrom = (cwd) => resolveActiveSkillPaths(env, { cwd, agentDir, resolveResourcePath: (path) => path });
+  for (const cwd of [root, sub]) {
+    assert.deepEqual(await resolveFrom(cwd), { paths: [filePath], diagnostics: [] });
+  }
+
+  store.delete(filePath);
+  const missing = await resolveFrom(sub);
+  assert.deepEqual(missing.paths, []);
+  assert.match(missing.diagnostics[0]?.message ?? "", /Active skill could not be resolved/u);
+  assert.equal(missing.diagnostics[0]?.path, filePath);
+  const removed = await runSkillsCommand(env, ["remove", name, "--directory"], { cwd: sub, agentDir });
+  assert.equal(removed.exitCode, 0, removed.lines.join("\n"));
+  assert.equal(readStored(store, config)[root], undefined);
+});
+
 test("active prints exact removal selectors for fixed directory and global aliases that now share a target", async () => {
   const cwd = "/work";
   const dirConfig = "/agent/directory-skills.json";
@@ -6444,7 +6488,8 @@ test("directory catalogName matches bare-name removal without masking a conflict
   assert.equal((await runSkillsCommand(env, ["remove", "review", "--directory"], options)).exitCode, 0);
   assert.equal(readStored(store, config)[root], undefined);
   assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
-  assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+  const userPin = { source: "review", userCatalogPath: userSkill };
+  assert.deepEqual(readStored(store, config)[root].enabled, [userPin]);
   assert.deepEqual(
     (
       await resolveActiveSkillPaths(env, {
@@ -6456,12 +6501,12 @@ test("directory catalogName matches bare-name removal without masking a conflict
     [userSkill],
   );
 
-  // Conversely, when bare "review" is already active, adding a checkout pin of the same name reports a conflict.
+  // Conversely, when the user selection is active, adding a checkout pin of the same name reports a conflict.
   userCatalogHasReview = false;
   const reverseConflict = await runSkillsCommand(env, ["add", "review", "--directory"], options);
   assert.equal(reverseConflict.exitCode, 1, reverseConflict.lines.join("\n"));
   assert.match(firstLine(reverseConflict), /catalog skill review is already active/u);
-  assert.deepEqual(readStored(store, config)[root].enabled, ["review"]);
+  assert.deepEqual(readStored(store, config)[root].enabled, [userPin]);
 });
 
 test("bare-name removal preserves directory pins when a moved catalog skill was pinned twice", async () => {
