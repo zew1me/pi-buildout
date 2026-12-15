@@ -349,6 +349,10 @@ function floorNeedsEscalation(
   return tierIndex(floor.tier) > tierIndex(currentTier);
 }
 
+function floorSwitchReason(selectedTier: Tier, floorTier: Tier): "fallback" | "escalate" {
+  return tierIndex(selectedTier) < tierIndex(floorTier) ? "fallback" : "escalate";
+}
+
 function escalateUnclassifiedFloor(turn: Turn, lease: Lease): Decision | undefined {
   const { candidates } = turn.input;
   const floor = taskFloor(lease);
@@ -358,8 +362,7 @@ function escalateUnclassifiedFloor(turn: Turn, lease: Lease): Decision | undefin
   const raised = pickCandidate(candidates, floor.tier);
   if (!raised || (tierIndex(raised.tier) <= tierIndex(currentTier) && turn.currentUsable)) return undefined;
   turn.notes.push(floor.reason);
-  const reason = tierIndex(raised.tier) < tierIndex(floor.tier) ? "fallback" : "escalate";
-  return result(turn, reason, raised.tier, raised.route, false);
+  return result(turn, floorSwitchReason(raised.tier, floor.tier), raised.tier, raised.route, false);
 }
 
 /** No usable classification: keep the current route, or fall back within its tier. */
@@ -464,7 +467,8 @@ function recoverSameTaskFloor(
     const recovered = pickForArchetype(turn, target);
     if (recovered && tierIndex(recovered.tier) > tierIndex(currentTier)) {
       turn.notes.push(floor.reason);
-      return result(turn, "escalate", recovered.tier, withEffort(recovered.route, turn.desiredEffort), false);
+      const reason = floorSwitchReason(recovered.tier, floor.tier);
+      return result(turn, reason, recovered.tier, withEffort(recovered.route, turn.desiredEffort), false);
     }
   }
   if (!meetsTier(candidates, route, lease.tier) && tierIndex(desiredTier) >= tierIndex(lease.tier)) {
@@ -492,7 +496,7 @@ function decideSameTask(turn: Turn, desiredTier: Tier, incumbent: Incumbent): De
       const proposed = withEffort(picked.route, turn.desiredEffort);
       if (floor && tierIndex(floor.tier) > tierIndex(currentTier)) {
         turn.notes.push(floor.reason);
-        return result(turn, "escalate", picked.tier, proposed, false);
+        return result(turn, floorSwitchReason(picked.tier, floor.tier), picked.tier, proposed, false);
       }
       return escalateOrHold(turn, incumbent, picked, proposed, false);
     }

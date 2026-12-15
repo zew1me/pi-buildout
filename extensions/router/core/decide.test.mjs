@@ -431,6 +431,33 @@ describe("decide", () => {
     assert.equal(recovered.lease.manualFloor, "medium");
   });
 
+  for (const leaseTier of ["micro", "high"]) {
+    for (const [selectedTier, reason] of [
+      ["low", "fallback"],
+      ["medium", "escalate"],
+      ["high", "escalate"],
+    ]) {
+      it(`reports a classified ${leaseTier} lease switching to ${selectedTier} against a medium floor as ${reason}`, () => {
+        // A micro lease takes the upgrade path; a high lease serving micro takes the floor recovery path.
+        const incumbent = lease(leaseTier, { route: lease("micro").route, manualFloor: "medium", failureFloor: "low" });
+        const d = run({
+          lease: incumbent,
+          gate: { action: "classify", reason: "x" },
+          features: features("answer", "one_reply"),
+          candidates: candidates().filter((c) => c.tier === "micro" || c.tier === selectedTier),
+          context: { tokens: 400_000, cachedShare: 0.99 },
+        });
+        assert.equal(d.route.modelId, selectedTier);
+        assert.equal(d.tier, selectedTier);
+        assert.equal(d.lease.tier, leaseTier === "high" ? "high" : selectedTier);
+        assert.equal(d.lease.taskId, incumbent.taskId);
+        assert.equal(d.lease.manualFloor, "medium");
+        assert.equal(d.lease.failureFloor, "low");
+        assert.equal(d.reason, reason);
+      });
+    }
+  }
+
   it("holds a usable incumbent when an unclassified floor target is unavailable", () => {
     const incumbent = lease("medium", {
       route: { provider: "b", modelId: "medium", effort: "medium" },
