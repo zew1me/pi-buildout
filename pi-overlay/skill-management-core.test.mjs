@@ -166,11 +166,15 @@ function createEnvironment({ files = {}, git = {}, bare, catalog = [], variables
       return expanded.startsWith("/") ? expanded : `${baseDir}/${expanded.replace(/^\.\//, "")}`;
     },
     loadSkillsFromDir: () => ({ skills: [] }),
-    // Like Pi's loader given explicit paths: each existing path provides a skill named after its last component.
+    // Model a single skill per existing operand. As in Pi, SKILL.md without a name uses its parent directory.
     loadSkills: ({ skillPaths }) => ({
       skills: skillPaths
         .filter((path) => env.fs.existsSync(path))
-        .map((path) => ({ name: path.split("/").at(-1) ?? path, description: "", filePath: path })),
+        .map((path) => ({
+          name: path.endsWith("/SKILL.md") ? posix.basename(posix.dirname(path)) : posix.basename(path),
+          description: "",
+          filePath: path,
+        })),
     }),
     createSettingsManager: () => ({ isProjectTrusted: () => false }),
     resolvePackageResources: () =>
@@ -2159,6 +2163,45 @@ test("a checkout catalog pin still requires a file if its type changes after dis
   assert.equal(explicit.exitCode, 0, explicit.lines.join("\n"));
   assert.deepEqual(readStored(store, config)[root].enabled, ["existing", ".agents/skills/review.md"]);
 });
+
+for (const kind of ["user pin", "checkout pin", "plain directory name"]) {
+  test(`a directory ${kind} still provides the selected catalog name under the lock`, async () => {
+    const cwd = "/work/app";
+    const agentDir = "/agent";
+    const config = `${agentDir}/directory-skills.json`;
+    const catalogDir = kind === "user pin" ? `${agentDir}/skills` : `${cwd}/.agents/skills`;
+    const filePath = `${catalogDir}/review.md`;
+    const before = JSON.stringify({ [cwd]: { enabled: [] } });
+    const { env, store, writes } = createEnvironment({ files: { [cwd]: "", [filePath]: "", [config]: before } });
+    env.path = posix;
+    if (kind !== "plain directory name") withCheckouts(env, { [cwd]: cwd });
+    let name = "review";
+    const skill = () => ({ name, description: "A catalog skill", filePath });
+    env.loadSkillsFromDir = ({ dir }) => ({ skills: dir === catalogDir ? [skill()] : [] });
+    env.loadSkills = ({ skillPaths }) => ({ skills: skillPaths.includes(filePath) ? [skill()] : [] });
+    const lockSync = env.lockSync;
+    env.lockSync = (path, args) => {
+      const release = lockSync(path, args);
+      name = "revised";
+      return release;
+    };
+    const options = { cwd, agentDir, settingsManager: { isProjectTrusted: () => true } };
+    const add = () => runSkillsCommand(env, ["add", "review", "--directory"], options);
+
+    const renamed = await add();
+    assert.equal(renamed.exitCode, 1);
+    assert.match(firstLine(renamed), /No longer a loadable skill named review.*retry/u);
+    assert.equal(store.get(config), before);
+    assert.deepEqual(writes, []);
+
+    // Retrying with the selected name still present succeeds for the same file.
+    env.lockSync = lockSync;
+    name = "review";
+    const stable = await add();
+    assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+    assert.equal(readStored(store, config)[cwd].enabled.length, 1);
+  });
+}
 
 test("directory mutations do not fall back to a subdirectory when Git times out", async () => {
   const { env, store, writes } = createEnvironment({ files: { "/work/app": "", "/work/app/docs/skill": "" } });
@@ -5851,15 +5894,7 @@ test("checkout-keyed directory and repo adds reject subdirectory catalog names b
             ]
           : [],
     });
-  env.loadSkills = ({ skillPaths }) => ({
-    skills: skillPaths.flatMap((path) =>
-      path === projectPkgPath
-        ? [{ name: "project-pkg", description: "", filePath: projectPkgPath }]
-        : env.fs.existsSync(path)
-          ? [{ name: path.split("/").at(-1) ?? path, description: "", filePath: path }]
-          : [],
-    ),
-  });
+  withLocalSkills(env, { [projectPkgPath]: [{ name: "project-pkg", description: "", filePath: projectPkgPath }] });
   const trusted = { isProjectTrusted: () => true };
 
   // Subdirectory `.agents/skills`, `.pi/skills`, and project-scoped packages are rejected for both --directory and --repo.
@@ -6377,15 +6412,12 @@ test("directory catalog pins stay distinct from explicit path activations and re
     });
     env.path = posix;
     env.createSettingsManager = () => ({ isProjectTrusted: () => trusted });
-    env.loadSkillsFromDir = ({ dir }) =>
-      dir === `${root}/.agents/skills`
-        ? {
-            skills: [
-              { name: "review", description: "", filePath: plainFile },
-              { name: "tagged", description: "", filePath: dollarFile },
-            ],
-          }
-        : { skills: [] };
+    const tagged = { name: "tagged", description: "", filePath: dollarFile };
+    withLocalSkills(env, { [dollarFile]: [tagged] });
+    env.loadSkillsFromDir = ({ dir }) => ({
+      skills:
+        dir === `${root}/.agents/skills` ? [{ name: "review", description: "", filePath: plainFile }, tagged] : [],
+    });
     return { env, store };
   };
   const options = { cwd: root, agentDir: "/agent" };
@@ -6750,7 +6782,7 @@ test("exact catalog pin removal includes catalogName and rejects ambiguous path-
   const config = "/agent/directory-skills.json";
   for (const relativeSkillPath of [".agents/skills/$team/SKILL.md", ".agents/skills/shared/SKILL.md"]) {
     const skillFile = `${root}/${relativeSkillPath}`;
-    let skillName = "alpha";
+    const skill = { name: "alpha", description: "", filePath: skillFile };
     const { env, store } = createEnvironment({
       files: { [root]: "", [skillFile]: "" },
       git: { "rev-parse --show-toplevel": root, "remote get-url origin": "https://github.com/team/app.git" },
@@ -6758,15 +6790,13 @@ test("exact catalog pin removal includes catalogName and rejects ambiguous path-
     env.path = posix;
     env.fs.isDirectory = (path) => path === root;
     env.createSettingsManager = () => ({ isProjectTrusted: () => true });
-    env.loadSkillsFromDir = ({ dir }) =>
-      dir === `${root}/.agents/skills`
-        ? { skills: [{ name: skillName, description: "", filePath: skillFile }] }
-        : { skills: [] };
+    env.loadSkillsFromDir = ({ dir }) => ({ skills: dir === `${root}/.agents/skills` ? [skill] : [] });
+    withLocalSkills(env, { [skillFile]: [skill] });
     const options = { cwd: root, agentDir: "/agent" };
 
     // Add the same checkout file twice under different frontmatter names.
     assert.equal((await runSkillsCommand(env, ["add", "alpha", "--directory"], options)).exitCode, 0);
-    skillName = "beta";
+    skill.name = "beta";
     assert.equal((await runSkillsCommand(env, ["add", "beta", "--directory"], options)).exitCode, 0);
     const alphaPin = { source: relativeSkillPath, literal: true, projectCatalog: true, catalogName: "alpha" };
     const betaPin = { source: relativeSkillPath, literal: true, projectCatalog: true, catalogName: "beta" };

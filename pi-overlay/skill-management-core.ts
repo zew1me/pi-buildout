@@ -1015,8 +1015,13 @@ function unresolvedSkillDiagnostic(env: SkillEnvironment, entry: ActiveSkillEntr
   };
 }
 
-/** True when `path` exists and Pi's own loader finds at least one skill in it. */
-function containsSkills(env: SkillEnvironment, path: string, options: { cwd: string; agentDir: string }): boolean {
+/** True when Pi's own loader finds the expected name, or any skill if no name was selected. */
+function containsSkills(
+  env: SkillEnvironment,
+  path: string,
+  options: { cwd: string; agentDir: string },
+  expectedName?: string,
+): boolean {
   if (!env.fs.existsSync(path)) return false;
   const { skills } = env.loadSkills({
     cwd: options.cwd,
@@ -1024,7 +1029,7 @@ function containsSkills(env: SkillEnvironment, path: string, options: { cwd: str
     skillPaths: [path],
     includeDefaults: false,
   });
-  return skills.length > 0;
+  return expectedName === undefined ? skills.length > 0 : skills.some(({ name }) => name === expectedName);
 }
 
 /**
@@ -1193,6 +1198,7 @@ function directoryAddRecheck(
         ? undefined
         : persistedCanonicalPath(env, userCatalogPath, false);
   const requireMarkdownFile = needsMarkdownSpelling || isProjectCatalogEntry(source) || userCatalogPath !== undefined;
+  const expectedName = catalogNameOf(source) ?? (typeof identity === "string" ? identity : undefined);
 
   return () => {
     const previous = resolvedTarget.location.key;
@@ -1214,8 +1220,9 @@ function directoryAddRecheck(
     if (requireMarkdownFile && !isMarkdownFile(env, path)) {
       throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
     }
-    if (!containsSkills(env, path, options)) {
-      throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
+    if (!containsSkills(env, path, options, expectedName)) {
+      const skill = expectedName === undefined ? "a loadable skill" : `a loadable skill named ${expectedName}`;
+      throw new Error(`No longer ${skill} at ${path}; retry the command.`);
     }
   };
 }
