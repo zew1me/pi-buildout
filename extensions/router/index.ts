@@ -105,6 +105,20 @@ function lastUser(messages: readonly SynopsisMessage[]): { index: number; text: 
   return { index: messages.length, text: "", image: false };
 }
 
+// Limit history-based vision to explicit references so unrelated tasks can use text-only routes.
+const EARLIER_IMAGE_REFERENCES = [
+  /\b(?:that|this|the(?: (?:earlier|previous|first|last))?)\s+(?:image|photo|picture|screenshot)s?\b/i,
+  /\b(?:image|photo|picture|screenshot)s?\s+(?:above|from earlier|(?:i|you) (?:sent|shared|uploaded))\b/i,
+];
+
+function needsVision(messages: readonly SynopsisMessage[], user = lastUser(messages)): boolean {
+  return (
+    user.image ||
+    (EARLIER_IMAGE_REFERENCES.some((pattern) => pattern.test(user.text)) &&
+      messages.slice(0, user.index).some((message) => message.role === "user" && hasImage(message.content)))
+  );
+}
+
 /** Latest router state Pi stored on the branch (mirrors Pi's `getVirtualModelState`). */
 function storedRouterState(branch: readonly { type: string; customType?: string; data?: unknown }[]): unknown {
   for (let index = branch.length - 1; index >= 0; index--) {
@@ -571,7 +585,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
       if (!features && !lease) features = rulesFeatures(user.text);
     }
 
-    const candidates = candidatesFor(ctx, user.image);
+    const candidates = candidatesFor(ctx, needsVision(messages, user));
     const decision = decide({
       config: config,
       now: now(),
@@ -688,7 +702,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     }
     recordFailure(failedRoute, errorMessage, failed.message.timestamp, ctx);
     if (mode() !== "active") return { model: failed.model, thinkingLevel: failed.thinkingLevel ?? "medium" };
-    const needsImage = lastUser(request.messages).image;
+    const needsImage = needsVision(request.messages);
     const archetype = state.lease?.archetype;
     const policy = archetype && archetype !== "baseline" ? config.archetypes[archetype] : undefined;
     const inBand = policy?.tier === state.lease?.tier;

@@ -1133,6 +1133,43 @@ describe("router extension", () => {
     assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
   });
 
+  for (const [text, retained, vision] of /** @type {const} */ ([
+    ["What color was the label in that image?", true, true],
+    ["What color was the label in the image?", true, true],
+    ["What color was the label in that image?", false, false],
+    ["What color was the label in the image?", false, false],
+    ["new task: add a retry flag", true, false],
+  ])) {
+    it(`routes and retries ${JSON.stringify(text)} ${retained ? "with" : "without"} image history`, async () => {
+      const h = harness({
+        answers: IMPLEMENT,
+        config: { mode: "active", costExponent: 0 },
+        catalog: CATALOG.map((entry) => (entry.provider === "opencode-go" ? { ...entry, input: ["text"] } : entry)),
+      });
+      await h.fire("session_start", { reason: "startup" });
+      const history = [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "AA==" }] }];
+      const messages = [...(retained ? history : []), ...h.user(text)];
+      const initial = await h.route({ reason: "user", messages });
+      // Use the same failed vision route in every case so retry filtering is tested independently.
+      const visual = await h.route({ reason: "user", messages: history });
+      const retry = await h.route({
+        reason: "retry",
+        state: visual.state,
+        messages,
+        failed: {
+          model: visual.model,
+          thinkingLevel: visual.thinkingLevel,
+          message: { errorMessage: "gateway timeout", timestamp: 1 },
+        },
+      });
+      assert.notEqual(retry.model.id, visual.model.id);
+      assert.deepEqual(
+        { initial: initial.model.input.includes("image"), retry: retry.model.input.includes("image") },
+        { initial: vision, retry: vision },
+      );
+    });
+  }
+
   it("reuses the classification started by the input hook", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
