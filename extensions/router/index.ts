@@ -107,7 +107,7 @@ function lastUser(messages: readonly SynopsisMessage[]): { index: number; text: 
 
 // Limit history-based vision to explicit references so unrelated tasks can use text-only routes.
 const EARLIER_IMAGE_REFERENCES = [
-  /\b(?:that|this|the (?:earlier|previous|first|last))\s+(?:image|photo|picture|screenshot)s?\b/i,
+  /\b(?:that|this|the(?: (?:earlier|previous|first|last))?)\s+(?:image|photo|picture|screenshot)s?\b/i,
   /\b(?:image|photo|picture|screenshot)s?\s+(?:above|from earlier|(?:i|you) (?:sent|shared|uploaded))\b/i,
 ];
 
