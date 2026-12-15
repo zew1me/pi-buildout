@@ -98,10 +98,10 @@ index 4764559..dccb1ad 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..02283c1
+index 0000000..6bb4fe9
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2350 @@
+@@ -0,0 +1,2384 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -842,8 +842,8 @@ index 0000000..02283c1
 +        path: entry.userCatalogPath ?? entry.source,
 +    };
 +}
-+/** True when `path` exists and Pi's own loader finds at least one skill in it. */
-+function containsSkills(env, path, options) {
++/** True when Pi's own loader finds the expected name, or any skill if no name was selected. */
++function containsSkills(env, path, options, expectedName) {
 +    if (!env.fs.existsSync(path))
 +        return false;
 +    const { skills } = env.loadSkills({
@@ -852,7 +852,7 @@ index 0000000..02283c1
 +        skillPaths: [path],
 +        includeDefaults: false,
 +    });
-+    return skills.length > 0;
++    return expectedName === undefined ? skills.length > 0 : skills.some(({ name }) => name === expectedName);
 +}
 +/**
 + * Normalizes an entry already persisted in a configuration file, for comparison.
@@ -925,6 +925,10 @@ index 0000000..02283c1
 +function isMarkdownFileSpelling(env, path) {
 +    return path.endsWith(".md") && !env.fs.isDirectory(path);
 +}
++/** Use Pi's explicit-file rule for pins, which must never be interpreted as directories. */
++function isMarkdownFile(env, path) {
++    return path.endsWith(".md") && env.fs.isFile(path);
++}
 +function canonicalSkillPath(env, path) {
 +    return env.fs.existsSync(path) ? env.fs.realpathSync(path) : path;
 +}
@@ -964,6 +968,16 @@ index 0000000..02283c1
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: undefined } };
 +}
++/** Resolve the saved spelling again: a matched alias can change during the locked checkout probe. */
++function recheckRetainedDirectoryPath(env, entry, context, selected) {
++    const source = sourceOf(entry);
++    const spelling = persistedSpelling(env, source, context, "dedupe", isLiteralEntry(entry));
++    if (typeof spelling !== "object" ||
++        (spelling.path !== selected.path && persistedCanonicalPath(env, spelling.path, false) !== selected.canonical)) {
++        throw new Error(`Stored skill path changed while adding ${source ?? selected.path}; retry the command.`);
++    }
++    return spelling.path;
++}
 +function directoryAddRecheck(env, source, identity, needsMarkdownSpelling, resolvedTarget, options, validatedPath) {
 +    const userCatalogPath = userCatalogPathOf(source);
 +    const pinnedPath = typeof identity === "object" ? identity.path : userCatalogPath;
@@ -973,8 +987,9 @@ index 0000000..02283c1
 +        : userCatalogPath === undefined
 +            ? undefined
 +            : persistedCanonicalPath(env, userCatalogPath, false);
-+    const requireMarkdownFile = needsMarkdownSpelling || userCatalogPath !== undefined;
-+    return () => {
++    const requireMarkdownFile = needsMarkdownSpelling || isProjectCatalogEntry(source) || userCatalogPath !== undefined;
++    const expectedName = catalogNameOf(source) ?? (typeof identity === "string" ? identity : undefined);
++    return (retained) => {
 +        const previous = resolvedTarget.location.key;
 +        const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
 +        if (resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
@@ -987,11 +1002,15 @@ index 0000000..02283c1
 +            (pinnedCanonical !== validatedCanonical || persistedCanonicalPath(env, path, false) !== validatedCanonical)) {
 +            throw new Error(`Skill path changed while adding ${path}; retry the command.`);
 +        }
-+        if (requireMarkdownFile && !isMarkdownFileSpelling(env, path)) {
-+            throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
++        const savedPath = typeof identity === "object"
++            ? recheckRetainedDirectoryPath(env, retained, resolvedTarget.context, identity)
++            : path;
++        if (requireMarkdownFile && !isMarkdownFile(env, savedPath)) {
++            throw new Error(`No longer a Markdown file at ${savedPath}; retry the command.`);
 +        }
-+        if (!containsSkills(env, path, options)) {
-+            throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
++        if (!containsSkills(env, savedPath, options, expectedName)) {
++            const skill = expectedName === undefined ? "a loadable skill" : `a loadable skill named ${expectedName}`;
++            throw new Error(`No longer ${skill} at ${savedPath}; retry the command.`);
 +        }
 +    };
 +}
@@ -1036,17 +1055,22 @@ index 0000000..02283c1
 +    });
 +}
 +function addPersistedEntry(enabled, source, match, needsMarkdownSpelling) {
-+    if (!needsMarkdownSpelling)
-+        return enabled.some((entry) => match(entry) === "same") ? enabled : [...enabled, source];
++    if (!needsMarkdownSpelling) {
++        const entry = enabled.find((candidate) => match(candidate) === "same");
++        return entry === undefined ? { enabled: [...enabled, source], entry: source } : { enabled, entry };
++    }
 +    // Pi merges paths by canonical identity before loading. Replace an older, unusable spelling in place
 +    // rather than appending an alias that the older entry could shadow.
 +    const matches = enabled.map(match);
-+    const same = matches.includes("same");
-+    const replace = same ? -1 : matches.indexOf("non-markdown");
++    const same = matches.indexOf("same");
++    const replace = same === -1 ? matches.indexOf("non-markdown") : -1;
 +    if (replace !== -1)
 +        enabled[replace] = source;
 +    const retained = enabled.filter((_, index) => matches[index] !== "non-markdown" || index === replace);
-+    return same || replace !== -1 ? retained : [...retained, source];
++    return {
++        enabled: same !== -1 || replace !== -1 ? retained : [...retained, source],
++        entry: same === -1 ? source : enabled[same],
++    };
 +}
 +const directoryCatalogPathCollisionMessage = (source) => `${source} matches both a directory catalog skill and an explicit path. Use an exact stored selector from skills active.`;
 +const multipleDirectoryCatalogPinsMessage = (source) => `${source} matches multiple directory catalog pins. Use an exact stored selector from skills active.`;
@@ -1315,9 +1339,12 @@ index 0000000..02283c1
 +        const existing = location.key === undefined ? config : config[location.key];
 +        const target = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
 +        const enabled = enabledEntries(target);
++        let addedEntry;
 +        if (action === "add") {
 +            rejectDirectoryCatalogNameConflict(scope, enabled, storedSource, operand, match);
-+            target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
++            const added = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
++            target.enabled = added.enabled;
++            addedEntry = added.entry;
 +        }
 +        else {
 +            const retained = withoutMatches(enabled);
@@ -1341,7 +1368,7 @@ index 0000000..02283c1
 +            !directoryBaseAvailable(env, { key: location.key, resolved: true })) {
 +            throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
 +        }
-+        recheckDirectoryAdd?.();
++        recheckDirectoryAdd?.(addedEntry);
 +        writeJson(env, path, config);
 +        return true;
 +    });
@@ -1700,26 +1727,29 @@ index 0000000..02283c1
 +function quotePowerShell(value) {
 +    return `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
 +}
-+function storedRemovalCommand({ catalogName, literal, projectCatalog, scope, source }, surface, interactive) {
-+    const hasInteractiveCatalogWhitespace = projectCatalog === true && catalogName !== undefined && /\s/.test(catalogName);
-+    if (interactive && (source.trim() !== source || /[\r\n]/.test(source) || hasInteractiveCatalogWhitespace)) {
++function separatedRemovalCommand({ scope, source }, surface, interactive, selector) {
++    const flag = selector?.flag;
++    if (interactive && (source.trim() !== source || /[\r\n]/.test(source) || (flag !== undefined && /\s/.test(flag)))) {
 +        return `${JSON.stringify(source)} (exact spelling; remove from the CLI)`;
 +    }
-+    const selectorFlag = projectCatalog
++    const command = (operand, selectorFlag = flag) => `${surface} remove --${scope}${selectorFlag === undefined ? "" : ` ${selectorFlag}`} -- ${operand}`;
++    if (interactive || (selector === undefined && /^[A-Za-z0-9._@-]+$/.test(source))) {
++        return `${source} (remove with: ${command(source)})`;
++    }
++    const shell = (quote) => command(quote(source), selector?.quoteFlag ? quote(selector.flag) : flag);
++    return `${source} (POSIX shell: ${shell(quotePosix)}; PowerShell: ${shell(quotePowerShell)})`;
++}
++function storedRemovalCommand(entry, surface, interactive) {
++    const { catalogName, literal, projectCatalog } = entry;
++    const flag = projectCatalog
 +        ? catalogName !== undefined
 +            ? `--stored-catalog=${catalogName}`
 +            : "--stored-catalog"
 +        : literal
 +            ? "--stored-literal"
 +            : "--stored-expanding";
-+    if (interactive)
-+        return `${source} (remove with: ${surface} remove --${scope} ${selectorFlag} -- ${source})`;
-+    const formatSelector = (quote) => projectCatalog && catalogName !== undefined && /[^A-Za-z0-9._@-]/.test(catalogName)
-+        ? quote(selectorFlag)
-+        : selectorFlag;
-+    const posix = `${surface} remove --${scope} ${formatSelector(quotePosix)} -- ${quotePosix(source)}`;
-+    const powershell = `${surface} remove --${scope} ${formatSelector(quotePowerShell)} -- ${quotePowerShell(source)}`;
-+    return `${source} (POSIX shell: ${posix}; PowerShell: ${powershell})`;
++    const quoteFlag = projectCatalog === true && catalogName !== undefined && /[^A-Za-z0-9._@-]/.test(catalogName);
++    return separatedRemovalCommand(entry, surface, interactive, { flag, quoteFlag });
 +}
 +function hasDistinctPathModes(entries) {
 +    const literal = new Set(entries.map((entry) => entry.literal === true));
@@ -1849,6 +1879,9 @@ index 0000000..02283c1
 +        literalSpellings.set(scope, spellings);
 +    }
 +    const stored = (entry) => {
++        if (entry.source.startsWith("--") && !looksLikePath(entry.source)) {
++            return separatedRemovalCommand(entry, surface, options.allowSession);
++        }
 +        if (literalSpellings.get(entry.scope)?.has(entry.source)) {
 +            if (expandsVariables(entry.source, entry.literal === true)) {
 +                return storedRemovalCommand(entry, surface, options.allowSession);
@@ -2125,8 +2158,8 @@ index 0000000..02283c1
 +    ];
 +    return { paths: preferMarkdownAliasPaths(env, candidates), diagnostics: active.diagnostics };
 +}
-+function needsCatalogLookup({ source, userCatalogPath }) {
-+    return userCatalogPath === undefined && !looksLikePath(source);
++function needsCatalogLookup({ source, projectCatalog, userCatalogPath }) {
++    return projectCatalog !== true && userCatalogPath === undefined && !looksLikePath(source);
 +}
 +async function resolvePersistedSkillPaths(env, context) {
 +    const { cwd, agentDir } = context;
@@ -2219,13 +2252,12 @@ index 0000000..02283c1
 +    return value !== "" && !isAnchoredPath(env, value);
 +}
 +function activeEntryPathResolver(env, { resolveResourcePath }, directoryKey, repoRoot) {
-+    return ({ source, scope, literal, userCatalogPath }) => {
++    return ({ source, scope, literal, projectCatalog, userCatalogPath }) => {
 +        if (userCatalogPath !== undefined) {
 +            // The catalog already resolved this file. Do not reinterpret the path or fall back to the name.
 +            return env.path.isAbsolute(userCatalogPath) &&
 +                !scopedDriveRelativeIssue(env, scope, userCatalogPath, true) &&
-+                env.fs.existsSync(userCatalogPath) &&
-+                isMarkdownFileSpelling(env, userCatalogPath)
++                isMarkdownFile(env, userCatalogPath)
 +                ? userCatalogPath
 +                : undefined;
 +        }
@@ -2238,7 +2270,9 @@ index 0000000..02283c1
 +            return undefined;
 +        const base = scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
 +        const path = resolveAtSkillBase(env, value, base, (input) => resolvePathWithUrlCheck(input, resolveResourcePath));
-+        return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
++        if (path === invalidFileUrl)
++            return path;
++        return (projectCatalog ? isMarkdownFile(env, path) : env.fs.existsSync(path)) ? path : undefined;
 +    };
 +}
 +/**
@@ -2455,10 +2489,10 @@ index 0000000..02283c1
 \ No newline at end of file
 diff --git a/dist/core/skill-management.js b/dist/core/skill-management.js
 new file mode 100644
-index 0000000..d8c3be1
+index 0000000..3a644d7
 --- /dev/null
 +++ b/dist/core/skill-management.js
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,189 @@
 +/**
 + * Pi-facing entry point for opt-in skill management.
 + *
@@ -2504,6 +2538,14 @@ index 0000000..d8c3be1
 +        isDirectory: (path) => {
 +            try {
 +                return statSync(path).isDirectory();
++            }
++            catch {
++                return false;
++            }
++        },
++        isFile: (path) => {
++            try {
++                return statSync(path).isFile();
 +            }
 +            catch {
 +                return false;
