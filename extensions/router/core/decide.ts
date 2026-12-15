@@ -358,16 +358,17 @@ function escalateUnclassifiedFloor(turn: Turn, lease: Lease): Decision | undefin
   const raised = pickCandidate(candidates, floor.tier);
   if (!raised || (tierIndex(raised.tier) <= tierIndex(currentTier) && turn.currentUsable)) return undefined;
   turn.notes.push(floor.reason);
-  return result(turn, "escalate", raised.tier, raised.route, false);
+  const reason = tierIndex(raised.tier) < tierIndex(floor.tier) ? "fallback" : "escalate";
+  return result(turn, reason, raised.tier, raised.route, false);
 }
 
 /** No usable classification: keep the current route, or fall back within its tier. */
 function decideWithoutFeatures(turn: Turn, newTask: boolean): Decision {
   const { lease, candidates, config } = turn.input;
-  // A task floor above the served route escalates the same task even without features.
+  // A task floor can change the route on a continuation even without features.
   if (lease && !newTask) {
-    const escalated = escalateUnclassifiedFloor(turn, lease);
-    if (escalated) return escalated;
+    const floorDecision = escalateUnclassifiedFloor(turn, lease);
+    if (floorDecision) return floorDecision;
   }
   if (lease && turn.current && turn.currentUsable) {
     // A hold is not a decisive lower decision, so it breaks any downgrade streak.

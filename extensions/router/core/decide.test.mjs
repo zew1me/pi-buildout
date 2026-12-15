@@ -409,6 +409,28 @@ describe("decide", () => {
     assert.equal(fresh.lease.manualFloor, undefined);
   });
 
+  it("reports a lower-tier route as fallback and retains the manual floor for recovery", () => {
+    const incumbent = lease("low", { manualFloor: "medium" });
+    const gate = { action: "continue", reason: "x" };
+    const fallback = run({
+      lease: incumbent,
+      gate,
+      candidates: candidates().filter((c) => c.tier === "micro"),
+    });
+    assert.equal(fallback.reason, "fallback");
+    assert.equal(fallback.tier, "micro");
+    assert.equal(fallback.route.modelId, "micro");
+    assert.equal(fallback.lease.tier, "low");
+    assert.equal(fallback.lease.taskId, incumbent.taskId);
+    assert.equal(fallback.lease.manualFloor, "medium");
+
+    const recovered = run({ lease: fallback.lease, gate });
+    assert.equal(recovered.reason, "escalate");
+    assert.equal(recovered.tier, "medium");
+    assert.equal(recovered.lease.taskId, incumbent.taskId);
+    assert.equal(recovered.lease.manualFloor, "medium");
+  });
+
   it("holds a usable incumbent when an unclassified floor target is unavailable", () => {
     const incumbent = lease("medium", {
       route: { provider: "b", modelId: "medium", effort: "medium" },
