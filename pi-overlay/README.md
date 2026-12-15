@@ -13,8 +13,9 @@ output.
 
 Adding an eligible catalog skill by name with `--directory` inside a checkout saves the selected file rather than
 looking up the name again at reload. Checkout-root catalog pins still require project trust. User catalog pins save a
-literal absolute file path and keep the name as the removal operand. A missing pin does not fall back to a same-named
-skill. Existing bare-name entries are unchanged; remove and re-add them from the checkout root to pin the intended file.
+literal absolute file path and keep the name as the removal operand. Reload skips a pin if its saved path is no longer a
+Markdown file, without falling back to a same-named skill. Existing bare-name entries are unchanged; remove and re-add
+them from the checkout root to pin the intended file.
 
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry

@@ -803,6 +803,42 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
       assert.ok(!warningLoader.getSkills().diagnostics.some((diagnostic) => diagnostic.path === url));
     }
 
+    // A checkout catalog pin is for one file, not whatever a directory at that path may later contain.
+    const pinSource = ".agents/skills/checkout-review.md";
+    const pinnedFile = join(await realpath(featureWorktree), pinSource);
+    await writeFile(pinnedFile, "---\nname: checkout-review\ndescription: Reviews a checkout.\n---\n");
+    const pinOptions = {
+      cwd: featureWorktree,
+      agentDir: worktreeAgentDir,
+      settingsManager: SettingsManager.create(featureWorktree, worktreeAgentDir, { projectTrusted: true }),
+    };
+    const pinAdd = await runSkillsCommand(["add", "checkout-review", "--directory"], pinOptions);
+    assert.equal(pinAdd.exitCode, 0, pinAdd.lines.join("\n"));
+    const pinLoader = await reloadDirectory(featureWorktree, { settingsManager: pinOptions.settingsManager });
+    assert.deepEqual(
+      pinLoader.getSkills().skills.map(({ filePath }) => filePath),
+      [pinnedFile],
+    );
+
+    await rm(pinnedFile);
+    await writeSkill(pinnedFile, "updated-review", "a directory skill fixture");
+    await pinLoader.reload();
+    assert.deepEqual(pinLoader.getSkills().skills, []);
+    assert.ok(
+      pinLoader
+        .getSkills()
+        .diagnostics.some(
+          ({ path, message }) => path === pinSource && message.includes("Active skill could not be resolved"),
+        ),
+    );
+    const explicit = await runSkillsCommand(["add", `./${pinSource}`, "--directory"], pinOptions);
+    assert.equal(explicit.exitCode, 0, explicit.lines.join("\n"));
+    await pinLoader.reload();
+    assert.deepEqual(
+      pinLoader.getSkills().skills.map(({ name }) => name),
+      ["updated-review"],
+    );
+
     const worktreeGlobalConfig = join(worktreeAgentDir, "skills.json");
     await writeFile(worktreeGlobalConfig, JSON.stringify({ enabled: [plainSkill] }));
     assert.deepEqual(

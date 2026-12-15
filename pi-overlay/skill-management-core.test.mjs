@@ -6536,6 +6536,40 @@ test("directory catalog pins stay distinct from explicit path activations and re
   }
 });
 
+test("reload skips a checkout catalog pin that now names a directory but keeps explicit directory entries", async () => {
+  const cwd = "/work";
+  const agentDir = "/agent";
+  const source = ".agents/skills/review.md";
+  const filePath = `${cwd}/${source}`;
+  const config = `${agentDir}/directory-skills.json`;
+  const pin = { source, literal: true, projectCatalog: true, catalogName: "review" };
+  const { env, store } = createEnvironment({
+    files: { [cwd]: "", [filePath]: "", [config]: JSON.stringify({ [cwd]: { enabled: [pin] } }) },
+    git: { "rev-parse --show-toplevel": cwd },
+  });
+  env.path = posix;
+  let isDirectory = false;
+  env.fs.isDirectory = (path) => path === cwd || (path === filePath && isDirectory);
+  env.resolvePackageResources = () => assert.fail("a saved pin should not look up a catalog winner");
+  const reload = () =>
+    resolveActiveSkillPaths(env, {
+      cwd,
+      agentDir,
+      resolveResourcePath: (path) => path,
+      settingsManager: { isProjectTrusted: () => true },
+    });
+
+  assert.deepEqual(await reload(), { paths: [filePath], diagnostics: [] });
+  isDirectory = true;
+  const changed = await reload();
+  assert.deepEqual(changed.paths, []);
+  assert.equal(changed.diagnostics[0]?.path, source);
+  assert.match(changed.diagnostics[0]?.message ?? "", /Active skill could not be resolved/u);
+
+  store.set(config, JSON.stringify({ [cwd]: { enabled: [pin, source] } }));
+  assert.deepEqual(await reload(), { paths: [filePath], diagnostics: changed.diagnostics });
+});
+
 test("pinned directory catalog skills remain removable by activation name without touching same-named paths or resolving the catalog", async () => {
   const root = "/work";
   const sub = `${root}/nested`;

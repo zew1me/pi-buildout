@@ -2682,8 +2682,8 @@ export async function resolveActiveSkillPaths(
   return { paths: preferMarkdownAliasPaths(env, candidates), diagnostics: active.diagnostics };
 }
 
-function needsCatalogLookup({ source, userCatalogPath }: ActiveSkillEntry): boolean {
-  return userCatalogPath === undefined && !looksLikePath(source);
+function needsCatalogLookup({ source, projectCatalog, userCatalogPath }: ActiveSkillEntry): boolean {
+  return projectCatalog !== true && userCatalogPath === undefined && !looksLikePath(source);
 }
 
 async function resolvePersistedSkillPaths(
@@ -2799,13 +2799,12 @@ function activeEntryPathResolver(
   directoryKey: string | undefined,
   repoRoot: string | undefined,
 ): (entry: ActiveSkillEntry) => string | undefined | typeof invalidFileUrl {
-  return ({ source, scope, literal, userCatalogPath }) => {
+  return ({ source, scope, literal, projectCatalog, userCatalogPath }) => {
     if (userCatalogPath !== undefined) {
       // The catalog already resolved this file. Do not reinterpret the path or fall back to the name.
       return env.path.isAbsolute(userCatalogPath) &&
         !scopedDriveRelativeIssue(env, scope, userCatalogPath, true) &&
-        env.fs.existsSync(userCatalogPath) &&
-        isMarkdownFileSpelling(env, userCatalogPath)
+        isMarkdownFile(env, userCatalogPath)
         ? userCatalogPath
         : undefined;
     }
@@ -2816,7 +2815,8 @@ function activeEntryPathResolver(
     if (scope === "repo" && repoRoot === undefined && !isAnchoredPath(env, value)) return undefined;
     const base = scope === "directory" ? directoryKey : scope === "repo" ? repoRoot : undefined;
     const path = resolveAtSkillBase(env, value, base, (input) => resolvePathWithUrlCheck(input, resolveResourcePath));
-    return path === invalidFileUrl || env.fs.existsSync(path) ? path : undefined;
+    if (path === invalidFileUrl) return path;
+    return (projectCatalog ? isMarkdownFile(env, path) : env.fs.existsSync(path)) ? path : undefined;
   };
 }
 
