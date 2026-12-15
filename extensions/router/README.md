@@ -148,11 +148,52 @@ failure silently falls back to the local ledger. It does not need an API key; it
 - A fresh sample supersedes configured `openai-codex` budgets and the local request estimate; response-header
   observations and cooldowns still apply. `/route status` shows `ChatGPT/Codex subscription (undocumented API)`.
 
+### Claude Code and Antigravity meters
+
+Both are on by default and need no setup or login. Like the Go and Codex meters, a fresh reading supersedes the local
+request estimate for that provider's models, a used-up window takes its routes out of the running until the reading
+expires, and a reading can lift or extend a group hold. Both appear in `/route status` while fresh and live in memory
+only.
+
+- **Claude (`claude-bridge`), read passively.** Claude Code reports plan usage as rate-limit events, and
+  `pi-claude-bridge` hands them to Pi as `anthropic-ratelimit-unified-*` headers on its responses. The router reads
+  those headers and sends nothing itself: no polling, no credentials, no Anthropic API or admin key. The fraction is the
+  highest plan window the event reports (5-hour, weekly, per-model weekly). Extra Usage ("overage") is ignored, and a
+  `rejected` status counts as fully used. A reading holds until its window resets or ten minutes pass without another; a
+  rejection whose window has already reset is ignored. It can understate a window the event did not mention. The bridge
+  answers HTTP 200 even for a rejected plan (it can serve it from Extra Usage), so the router reads the headers, not the
+  status, to decide whether quota is available. Set `"claudeBridgeUsage": false` to turn the meter off.
+- **Antigravity, polled from the CLI.** After a prompt, at most once per `antigravityUsagePollMs` (default `60000`,
+  minimum `10000`, `0` to disable), and only while an Antigravity bridge route is selected or routable, the router runs
+  `agy usage --output-format json` in the background with a hard timeout and output cap. It needs agy 1.5.22 or later,
+  never falls back to `-p /usage` (older agy versions bill that as a model turn), and never reads or copies agy's login.
+  `AGY_BIN` selects the binary to run, as it does for the bridge, and `PI_ROUTER_ANTIGRAVITY_USAGE=0` disables the poll
+  for that process. Gemini and Claude/GPT models draw on separate pools, so each model follows its own pool's reading.
+  The group's hold follows only the pools of the Antigravity models the router can send to (Gemini, by default): a
+  reading lifts it when one of those pools has room, and extends it only when all of them are used up.
+
+Antigravity caveats:
+
+- `agy usage` carries no account id, so the reading is for the login the host `agy` is signed in with. That is the
+  bridge's account unless `agy` is pointed at another login; if it is, disable the poll. The command is unavailable when
+  agy is signed in with a Gemini API key.
+- Google's [FAQ](https://antigravity.google/docs/faq) (revised 2026-12-01) permits running the unmodified CLI, including
+  headless and as a tool from another harness, and forbids using Antigravity OAuth tokens in third-party software; the
+  router only runs the CLI. `agy usage` is
+  [documented for scripts](https://antigravity.google/docs/cli/commands/usage/). Forum answers from November 2026, which
+  predate that revision, called wrapping `agy -p` or polling loops unsupported, and nothing published addresses periodic
+  read-only checks. The poll is at most one short command per `antigravityUsagePollMs` (one a minute by default; a
+  shorter interval means more often), and only while you are prompting. Turn it off if that is more risk than you want.
+
+The ledger still counts bridge replies as Pi receives them. It does not count separate CLI or tool calls as router
+requests, and the Antigravity bridge's token totals may be estimates rather than billing data.
+
 When the native meter is unavailable, the router uses its local ledger (`~/.pi/agent/router/quota/`): requests per model
 and quota group over rolling 5-hour, weekly, and monthly windows. Configure per-group budgets and per-model request
-weights to turn the ledger into a usage fraction. A fresh native Go or Codex meter is authoritative and supersedes those
-local request/budget estimates, so the configured budgets apply only while the native sample is unavailable or stale.
-Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native meter is available.
+weights to turn the ledger into a usage fraction. A fresh native Go, Codex, Claude or Antigravity meter is authoritative
+and supersedes those local request/budget estimates, so the configured budgets apply only while the native sample is
+unavailable or stale. Fresh provider `x-ratelimit-*` observations and explicit cooldowns still apply even when a native
+meter is available.
 
 The ledger counts every response a Pi process with this extension receives, whichever model is selected, because
 subscription quotas don't care whether `router/auto` chose the model. Only `router/auto` turns apply routing side
@@ -213,7 +254,8 @@ again.
 - OpenCode: set `OPENCODE_API_KEY`, or log in to **both** `opencode` and `opencode-go`. The same key serves OpenCode Go
   models and the free Jev classifier, which Pi lists under the `opencode` provider.
 - `claude-bridge` and `antigravity`: are provided by their own Pi extensions; without credentials their routes are
-  skipped.
+  skipped. Their usage meters need no credentials of their own (see
+  [Claude Code and Antigravity meters](#claude-code-and-antigravity-meters)).
 - `github-copilot`: `/login` with GitHub Copilot (`mai-code-2-flash` only).
 - `OPENAI_API_KEY` (optional): enables the OpenAI Decisions classifier.
 
@@ -279,7 +321,7 @@ table has no copy of these scores in the tests: they check invariants (every pro
 route has a cost weight, no stale weights, efforts are supported, higher efforts never score lower).
 
 `claude-bridge`, `antigravity` and `github-copilot` have default quota groups so their usage is attributed, but no
-budgets or native usage polling yet (#134–#137).
+assumed budgets. GitHub Copilot has no native usage meter in the router.
 
 Scoped models that are deliberately **not** routed:
 
@@ -295,15 +337,17 @@ Scoped models that are deliberately **not** routed:
 ## Configuration
 
 Settings merge in this order: built-in defaults < `~/.pi/agent/router.json` < `<project>/.pi/router.json` <
-`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` and `PI_ROUTER_CODEX_USAGE=1` opt-ins are
-separate from these settings. Invalid values are ignored with a warning. Tier lists replace the default list for that
-tier.
+`PI_ROUTER_MODE`, `PI_ROUTER_TELEMETRY_PATH`. The `PI_ROUTER_OPENCODE_USAGE=1` and `PI_ROUTER_CODEX_USAGE=1` opt-ins and
+the `PI_ROUTER_ANTIGRAVITY_USAGE=0` opt-out are separate from these settings. Invalid values are ignored with a warning.
+Tier lists replace the default list for that tier.
 
 ```json
 {
   "mode": "active",
   "openCodeUsagePollMs": 60000,
   "codexUsagePollMs": 60000,
+  "claudeBridgeUsage": true,
+  "antigravityUsagePollMs": 60000,
   "baseline": { "provider": "openai-codex", "modelId": "gpt-6.2-sol", "effort": "medium" },
   "tiers": {
     "high": [

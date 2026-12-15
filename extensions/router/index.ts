@@ -30,18 +30,33 @@ import {
   parseRateLimitUsedFraction,
   parseRetryAfterMs,
   probeDue,
+  QUOTA_ASYMPTOTE,
   reconcileGroupHold,
   recordObservedFraction,
   usageEvent,
   usedFraction,
 } from "./core/quota.ts";
-import type { Cooldown, QuotaState } from "./core/quota.ts";
+import type { Cooldown, MeterSample, QuotaState } from "./core/quota.ts";
 import { quotaDiffEvents } from "./core/quota-ledger.ts";
 import type { QuotaEvent } from "./core/quota-ledger.ts";
 import { buildSynopsis, hasImage, messageText } from "./core/synopsis.ts";
 import type { SynopsisMessage } from "./core/synopsis.ts";
 import { isEffort, isForbiddenRoute, isTier, maxTier, routeKey, TIERS } from "./core/types.ts";
 import type { Effort, RouteRef, RouterMode, Tier } from "./core/types.ts";
+import {
+  ANTIGRAVITY_PROVIDER,
+  AntigravityUsage,
+  antigravityGroupMeter,
+  isNativeAntigravityModel,
+  resolveAntigravityBinary,
+} from "./antigravity-usage.ts";
+import type { AntigravityCommandRunner } from "./antigravity-usage.ts";
+import {
+  CLAUDE_BRIDGE_PROVIDER,
+  ClaudeBridgeUsage,
+  isNativeClaudeBridgeModel,
+  parseClaudeBridgeRateLimitHeaders,
+} from "./claude-bridge-usage.ts";
 import { CODEX_PROVIDER, CodexLogin, CodexUsage, isNativeCodexModel } from "./codex-usage.ts";
 import type { CodexCredential } from "./codex-usage.ts";
 import { GoLogin } from "./go-login.ts";
@@ -49,7 +64,6 @@ import { isNativeGoModel, OpenCodeUsage } from "./opencode-usage.ts";
 import { QuotaStore } from "./quota-store.ts";
 import { JsonlTelemetry } from "./telemetry.ts";
 import type { RouterEvent } from "./telemetry.ts";
-import type { Sample } from "./usage-poller.ts";
 
 export const ROUTER_PROVIDER = "router";
 export const ROUTER_MODEL_ID = "auto";
@@ -66,6 +80,7 @@ export type RouterOptions = {
   env?: Record<string, string | undefined>;
   now?: () => number;
   usageFetch?: typeof fetch;
+  antigravityRun?: AntigravityCommandRunner;
 };
 
 type LastDecision = {
@@ -176,6 +191,25 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     },
   );
 
+  // Claude: read passively from the headers the bridge reports with its responses, so it is the same account that
+  // served them. Antigravity: polled from the host `agy` login. Both feed candidate scoring and group holds like the
+  // Go and Codex meters.
+  const claudeBridgeUsage = new ClaudeBridgeUsage({
+    now,
+    onSample: (sample) => {
+      reconcileMeter(CLAUDE_BRIDGE_PROVIDER, sample);
+    },
+  });
+  const antigravityUsage = new AntigravityUsage({
+    now,
+    ...(options.antigravityRun && { runCommand: options.antigravityRun }),
+    onSample: (snapshot) => {
+      // The group's hold follows only the pools of the models the router can send there.
+      const meter = antigravityGroupMeter(snapshot, antigravityRouted);
+      if (meter) reconcileMeter(ANTIGRAVITY_PROVIDER, meter);
+    },
+  });
+
   let config: RouterConfig = loadConfig({
     globalPath: join(agentDir, "router.json"),
     env,
@@ -191,6 +225,10 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   let steerPending = false;
   let prefetch: { prompt: string; promise: Promise<ChainResult> } | undefined;
   let lastDispatched: RouteRef | undefined;
+  /** Actual request model, including continuations, direct (compaction) calls, and retries that keep the model. */
+  let routedResponseModel: Model<Api> | undefined;
+  /** Models of the Antigravity routes usable when the last refresh began: the pools a reading speaks for. */
+  let antigravityRouted: readonly string[] = [];
   /** Cache share of the last response, tied to the route that produced it. */
   let lastCache: { key: string; share: number } | undefined;
   let lastRetryAfterMs: number | undefined;
@@ -222,7 +260,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
    * A fresh native meter reading is the only signal besides a probe that can lift a group hold early: room clears
    * the hold, exhaustion moves its end to when the exhausted windows reset.
    */
-  function reconcileMeter(provider: string, sample: Sample): void {
+  function reconcileMeter(provider: string, sample: MeterSample): void {
     const key = groupCooldownKey(quotaGroupFor(config, provider));
     const meter = {
       fraction: sample.fraction,
@@ -397,8 +435,43 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     });
   }
 
+  /**
+   * The Antigravity routes the router can send a request to now: the baseline and every tier route that is in the
+   * catalog, is the bridge's own model, has credentials and has its effort available. Candidate selection drops the
+   * rest, so a reading must not speak for their pools.
+   */
+  function usableAntigravityRoutes(ctx: ExtensionContext): RouteRef[] {
+    const registry = ctx.modelRegistry;
+    return [config.baseline, ...TIERS.flatMap((tier) => config.tiers[tier])].filter((route) => {
+      if (route.provider !== ANTIGRAVITY_PROVIDER) return false;
+      const model = registry.find(route.provider, route.modelId);
+      return (
+        model !== undefined &&
+        isNativeAntigravityModel(model) &&
+        registry.hasConfiguredAuth(model) &&
+        resolveRouteEffort(model, route) !== undefined
+      );
+    });
+  }
+
+  function antigravityBinary(ctx: ExtensionContext): string | undefined {
+    if (config.antigravityUsagePollMs === 0) return undefined;
+    if (isNativeAntigravityModel(ctx.model)) return resolveAntigravityBinary(env);
+    if (!isRouterModel(ctx.model)) return undefined;
+    return usableAntigravityRoutes(ctx).length > 0 ? resolveAntigravityBinary(env) : undefined;
+  }
+
+  /** Prompt-driven, like the other meters: routing never waits for it. */
+  function refreshAntigravityUsage(ctx: ExtensionContext): void {
+    const binary = antigravityBinary(ctx);
+    // The reading arrives later and speaks for the pools of the routes usable now. A sample callback has no context.
+    antigravityRouted = binary === undefined ? [] : usableAntigravityRoutes(ctx).map((route) => route.modelId);
+    void antigravityUsage.refresh(config.antigravityUsagePollMs, binary, env);
+  }
+
   /** `allowProbe`: a held group due a probe is eligible; only paths that `dispatch` the result may pass it. */
   function candidatesFor(ctx: ExtensionContext, needsImage: boolean, allowProbe = true): Candidate[] {
+    const agy = antigravityBinary(ctx);
     return buildCandidates(
       config,
       {
@@ -412,6 +485,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         needsImage,
         goFraction: goUsage.fraction(nativeGoKey(ctx)),
         codexFraction: codexUsage.fraction(nativeCodexCredential(ctx)),
+        claudeFraction: config.claudeBridgeUsage ? claudeBridgeUsage.fraction() : undefined,
+        antigravityFraction: (modelId) => antigravityUsage.fractionFor(agy, modelId),
         allowProbe,
       },
     );
@@ -467,6 +542,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   ): Promise<ModelRoute<RouterState>> {
     refreshGoUsage(ctx);
     refreshCodexUsage(ctx);
+    refreshAntigravityUsage(ctx);
     const state = normalizeRouterState(request.state);
     const messages = request.messages as readonly SynopsisMessage[];
     const user = lastUser(messages);
@@ -672,27 +748,39 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     name: "Router (auto)",
     input: ["text", "image"],
     async route(request, ctx) {
-      switch (request.reason) {
-        case "direct": {
-          clearedHold = undefined;
-          // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
-          const route =
-            mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
-          const resolved = resolve(ctx, route, request.previous);
-          return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
-        }
-        case "continuation":
-          return routeContinuation(request, ctx);
-        case "retry":
-          return routeRetry(request, ctx);
-        default:
-          return routeUser(request, ctx);
-      }
+      const result = await routeRequest(request, ctx);
+      routedResponseModel = result.model;
+      return result;
     },
   });
 
+  function routeRequest(
+    request: ModelRouteRequest<RouterState>,
+    ctx: ExtensionContext,
+  ): ModelRoute<RouterState> | Promise<ModelRoute<RouterState>> {
+    switch (request.reason) {
+      case "direct": {
+        clearedHold = undefined;
+        // Out-of-loop requests are not attributed to `lastDispatched`, so they never probe a held group.
+        const route =
+          mode() === "active" ? decideDirect(candidatesFor(ctx, false, false), config.baseline) : config.baseline;
+        const resolved = resolve(ctx, route, request.previous);
+        return { model: resolved.model, thinkingLevel: resolved.thinkingLevel };
+      }
+      case "continuation":
+        return routeContinuation(request, ctx);
+      case "retry":
+        return routeRetry(request, ctx);
+      default:
+        return routeUser(request, ctx);
+    }
+  }
+
   pi.on("session_start", (event, ctx) => {
     sessionGeneration += 1;
+    routedResponseModel = undefined;
+    claudeBridgeUsage.stop();
+    antigravityUsage.stop();
     const loaded = loadConfig({
       globalPath: join(agentDir, "router.json"),
       projectPath: join(ctx.cwd, ".pi", "router.json"),
@@ -723,6 +811,8 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("model_select", (_event, ctx) => {
+    routedResponseModel = undefined;
+    if (!antigravityBinary(ctx)) antigravityUsage.stop();
     setStatus(ctx);
     if (isRouterModel(ctx.model)) {
       refreshGoUsage(ctx, false);
@@ -741,6 +831,9 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
 
   pi.on("session_shutdown", async () => {
     sessionGeneration += 1;
+    routedResponseModel = undefined;
+    claudeBridgeUsage.stop();
+    antigravityUsage.stop();
     goLogin.stop();
     goUsage.stop();
     codexLogin.stop();
@@ -751,6 +844,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("input", (event, ctx) => {
+    refreshAntigravityUsage(ctx);
     if (!isRouterModel(ctx.model)) return { action: "continue" };
     refreshGoUsage(ctx);
     refreshCodexUsage(ctx);
@@ -771,19 +865,53 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     return { action: "continue" };
   });
 
+  /**
+   * Records a claude-bridge response's plan reading and says whether the plan is at its limit. The bridge answers HTTP
+   * 200 whatever the plan says (it can serve a rejected plan from Extra Usage), so only the headers tell whether quota
+   * is available; a response without them says nothing, so a fresh reading still stands.
+   */
+  function captureClaudePlan(model: Model<Api> | undefined, headers: Record<string, string>): boolean {
+    if (!isNativeClaudeBridgeModel(model)) return false;
+    const reading = config.claudeBridgeUsage
+      ? claudeBridgeUsage.recordHeaders(headers)
+      : parseClaudeBridgeRateLimitHeaders(headers, now());
+    const fraction = reading?.fraction ?? (config.claudeBridgeUsage ? claudeBridgeUsage.fraction() : undefined);
+    return (fraction ?? 0) >= QUOTA_ASYMPTOTE;
+  }
+
+  function liveGroupHold(
+    route: RouteRef | undefined,
+  ): { group: string; key: string; hold: Cooldown | undefined } | undefined {
+    if (!route) return undefined;
+    const group = quotaGroupFor(config, route.provider);
+    const key = groupCooldownKey(group);
+    return { group, key, hold: quota.cooldowns[key] };
+  }
+
   pi.on("after_provider_response", (event, ctx) => {
+    // Pi 1.9 omits the model from this event. Use the model returned by the current virtual request, not the user
+    // route's bookkeeping (`lastDispatched`), which does not track direct/continuation calls or all retries.
+    const routed = isRouterModel(ctx.model);
+    const model = routed ? routedResponseModel : ctx.model;
+    const dispatched = routed ? lastDispatched : undefined;
+    // Snapshot any live hold before `captureClaudePlan` can clear it via `onSample`, so a same-request failure after
+    // a healthy reading still keeps the probe's history.
+    const before = liveGroupHold(dispatched);
+    const planExhausted = captureClaudePlan(model, event.headers);
     // Only responses to requests this router dispatched can be attributed to `lastDispatched`.
-    if (!lastDispatched || !isRouterModel(ctx.model)) return;
-    const group = quotaGroupFor(config, lastDispatched.provider);
+    if (!dispatched || !before) return;
     const used = parseRateLimitUsedFraction(event.headers);
-    let next = used === undefined ? quota : recordObservedFraction(quota, group, used, now());
+    let next = used === undefined ? quota : recordObservedFraction(quota, before.group, used, now());
     if (event.status >= 200 && event.status < 300) {
-      const key = groupCooldownKey(group);
-      const hold = next.cooldowns[key];
-      clearedHold = hold ? { key, hold } : undefined;
-      next = clearCooldowns(next, config, lastDispatched.provider, lastDispatched.modelId);
+      // This is a new request: an earlier request's Retry-After is not its failure's, whatever the plan says.
       lastRetryAfterMs = undefined;
+      if (!planExhausted) {
+        const hold = next.cooldowns[before.key] ?? before.hold;
+        clearedHold = hold ? { key: before.key, hold } : undefined;
+        next = clearCooldowns(next, config, dispatched.provider, dispatched.modelId);
+      }
     } else {
+      if (before.hold && !next.cooldowns[before.key]) clearedHold = { key: before.key, hold: before.hold };
       lastRetryAfterMs = parseRetryAfterMs(event.headers, now());
     }
     updateQuota(next);
@@ -803,6 +931,7 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
   });
 
   pi.on("agent_end", (event, ctx) => {
+    routedResponseModel = undefined;
     // Every response counts against its provider's quota, whichever model the user selected.
     const routed = isRouterModel(ctx.model);
     for (const message of event.messages) {
@@ -896,6 +1025,12 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
     if (codexFraction !== undefined) {
       lines.push(`ChatGPT/Codex subscription (undocumented API): ${(codexFraction * 100).toFixed(0)}% used`);
     }
+    const claudeFraction = config.claudeBridgeUsage ? claudeBridgeUsage.sample()?.fraction : undefined;
+    if (claudeFraction !== undefined) {
+      lines.push(`Claude Code subscription (bridge): ${(claudeFraction * 100).toFixed(0)}% used`);
+    }
+    const antigravityStatus = antigravityUsage.display(antigravityBinary(ctx));
+    if (antigravityStatus) lines.push(antigravityStatus);
     const cooling = Object.entries(quota.cooldowns)
       .filter(([, c]) => c.until > now())
       .map(([key, c]) => describeCooldown(key, c));

@@ -2,6 +2,35 @@
 
 ## Model router (`extensions/router`)
 
+### Claude Code and Antigravity usage
+
+- [`stablyai/orca`](https://github.com/stablyai/orca) at
+  [`934d77b`](https://github.com/stablyai/orca/commit/934d77b350cb8850dc256d001766a5b998db6b7b), MIT (Lovecast Inc.):
+  conceptual reference; no code copied. Read its Antigravity and Claude rate-limit collectors
+  (`src/main/rate-limits/providers/`, `src/main/antigravity/`) and re-implemented these behaviors independently: the
+  `agy usage --output-format json` envelope shape (`command.name`, `command.data.groups[].buckets[]` with
+  `remaining_fraction`, `reset_time` and `disabled`), a missing or epoch `reset_time` meaning no reset, running probes
+  with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, requiring agy 1.5.22 so the usage subcommand authenticates silently, and
+  treating an envelope that shows a model turn (`num_turns`, `conversation_id`, `denied_actions`) as a billed prompt
+  that must not be polled again. Not adopted: Claude OAuth credential access or direct usage requests, Antigravity
+  keychain and credential-file reading, the `-p /usage` fallback for older agy versions, and Orca's account switching,
+  history and dashboard stack.
+- Google's Antigravity CLI documentation ([`agy usage`](https://antigravity.google/docs/cli/commands/usage/),
+  [FAQ](https://antigravity.google/docs/faq) revised 2026-12-01, and the
+  [forum answers](https://discuss.ai.google.dev/t/policy-clarification-using-agy-p-usage-output-format-json-for-a-personal-local-dashboard-google-ai-pro/203369)
+  that predate it): no license declared. Used only to confirm the command contract and the terms-of-use basis recorded
+  in the router README; no text or code copied.
+- [`elidickinson/pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge), installed npm version `0.13.3`,
+  MIT: interoperability reference for provider identity (`api` and `baseUrl` both `claude-bridge`) and the
+  `anthropic-ratelimit-unified-*` headers it synthesizes from Claude Agent SDK `rate_limit_event`s: fractional
+  `utilization`, per-window resets in Unix seconds, and a `rejected` status reported with HTTP 200. No bridge code, SDK,
+  or transcript reading was adopted.
+- [`EstebanForge/pi-extensions`](https://github.com/EstebanForge/pi-extensions), installed
+  `@estebanforge/pi-antigravity-bridge` version `1.23.2`, MIT: interoperability reference for identifying a native
+  bridge model and its use of `AGY_BIN`. No bridge code, ACP driver, or estimation logic was adopted.
+
+### Routing policy and mechanics
+
 This section supersedes, for the router only, the "router … intentionally not adopted" notes in the subagent context
 mode and npm packaging sections below: a simplified router is now adopted from the sources listed here.
 
