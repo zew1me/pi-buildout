@@ -879,6 +879,7 @@ test("directory add refuses to switch its captured target when a parent checkout
     files: { "/work": "", "/work/sub": "", "/pkg/alpha/SKILL.md": "" },
     git,
   });
+  env.fs.isDirectory = (path) => (path === "/work" || path === "/work/sub") && store.has(path);
   env.resolvePackageResources = async () => {
     git["rev-parse --show-toplevel"] = "/work";
     return {
@@ -2059,6 +2060,69 @@ test("a directory add does not write if the skill disappears while taking the lo
   assert.match(result.lines.join("\n"), /No longer a loadable skill.*retry/);
   assert.equal(store.get(config), before);
   assert.deepEqual(writes, []);
+});
+
+test("a directory file add rejects a Markdown file replaced by a skill directory while taking the lock", async () => {
+  const root = "/work/app";
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const userSkill = `${agentDir}/skills/review.md`;
+  const localSkill = `${root}/local.md`;
+  const before = JSON.stringify({ [root]: { enabled: ["existing"] } });
+  const { env, store, writes } = createEnvironment({
+    files: { [root]: "", [userSkill]: "", [localSkill]: "", [config]: before },
+  });
+  env.path = posix;
+  withCheckouts(env, { [root]: root });
+  const directories = new Set([root]);
+  env.fs.isDirectory = (path) => directories.has(path);
+  env.loadSkillsFromDir = ({ dir }) => ({
+    skills: dir === `${agentDir}/skills` ? [{ name: "review", description: "User review", filePath: userSkill }] : [],
+  });
+  env.loadSkills = ({ skillPaths }) => ({
+    skills: skillPaths.flatMap((path) =>
+      store.has(path) ? [{ name: "review", description: "Skill", filePath: path }] : [],
+    ),
+  });
+  const lockSync = env.lockSync;
+  /** @type {string | undefined} */
+  let replaceOnLock;
+  env.lockSync = (path, args) => {
+    const release = lockSync(path, args);
+    if (replaceOnLock !== undefined) directories.add(replaceOnLock);
+    return release;
+  };
+  const options = { cwd: root, agentDir };
+
+  // User-catalog pin: review.md turns into a directory containing SKILL.md under the lock.
+  replaceOnLock = userSkill;
+  const userReplaced = await runSkillsCommand(env, ["add", "review", "--directory"], options);
+  assert.equal(userReplaced.exitCode, 1, userReplaced.lines.join("\n"));
+  assert.match(firstLine(userReplaced), /No longer a Markdown file at \/agent\/skills\/review\.md; retry/u);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  // Explicit Markdown path: local.md turns into a directory containing SKILL.md under the lock.
+  replaceOnLock = localSkill;
+  const pathReplaced = await runSkillsCommand(env, ["add", "./local.md", "--directory"], options);
+  assert.equal(pathReplaced.exitCode, 1, pathReplaced.lines.join("\n"));
+  assert.match(firstLine(pathReplaced), /No longer a Markdown file at \/work\/app\/local\.md; retry/u);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  // Unchanged Markdown files still pass both checks and reload.
+  directories.delete(userSkill);
+  replaceOnLock = undefined;
+  const userStable = await runSkillsCommand(env, ["add", "review", "--directory"], options);
+  assert.equal(userStable.exitCode, 0, userStable.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[root].enabled, [
+    "existing",
+    { source: "review", userCatalogPath: userSkill },
+  ]);
+  assert.deepEqual(
+    (await resolveActiveSkillPaths(env, { cwd: root, agentDir, resolveResourcePath: (path) => path })).paths,
+    [userSkill],
+  );
 });
 
 test("directory mutations do not fall back to a subdirectory when Git times out", async () => {

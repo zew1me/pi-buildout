@@ -1168,6 +1168,52 @@ function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, a
   return { location, context: { cwd, scope, root: undefined } };
 }
 
+function directoryAddRecheck(
+  env: SkillEnvironment,
+  source: PersistedSkillSource,
+  identity: PersistedIdentity,
+  needsMarkdownSpelling: boolean,
+  resolvedTarget: MutationTarget,
+  options: { cwd: string; agentDir: string },
+  validatedPath: string,
+): () => void {
+  const userCatalogPath = userCatalogPathOf(source);
+  const pinnedPath = typeof identity === "object" ? identity.path : userCatalogPath;
+  const validatedCanonical = pinnedPath === undefined ? undefined : canonicalSkillPath(env, validatedPath);
+  const pinnedCanonical =
+    typeof identity === "object"
+      ? identity.canonical
+      : userCatalogPath === undefined
+        ? undefined
+        : persistedCanonicalPath(env, userCatalogPath, false);
+  const requireMarkdownFile = needsMarkdownSpelling || userCatalogPath !== undefined;
+
+  return () => {
+    const previous = resolvedTarget.location.key;
+    const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
+    if (
+      resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
+      (resolvedTarget.directoryInCheckout !== undefined &&
+        (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)
+    ) {
+      throw new Error("Directory scope base changed while adding the skill; retry the command.");
+    }
+    const path = pinnedPath ?? validatedPath;
+    if (
+      pinnedPath !== undefined &&
+      (pinnedCanonical !== validatedCanonical || persistedCanonicalPath(env, path, false) !== validatedCanonical)
+    ) {
+      throw new Error(`Skill path changed while adding ${path}; retry the command.`);
+    }
+    if (requireMarkdownFile && !isMarkdownFileSpelling(env, path)) {
+      throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
+    }
+    if (!containsSkills(env, path, options)) {
+      throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
+    }
+  };
+}
+
 export function updatePersistedSkill(
   env: SkillEnvironment,
   action: "add" | "remove",
@@ -1198,10 +1244,6 @@ export function updatePersistedSkill(
   const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
   const needsMarkdownSpelling =
     action === "add" && typeof identity === "object" && isMarkdownFileSpelling(env, identity.path);
-  const validatedCanonical =
-    scope === "directory" && validatedPath !== undefined && typeof identity === "object"
-      ? canonicalSkillPath(env, validatedPath)
-      : undefined;
   return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, {
     needsMarkdownSpelling,
     ...(action === "add" && scope === "repo" && validatedPath !== undefined
@@ -1219,30 +1261,17 @@ export function updatePersistedSkill(
           },
         }
       : {}),
-    ...(scope === "directory" && validatedPath !== undefined
+    ...(action === "add" && scope === "directory" && validatedPath !== undefined
       ? {
-          recheckDirectoryAdd: () => {
-            const previous = resolvedTarget.location.key;
-            const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
-            if (
-              resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
-              (resolvedTarget.directoryInCheckout !== undefined &&
-                (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)
-            ) {
-              throw new Error("Directory scope base changed while adding the skill; retry the command.");
-            }
-            const path = typeof identity === "object" ? identity.path : validatedPath;
-            if (
-              typeof identity === "object" &&
-              (identity.canonical !== validatedCanonical ||
-                persistedCanonicalPath(env, path, false) !== validatedCanonical)
-            ) {
-              throw new Error(`Skill path changed while adding ${path}; retry the command.`);
-            }
-            if (!containsSkills(env, path, options)) {
-              throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
-            }
-          },
+          recheckDirectoryAdd: directoryAddRecheck(
+            env,
+            source,
+            identity,
+            needsMarkdownSpelling,
+            resolvedTarget,
+            options,
+            validatedPath,
+          ),
         }
       : {}),
   });
