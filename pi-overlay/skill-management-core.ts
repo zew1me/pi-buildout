@@ -1179,6 +1179,24 @@ function mutationTarget(env: SkillEnvironment, scope: SkillScope, cwd: string, a
   return { location, context: { cwd, scope, root: undefined } };
 }
 
+/** Resolve the saved spelling again: a matched alias can change during the locked checkout probe. */
+function recheckRetainedDirectoryPath(
+  env: SkillEnvironment,
+  entry: unknown,
+  context: EntryContext,
+  selected: { path: string; canonical: string },
+): string {
+  const source = sourceOf(entry);
+  const spelling = persistedSpelling(env, source, context, "dedupe", isLiteralEntry(entry));
+  if (
+    typeof spelling !== "object" ||
+    (spelling.path !== selected.path && persistedCanonicalPath(env, spelling.path, false) !== selected.canonical)
+  ) {
+    throw new Error(`Stored skill path changed while adding ${source ?? selected.path}; retry the command.`);
+  }
+  return spelling.path;
+}
+
 function directoryAddRecheck(
   env: SkillEnvironment,
   source: PersistedSkillSource,
@@ -1187,7 +1205,7 @@ function directoryAddRecheck(
   resolvedTarget: MutationTarget,
   options: { cwd: string; agentDir: string },
   validatedPath: string,
-): () => void {
+): (retained: unknown) => void {
   const userCatalogPath = userCatalogPathOf(source);
   const pinnedPath = typeof identity === "object" ? identity.path : userCatalogPath;
   const validatedCanonical = pinnedPath === undefined ? undefined : canonicalSkillPath(env, validatedPath);
@@ -1200,7 +1218,7 @@ function directoryAddRecheck(
   const requireMarkdownFile = needsMarkdownSpelling || isProjectCatalogEntry(source) || userCatalogPath !== undefined;
   const expectedName = catalogNameOf(source) ?? (typeof identity === "string" ? identity : undefined);
 
-  return () => {
+  return (retained) => {
     const previous = resolvedTarget.location.key;
     const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
     if (
@@ -1217,12 +1235,16 @@ function directoryAddRecheck(
     ) {
       throw new Error(`Skill path changed while adding ${path}; retry the command.`);
     }
-    if (requireMarkdownFile && !isMarkdownFile(env, path)) {
-      throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
+    const savedPath =
+      typeof identity === "object"
+        ? recheckRetainedDirectoryPath(env, retained, resolvedTarget.context, identity)
+        : path;
+    if (requireMarkdownFile && !isMarkdownFile(env, savedPath)) {
+      throw new Error(`No longer a Markdown file at ${savedPath}; retry the command.`);
     }
-    if (!containsSkills(env, path, options, expectedName)) {
+    if (!containsSkills(env, savedPath, options, expectedName)) {
       const skill = expectedName === undefined ? "a loadable skill" : `a loadable skill named ${expectedName}`;
-      throw new Error(`No longer ${skill} at ${path}; retry the command.`);
+      throw new Error(`No longer ${skill} at ${savedPath}; retry the command.`);
     }
   };
 }
@@ -1297,17 +1319,23 @@ function addPersistedEntry(
   source: PersistedSkillSource,
   match: (entry: unknown) => PersistedMatch,
   needsMarkdownSpelling: boolean,
-): unknown[] {
-  if (!needsMarkdownSpelling) return enabled.some((entry) => match(entry) === "same") ? enabled : [...enabled, source];
+): { enabled: unknown[]; entry: unknown } {
+  if (!needsMarkdownSpelling) {
+    const entry = enabled.find((candidate) => match(candidate) === "same");
+    return entry === undefined ? { enabled: [...enabled, source], entry: source } : { enabled, entry };
+  }
 
   // Pi merges paths by canonical identity before loading. Replace an older, unusable spelling in place
   // rather than appending an alias that the older entry could shadow.
   const matches = enabled.map(match);
-  const same = matches.includes("same");
-  const replace = same ? -1 : matches.indexOf("non-markdown");
+  const same = matches.indexOf("same");
+  const replace = same === -1 ? matches.indexOf("non-markdown") : -1;
   if (replace !== -1) enabled[replace] = source;
   const retained = enabled.filter((_, index) => matches[index] !== "non-markdown" || index === replace);
-  return same || replace !== -1 ? retained : [...retained, source];
+  return {
+    enabled: same !== -1 || replace !== -1 ? retained : [...retained, source],
+    entry: same === -1 ? source : enabled[same],
+  };
 }
 
 type PathMatch = {
@@ -1569,7 +1597,7 @@ function updatePersistedSkillByIdentity(
   }: {
     needsMarkdownSpelling?: boolean;
     selector?: StoredSelector;
-    recheckDirectoryAdd?: () => void;
+    recheckDirectoryAdd?: (retained: unknown) => void;
     recheckRepoAdd?: (config: JsonRecord) => void;
   } = {},
 ): boolean {
@@ -1671,9 +1699,12 @@ function updatePersistedSkillByIdentity(
     const target: JsonRecord = location.key === undefined ? config : isObjectRecord(existing) ? existing : {};
 
     const enabled = enabledEntries(target);
+    let addedEntry: unknown;
     if (action === "add") {
       rejectDirectoryCatalogNameConflict(scope, enabled, storedSource, operand, match);
-      target.enabled = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
+      const added = addPersistedEntry(enabled, storedSource, match, needsMarkdownSpelling);
+      target.enabled = added.enabled;
+      addedEntry = added.entry;
     } else {
       const retained = withoutMatches(enabled);
       if (retained.length === enabled.length) return false;
@@ -1698,7 +1729,7 @@ function updatePersistedSkillByIdentity(
         `Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`,
       );
     }
-    recheckDirectoryAdd?.();
+    recheckDirectoryAdd?.(addedEntry);
     writeJson(env, path, config);
     return true;
   });

@@ -951,6 +951,46 @@ test("directory add leaves the activation list unchanged when its alias retarget
   assert.deepEqual(writes, []);
 });
 
+test("directory add rechecks the retained alias after the lock-held checkout probe", async () => {
+  const cwd = "/work";
+  const agentDir = "/agent";
+  const config = `${agentDir}/directory-skills.json`;
+  const alias = `${cwd}/alias.md`;
+  const filePath = `${cwd}/review.md`;
+  const other = `${cwd}/other.md`;
+  const before = JSON.stringify({ [cwd]: { enabled: ["./alias.md"] } });
+  const { env, store, writes, locks } = createEnvironment({
+    files: { [cwd]: "", [alias]: "", [filePath]: "", [other]: "", [config]: before },
+    git: { "rev-parse --show-toplevel": cwd },
+  });
+  env.path = posix;
+  let aliasTarget = filePath;
+  env.fs.realpathSync = (path) => (path === alias ? aliasTarget : path);
+  const exec = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (gitCommand(args) === "rev-parse --show-toplevel" && locks.some(({ held }) => held)) aliasTarget = other;
+    return exec(file, args, options);
+  };
+  const add = () => runSkillsCommand(env, ["add", "./review.md", "--directory"], { cwd, agentDir });
+
+  const changed = await add();
+  assert.equal(changed.exitCode, 1);
+  assert.match(firstLine(changed), /Stored skill path changed.*retry/u);
+  assert.equal(store.get(config), before);
+  assert.deepEqual(writes, []);
+
+  aliasTarget = filePath;
+  env.execFileSync = exec;
+  const load = env.loadSkills;
+  env.loadSkills = (options) => {
+    if (locks.some(({ held }) => held)) assert.deepEqual(options.skillPaths, [alias]);
+    return load(options);
+  };
+  const stable = await add();
+  assert.equal(stable.exitCode, 0, stable.lines.join("\n"));
+  assert.deepEqual(readStored(store, config)[cwd].enabled, ["./alias.md"]);
+});
+
 test("worktrees of one repository share repository entries but keep separate directory entries", () => {
   const { env, store } = createEnvironment({ files: { "/home/dev/app": "", "/home/dev/worktrees/feature": "" } });
   withCheckouts(env, {
