@@ -98,10 +98,10 @@ index 4764559..dccb1ad 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..367f910
+index 0000000..02283c1
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2316 @@
+@@ -0,0 +1,2350 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -610,6 +610,14 @@ index 0000000..367f910
 +    const name = entry.catalogName;
 +    return typeof name === "string" && name.trim() !== "" && !looksLikePath(name) ? name : undefined;
 +}
++function userCatalogPathOf(entry) {
++    if (isProjectCatalogEntry(entry) || !isObjectRecord(entry))
++        return undefined;
++    const source = sourceOf(entry);
++    if (source === undefined || looksLikePath(source))
++        return undefined;
++    return typeof entry.userCatalogPath === "string" ? entry.userCatalogPath : undefined;
++}
 +function expandSavedPath(env, source, literal = false) {
 +    return (literal ? source : expandEnvironmentVariables(env, source).value).trim();
 +}
@@ -956,6 +964,37 @@ index 0000000..367f910
 +    const location = configLocation(env, scope, cwd, agentDir);
 +    return { location, context: { cwd, scope, root: undefined } };
 +}
++function directoryAddRecheck(env, source, identity, needsMarkdownSpelling, resolvedTarget, options, validatedPath) {
++    const userCatalogPath = userCatalogPathOf(source);
++    const pinnedPath = typeof identity === "object" ? identity.path : userCatalogPath;
++    const validatedCanonical = pinnedPath === undefined ? undefined : canonicalSkillPath(env, validatedPath);
++    const pinnedCanonical = typeof identity === "object"
++        ? identity.canonical
++        : userCatalogPath === undefined
++            ? undefined
++            : persistedCanonicalPath(env, userCatalogPath, false);
++    const requireMarkdownFile = needsMarkdownSpelling || userCatalogPath !== undefined;
++    return () => {
++        const previous = resolvedTarget.location.key;
++        const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
++        if (resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
++            (resolvedTarget.directoryInCheckout !== undefined &&
++                (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)) {
++            throw new Error("Directory scope base changed while adding the skill; retry the command.");
++        }
++        const path = pinnedPath ?? validatedPath;
++        if (pinnedPath !== undefined &&
++            (pinnedCanonical !== validatedCanonical || persistedCanonicalPath(env, path, false) !== validatedCanonical)) {
++            throw new Error(`Skill path changed while adding ${path}; retry the command.`);
++        }
++        if (requireMarkdownFile && !isMarkdownFileSpelling(env, path)) {
++            throw new Error(`No longer a Markdown file at ${path}; retry the command.`);
++        }
++        if (!containsSkills(env, path, options)) {
++            throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
++        }
++    };
++}
 +export function updatePersistedSkill(env, action, source, scope, options, resolvedTarget = mutationTarget(env, scope, options.cwd, options.agentDir), validatedPath) {
 +    const spelling = typeof source === "string" ? source : source.source;
 +    const literal = isLiteralEntry(source);
@@ -974,9 +1013,6 @@ index 0000000..367f910
 +    }
 +    const identity = persistedIdentity(env, spelling, context, action === "add" ? "insertion" : "candidate", literal);
 +    const needsMarkdownSpelling = action === "add" && typeof identity === "object" && isMarkdownFileSpelling(env, identity.path);
-+    const validatedCanonical = scope === "directory" && validatedPath !== undefined && typeof identity === "object"
-+        ? canonicalSkillPath(env, validatedPath)
-+        : undefined;
 +    return updatePersistedSkillByIdentity(env, action, source, scope, resolvedTarget, identity, {
 +        needsMarkdownSpelling,
 +        ...(action === "add" && scope === "repo" && validatedPath !== undefined
@@ -992,26 +1028,9 @@ index 0000000..367f910
 +                },
 +            }
 +            : {}),
-+        ...(scope === "directory" && validatedPath !== undefined
++        ...(action === "add" && scope === "directory" && validatedPath !== undefined
 +            ? {
-+                recheckDirectoryAdd: () => {
-+                    const previous = resolvedTarget.location.key;
-+                    const currentCheckoutRoot = findRepoRoot(env, options.cwd, true);
-+                    if (resolveDirectoryKey(env, options.cwd, { value: currentCheckoutRoot }) !== previous ||
-+                        (resolvedTarget.directoryInCheckout !== undefined &&
-+                            (currentCheckoutRoot !== undefined) !== resolvedTarget.directoryInCheckout)) {
-+                        throw new Error("Directory scope base changed while adding the skill; retry the command.");
-+                    }
-+                    const path = typeof identity === "object" ? identity.path : validatedPath;
-+                    if (typeof identity === "object" &&
-+                        (identity.canonical !== validatedCanonical ||
-+                            persistedCanonicalPath(env, path, false) !== validatedCanonical)) {
-+                        throw new Error(`Skill path changed while adding ${path}; retry the command.`);
-+                    }
-+                    if (!containsSkills(env, path, options)) {
-+                        throw new Error(`No longer a loadable skill at ${path}; retry the command.`);
-+                    }
-+                },
++                recheckDirectoryAdd: directoryAddRecheck(env, source, identity, needsMarkdownSpelling, resolvedTarget, options, validatedPath),
 +            }
 +            : {}),
 +    });
@@ -1144,6 +1163,20 @@ index 0000000..367f910
 +function expandsVariables(source, literal) {
 +    return !literal && source.search(environmentVariableReference) !== -1;
 +}
++function directoryBareNameConflictMessage(operand, existing) {
++    const existingPath = userCatalogPathOf(existing);
++    if (existingPath === undefined) {
++        return `Cannot pin user catalog skill ${operand} for directory scope because catalog skill ${operand} is already active; remove it first.`;
++    }
++    const location = existingPath ? ` (${existingPath})` : "";
++    return `Cannot enable catalog skill ${operand} for directory scope because a user catalog pin for ${operand} is already active${location}; remove it first.`;
++}
++function matchesCatalogNameEntry(entry, stored, key, adding, scope, sourceUserCatalogPath) {
++    if (stored === key) {
++        return !adding || scope !== "directory" || userCatalogPathOf(entry) === sourceUserCatalogPath;
++    }
++    return !adding && scope === "directory" && catalogNameOf(entry) === key;
++}
 +function rejectDirectoryCatalogNameConflict(scope, enabled, storedSource, operand, match) {
 +    if (scope !== "directory" || enabled.some((entry) => match(entry) === "same"))
 +        return;
@@ -1152,6 +1185,9 @@ index 0000000..367f910
 +        if (pinned !== undefined) {
 +            throw new Error(`Cannot enable catalog skill ${operand} for directory scope because a checkout catalog pin for ${operand} is already active (${sourceOf(pinned) ?? operand}); remove it first.`);
 +        }
++        const existing = enabled.find((entry) => sourceOf(entry) === operand);
++        if (existing !== undefined)
++            throw new Error(directoryBareNameConflictMessage(operand, existing));
 +        return;
 +    }
 +    const pinnedName = catalogNameOf(storedSource);
@@ -1191,6 +1227,7 @@ index 0000000..367f910
 +    const sourceExpands = expandsVariables(source, isLiteralEntry(storedSource));
 +    const sourceProjectCatalog = scope === "directory" && isProjectCatalogEntry(storedSource);
 +    const sourceCatalogName = sourceProjectCatalog ? catalogNameOf(storedSource) : undefined;
++    const sourceUserCatalogPath = scope === "directory" ? userCatalogPathOf(storedSource) : undefined;
 +    const checkoutRelative = scope === "repo" && action === "add"
 +        ? isCheckoutRelativeSkill(env, source, isLiteralEntry(storedSource))
 +        : undefined;
@@ -1225,10 +1262,9 @@ index 0000000..367f910
 +        }
 +        // Catalog names are a distinct namespace; comparing them never needs to access the filesystem.
 +        if (typeof operand !== "object") {
-+            if (stored === key || (!adding && scope === "directory" && catalogNameOf(entry) === key)) {
-+                return { stored, identity: key };
-+            }
-+            return undefined;
++            return matchesCatalogNameEntry(entry, stored, key, adding, scope, sourceUserCatalogPath)
++                ? { stored, identity: key }
++                : undefined;
 +        }
 +        if (!looksLikePath(stored))
 +            return undefined;
@@ -1361,17 +1397,15 @@ index 0000000..367f910
 +            const active = { scope, source };
 +            if (isLiteralEntry(entry))
 +                active.literal = true;
++            const userCatalogPath = userCatalogPathOf(entry);
 +            if (scope === "directory" && isProjectCatalogEntry(entry)) {
 +                active.projectCatalog = true;
 +                const catalogName = catalogNameOf(entry);
 +                if (catalogName !== undefined)
 +                    active.catalogName = catalogName;
 +            }
-+            else if (scope === "directory" &&
-+                !looksLikePath(source) &&
-+                isObjectRecord(entry) &&
-+                typeof entry.userCatalogPath === "string") {
-+                active.userCatalogPath = entry.userCatalogPath;
++            else if (scope === "directory" && userCatalogPath !== undefined) {
++                active.userCatalogPath = userCatalogPath;
 +            }
 +            entries.push(active);
 +        }
