@@ -10,7 +10,7 @@ import {
   quotaDiffEvents,
   quotaView,
 } from "./quota-ledger.ts";
-import { COOLDOWN_CAP_MS, emptyQuotaState } from "./quota.ts";
+import { applyCooldown, COOLDOWN_CAP_MS, emptyQuotaState } from "./quota.ts";
 
 const NOW = 10 * 86_400_000;
 /** @param {string} id @param {number} [at] @returns {import("./quota-ledger.ts").QuotaEvent} */
@@ -35,6 +35,23 @@ const permutations = (items) =>
       );
 
 describe("quota ledger fold", () => {
+  it("does not escalate when another writer reports the same burst after a fold", () => {
+    const key = "group:g";
+    const before = emptyQuotaState();
+    const a = applyCooldown(before, key, { now: NOW, reason: "quota" });
+    const first = quotaDiffEvents(before, a, NOW);
+    const folded = applyQuotaEvents(emptyAggregate(), first, NOW);
+    const b = quotaView(folded, [], NOW + 1_000);
+    const reported = applyCooldown(b, key, { now: NOW + 1_000, reason: "quota" });
+    const second = quotaDiffEvents(b, reported, NOW + 1_000);
+    for (const order of permutations([...first, ...second])) {
+      const result = held(applyQuotaEvents(emptyAggregate(), order, NOW + 1_000), key);
+      assert.equal(result?.streak, 0);
+      assert.equal(result?.until, NOW + 60_000);
+      assert.equal(result?.failedAt, NOW + 1_000);
+    }
+  });
+
   it("keeps a hold's start and probe marker through a journal round trip", () => {
     const value = { until: NOW + 5, streak: 1, reason: "quota", since: NOW - 9, probeAt: NOW - 1, probes: 2 };
     const line = new TextEncoder().encode(`${JSON.stringify({ t: "cooldown", at: NOW, key: "group:g", value })}\n`);
