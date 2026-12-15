@@ -1141,6 +1141,35 @@ describe("router extension", () => {
     assert.equal(h.classifyCalls, 1);
   });
 
+  it("keeps a queued follow-up in the task if Pi delivers it before settling", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const calls = h.classifyCalls;
+    const text = "new task: document the build process";
+    await h.fire("input", { text, source: "interactive", streamingBehavior: "followUp" });
+    // Pi can start another agent run for queued input after an early agent_end.
+    await h.fire("agent_end", { messages: [] });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user(text) });
+    assert.equal(next.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(h.classifyCalls, calls);
+  });
+
+  it("routes a new task normally after earlier steering was discarded", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("input", { text: "also add logging", source: "interactive", streamingBehavior: "steer" });
+    await h.fire("agent_end", { messages: [] });
+    await h.fire("agent_settled", { aborted: true });
+    const calls = h.classifyCalls;
+    const text = "new task: document the build process";
+    await h.fire("input", { text, source: "interactive" });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user(text) });
+    assert.notEqual(next.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(h.classifyCalls, calls + 1);
+  });
+
   it("skips the classifier when the rules pre-pass settles the turn", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
@@ -1904,6 +1933,7 @@ describe("Pi contract canary", () => {
     const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
     assert.match(types, /registerVirtualModel<TState/);
     assert.match(types, /on\(event: "after_provider_response"/);
+    assert.match(types, /on\(event: "agent_settled"/);
     assert.match(types, /streamingBehavior\?: "steer" \| "followUp"/);
   });
 });

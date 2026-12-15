@@ -87,6 +87,11 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
 
 - Pi virtual models and classifiers: `@earendil-works/pi-coding-agent` 1.6.0 `docs/virtual-models.md` and
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
+- Pi queue lifecycle:
+  [`earendil-works/pi` v1.9.0](https://github.com/earendil-works/pi/tree/1a6ac0bd5f435e21e35f1f9314ac24765664820d)
+  (MIT), as published in `@earendil-works/pi-coding-agent` and `@earendil-works/pi-agent-core` 1.9.0. The session can
+  deliver queued input in another agent run after `agent_end` but before `agent_settled`; the router uses that final
+  event to clear discarded steering. This was an API reference only; no Pi queue, retry, or session code was adopted.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
 ## Artificial Analysis credential check and cost weights
