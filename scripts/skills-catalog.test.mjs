@@ -1414,6 +1414,144 @@ test(
   },
 );
 
+test(`pi ${version}: interactive /skills uses runtimeHost.services.agentDir for custom SDK hosts`, async () => {
+  await assertCleanPackage(packageRoot, patchDirectory, version);
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-sdk-agent-dir-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousHome = process.env.HOME;
+  try {
+    const root = await realpath(temporaryRoot);
+    const home = join(root, "home");
+    const defaultAgentDir = join(root, "default-agent");
+    const customAgentDir = join(root, "custom-agent");
+    const cwd = join(root, "workspace");
+    process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = defaultAgentDir;
+
+    const patchedPackage = join(root, "package");
+    await createPatchedPackage(patchedPackage);
+    await writeSkill(join(cwd, "review"), "review", "Directory review skill");
+    await writeSkill(join(cwd, "extra"), "extra", "Extra directory skill");
+    await writeSkill(join(defaultAgentDir, "skills", "default-only"), "default-only", "Default catalog skill");
+    await writeSkill(join(customAgentDir, "skills", "custom-only"), "custom-only", "Custom catalog skill");
+
+    const { getAgentDir } = await import(pathToFileURL(join(patchedPackage, "dist/config.js")).href);
+    const { DefaultResourceLoader } = await import(
+      pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
+    );
+    const { SettingsManager } = await import(pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href);
+    const { InteractiveMode } = await import(
+      pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
+    );
+    assert.equal(getAgentDir(), defaultAgentDir);
+
+    const settingsManager = SettingsManager.create(cwd, customAgentDir, { projectTrusted: true });
+    const loader = new DefaultResourceLoader({
+      cwd,
+      agentDir: customAgentDir,
+      settingsManager,
+      noExtensions: true,
+    });
+    await loader.reload();
+    assert.deepEqual(loader.getSkills().skills, []);
+
+    /** @type {string[]} */
+    const outputs = [];
+    /** @type {string[]} */
+    const warnings = [];
+    /** @type {string[]} */
+    const errors = [];
+    let reloadCount = 0;
+    const sessionManager = { getSessionId: () => "sdk-session", getCwd: () => cwd };
+    const session = {
+      sessionManager,
+      resourceLoader: loader,
+      isStreaming: false,
+      isCompacting: false,
+    };
+    const host = {
+      runtimeHost: { services: { agentDir: customAgentDir } },
+      settingsManager,
+      session,
+      sessionManager,
+      handleReloadCommand: async () => {
+        reloadCount += 1;
+        await loader.reload();
+      },
+      showWarning: (/** @type {string} */ message) => warnings.push(message),
+      showError: (/** @type {string} */ message) => errors.push(message),
+      chatContainer: {
+        addChild: (/** @type {{ text?: string }} */ child) => {
+          if (typeof child.text === "string") outputs.push(child.text);
+        },
+      },
+      ui: { requestRender: () => {} },
+    };
+    const runInteractive = async (/** @type {string} */ command) => {
+      outputs.length = 0;
+      warnings.length = 0;
+      errors.length = 0;
+      await InteractiveMode.prototype.handleSkillsCommand.call(host, command);
+      return outputs.join("\n");
+    };
+
+    const listed = await runInteractive("/skills list");
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(errors, []);
+    assert.match(listed, /custom-only\tCustom catalog skill/u);
+    assert.doesNotMatch(listed, /default-only/u);
+
+    const added = await runInteractive("/skills add ./review --directory");
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(errors, []);
+    assert.match(added, /Enabled .*directory/u);
+    assert.equal(reloadCount, 1);
+    assert.equal(await exists(join(customAgentDir, "directory-skills.json")), true);
+    assert.equal(await exists(join(defaultAgentDir, "directory-skills.json")), false);
+    assert.deepEqual(
+      loader.getSkills().skills.map(({ name }) => name),
+      ["review"],
+    );
+
+    const defaultConfig = join(defaultAgentDir, "directory-skills.json");
+    await writeJson(defaultConfig, { [cwd]: { enabled: ["./extra"] } });
+    const active = await runInteractive("/skills active");
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(errors, []);
+    assert.match(active, /review/u);
+    assert.doesNotMatch(active, /extra/u);
+
+    const cliExtra = await runPatchedCli(patchedPackage, ["skills", "add", "./extra", "--directory"], {
+      cwd,
+      agentDir: customAgentDir,
+    });
+    assert.equal(cliExtra.code, 0, cliExtra.stderr);
+    await runInteractive("/skills reload");
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(errors, []);
+    assert.equal(reloadCount, 2);
+    assert.deepEqual(
+      loader.getSkills().skills.map(({ name }) => name),
+      ["review", "extra"],
+    );
+
+    await runInteractive("/skills remove ./extra --directory");
+    await runInteractive("/skills remove ./review --directory");
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(errors, []);
+    assert.equal(reloadCount, 4);
+    assert.deepEqual(loader.getSkills().skills, []);
+    assert.deepEqual(JSON.parse(await readFile(defaultConfig, "utf8")), { [cwd]: { enabled: ["./extra"] } });
+    assert.equal(await runInteractive("/skills active"), "Skills: none");
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
 test(`pi ${version}: the installer applies the patch to a clean package once and then reports it applied`, async () => {
   await assertCleanPackage(packageRoot, patchDirectory, version);
 

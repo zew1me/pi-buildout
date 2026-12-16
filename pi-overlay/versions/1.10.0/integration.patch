@@ -322,7 +322,7 @@ index e41f847..6e2d0a0 100644
 +		const cwd = session.sessionManager.getCwd();
 +		await handleSkillsInteractive(text, {
 +			cwd,
-+			agentDir: getAgentDir(),
++			agentDir: this.runtimeHost.services.agentDir,
 +			settingsManager: this.settingsManager,
 +			additionalSkillPaths: (session.resourceLoader as { additionalSkillPaths?: string[] }).additionalSkillPaths,
 +			resolveResourcePath: (p) => resolvePath(p, cwd),

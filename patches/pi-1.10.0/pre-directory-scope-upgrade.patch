@@ -2638,7 +2638,7 @@ index 2e69c6a..8dcee2d 100644
      const autoTrustOnReloadCwd = parsed.projectTrustOverride === undefined &&
          !hasRepositorySkillResources(sessionCwd) &&
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index cbbbe76..53d76e4 100644
+index cbbbe76..5c7b591 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -31,7 +31,7 @@ import { RADIUS_PROVIDER_ID } from "../../core/radius.js";
@@ -2662,6 +2662,15 @@ index cbbbe76..53d76e4 100644
              return false;
          }
          const trustStore = new ProjectTrustStore(agentDir);
+@@ -5637,7 +5639,7 @@ export class InteractiveMode {
+         const cwd = session.sessionManager.getCwd();
+         await handleSkillsInteractive(text, {
+             cwd,
+-            agentDir: getAgentDir(),
++            agentDir: this.runtimeHost.services.agentDir,
+             settingsManager: this.settingsManager,
+             additionalSkillPaths: session.resourceLoader.additionalSkillPaths,
+             resolveResourcePath: (p) => resolvePath(p, cwd),
 diff --git a/docs/skills.md b/docs/skills.md
 index ff7b29a..b0b13ed 100644
 --- a/docs/skills.md
