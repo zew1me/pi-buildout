@@ -115,10 +115,24 @@ describe("cooldowns", () => {
   it("extends on repeat failures and honours a longer retry-after", () => {
     let state = applyCooldown(emptyQuotaState(), "a/m", { now: 0, reason: "x" });
     assert.equal(state.cooldowns["a/m"]?.until, 60_000);
-    state = applyCooldown(state, "a/m", { now: 0, reason: "x" });
-    assert.equal(state.cooldowns["a/m"]?.until, 240_000);
-    state = applyCooldown(state, "a/m", { now: 0, reason: "x", retryAfterMs: 10 * HOUR });
-    assert.equal(state.cooldowns["a/m"]?.until, 10 * HOUR);
+    state = applyCooldown(state, "a/m", { now: 60_000, reason: "x" });
+    assert.equal(state.cooldowns["a/m"]?.until, 300_000);
+    state = applyCooldown(state, "a/m", { now: 120_000, reason: "x", retryAfterMs: 10 * HOUR });
+    assert.equal(state.cooldowns["a/m"]?.until, 120_000 + 10 * HOUR);
+  });
+
+  it("keeps burst failures on the same step without extending the hold", () => {
+    let state = applyCooldown(emptyQuotaState(), "k", { now: 0, reason: "quota" });
+    for (let now = 1_000; now <= 5_000; now += 1_000) {
+      state = applyCooldown(state, "k", { now, reason: "rate_limit" });
+    }
+    assert.equal(state.cooldowns.k?.streak, 0);
+    assert.equal(state.cooldowns.k?.until, 60_000);
+    assert.equal(state.cooldowns.k?.reason, "rate_limit");
+    assert.equal(state.cooldowns.k?.failedAt, 5_000);
+    state = applyCooldown(state, "k", { now: 6_000, reason: "quota", retryAfterMs: HOUR });
+    assert.equal(state.cooldowns.k?.streak, 0);
+    assert.equal(state.cooldowns.k?.until, HOUR + 6_000);
   });
 
   it("never shortens a longer hold already in place", () => {
@@ -194,7 +208,9 @@ describe("group hold probes", () => {
 
   it("does not grow the streak past the step that reaches the cap", () => {
     let state = held();
-    for (let failure = 0; failure < 20; failure++) state = applyCooldown(state, key, { now: 0, reason: "quota" });
+    for (let failure = 1; failure <= 20; failure++) {
+      state = applyCooldown(state, key, { now: failure * HOUR, reason: "quota" });
+    }
     assert.equal(state.cooldowns[key]?.streak, 7);
     assert.equal(backoffMs(7), COOLDOWN_CAP_MS);
   });
