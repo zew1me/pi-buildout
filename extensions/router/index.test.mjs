@@ -886,6 +886,52 @@ describe("router extension", () => {
     assert.equal(h.credentialCalls, 0);
   });
 
+  it("uses the stated Go reset instead of guessing a quota cooldown", async () => {
+    const { h } = usageHarness();
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(first.model.provider, "opencode-go");
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "OpenCode Go usage limit reached (weekly, resets in 3m)", timestamp: 1 },
+      },
+    });
+    assert.equal(retry.model.provider, "openai-codex");
+    await h.fire("session_shutdown");
+    const holds = journaled(h.agentDir).filter((e) => e.t === "cooldown" && e.key === "group:opencode-go");
+    assert.equal(holds.at(-1)?.value?.until, 1_000_180_000);
+  });
+
+  it("journals a shorter stated Go reset when a probe reports it", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "OpenCode Go usage limit reached (weekly, resets in 21h 3m)", timestamp: 2 },
+      },
+    });
+    await h.fire("session_shutdown");
+    const holds = journaled(h.agentDir).filter((e) => e.t === "cooldown" && e.key === "group:opencode-go");
+    assert.deepEqual(
+      holds.slice(-2).map((e) => e.value?.until ?? null),
+      [null, now + 75_780_000],
+    );
+  });
+
   it("moves a held quota group's end to the reset the meter reports when it is exhausted", async () => {
     const u = usageHarness();
     const { h, requests } = u;

@@ -13,7 +13,7 @@ import { loadConfig, quotaGroupFor } from "./core/config.ts";
 import type { RouterConfig } from "./core/config.ts";
 import { bandCost, decide, decideDirect, decideRetry } from "./core/decide.ts";
 import type { Candidate, Decision } from "./core/decide.ts";
-import { classifyFailure, failureSignature } from "./core/fallback.ts";
+import { classifyFailure, failureSignature, parseGoQuotaResetMs } from "./core/fallback.ts";
 import { rulesFeatures } from "./core/features.ts";
 import type { TaskFeatures } from "./core/features.ts";
 import { boundaryGate, normalizeRouterState } from "./core/lease.ts";
@@ -744,14 +744,20 @@ export default function routerExtension(pi: ExtensionAPI, options: RouterOptions
         ? { ...quota, cooldowns: { ...quota.cooldowns, [key]: clearedHold.hold } }
         : quota;
     clearedHold = undefined;
-    updateQuota(
-      applyCooldown(restored, key, {
-        now: now(),
-        reason: failure.kind,
-        initialStep: failure.initialStep,
-        ...(lastRetryAfterMs !== undefined ? { retryAfterMs: lastRetryAfterMs } : {}),
-      }),
-    );
+    const resetAfterMs =
+      route.provider === GO_PROVIDER && failure.kind === "quota" ? parseGoQuotaResetMs(errorMessage) : undefined;
+    const next = applyCooldown(restored, key, {
+      now: now(),
+      reason: failure.kind,
+      initialStep: failure.initialStep,
+      ...(lastRetryAfterMs !== undefined ? { retryAfterMs: lastRetryAfterMs } : {}),
+      ...(resetAfterMs !== undefined ? { resetAfterMs } : {}),
+    });
+    // As with meter reconciliation, journal a clear before replacing an older, longer hold.
+    if ((quota.cooldowns[key]?.until ?? 0) > (next.cooldowns[key]?.until ?? 0)) {
+      updateQuota({ ...quota, cooldowns: omitKeys(quota.cooldowns, key) });
+    }
+    updateQuota(next);
     lastRetryAfterMs = undefined;
     void emit({ kind: "cooldown", key, failure: failure.kind, until: quota.cooldowns[key]?.until }, ctx);
   }
