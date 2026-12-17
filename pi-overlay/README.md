@@ -18,7 +18,8 @@ Markdown file, without falling back to a same-named skill. Existing bare-name en
 `/skills active` lists them only by their stored name. Before removing one, note the file it selects: start
 `pi --verbose` from the same working directory, and the expanded `[Skills]` startup section lists each loaded skill's
 file path. Then re-add the name from the checkout root—or re-add that explicit path if the skill lives under a checkout
-subdirectory—to pin the intended file.
+subdirectory—to pin the intended file. The two differ in trust: an explicit directory path loads without project trust,
+while a checkout-root name pin still requires it, so prefer the name pin for a skill at the checkout root.
 
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
