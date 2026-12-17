@@ -18,6 +18,8 @@ export type Lease = {
   lowerStreak: number;
   /** Minimum tier after repeated identical failures. */
   failureFloor?: Tier;
+  /** Minimum tier requested manually via /route escalate. */
+  manualFloor?: Tier;
   /** Recent failure signatures within this task (bounded). */
   failureSignatures: string[];
   lastMessageAt: number;
