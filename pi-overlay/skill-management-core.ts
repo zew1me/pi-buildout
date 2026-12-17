@@ -399,7 +399,7 @@ export function resolveRepoKey(
 function resolveRepoIdentity(
   env: SkillEnvironment,
   cwd: string,
-  checkout: { value: string | undefined; gitDir?: string } = findCheckout(env, cwd),
+  checkout: Checkout = findCheckout(env, cwd),
   strictRemote = false,
 ): RepoIdentity | undefined {
   // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
@@ -1827,8 +1827,7 @@ function readActiveSkillEntries(
   } catch (error) {
     discovery = { error };
   }
-  const checkout: { value: string | undefined; gitDir?: string } =
-    "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
+  const checkout = "value" in discovery ? discovery : repositoryFallbackCheckout(env, cwd);
   const identity = resolveRepoIdentity(env, cwd, checkout);
   const repoConfig = identity ? safeRead(env.path.join(agentDir, "repo-skills.json")) : {};
   const selected = identity && configuredRepoIdentity(identity, repoConfig);
@@ -1848,6 +1847,20 @@ function readActiveSkillEntries(
 
 /** The result of one checkout-root lookup: the root (undefined outside a checkout), or why discovery failed. */
 type CheckoutDiscovery = Checkout | { error: unknown };
+
+/**
+ * After strict discovery fails, retry the same probe best-effort for repository scope only; directory entries stay
+ * skipped. One Git process reports the root with its Git directory, so remote lookups stay pinned to the metadata
+ * that names the root even when `core.worktree` places the worktree outside it. If the retry fails too, look up
+ * remotes from cwd without a root, which keeps anchored entries but not checkout-relative ones.
+ */
+function repositoryFallbackCheckout(env: SkillEnvironment, cwd: string): Checkout {
+  try {
+    return findCheckout(env, cwd);
+  } catch {
+    return { value: undefined };
+  }
+}
 
 function readDirectoryKey(
   env: SkillEnvironment,

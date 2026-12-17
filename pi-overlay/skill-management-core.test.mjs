@@ -3204,6 +3204,71 @@ test("repository scope uses Git metadata outside the configured worktree", async
   assert.deepEqual(paths, [file]);
 });
 
+test("a retried checkout probe keeps remote lookup on Git metadata outside an external worktree", async (t) => {
+  const area = mkdtempSync(join(tmpdir(), "pi-skills-external-worktree-"));
+  t.after(() => rmSync(area, { recursive: true, force: true }));
+  const project = join(area, "project");
+  mkdirSync(project, { recursive: true });
+  mkdirSync(join(area, "tree"), { recursive: true });
+  const childEnv = {
+    ...withoutRepositoryGitEnvironment(process.env, process.platform === "win32"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    // Keep a repository above the temporary area from answering a lookup run in the external worktree.
+    GIT_CEILING_DIRECTORIES: realpathSync(area),
+    HOME: area,
+    XDG_CONFIG_HOME: area,
+    GIT_CONFIG_GLOBAL: join(area, "nonexistent-config"),
+  };
+  // `core.worktree` is relative to the Git directory, so the worktree sits beside the metadata's parent.
+  for (const args of [
+    ["init", "--template="],
+    ["config", "core.worktree", "../../tree"],
+    ["remote", "add", "origin", "https://github.com/team/external.git"],
+  ]) {
+    execFileSync("git", ["-C", project, ...args], { env: childEnv, stdio: "ignore" });
+  }
+  const treeRoot = execFileSync("git", ["-C", project, "rev-parse", "--show-toplevel"], {
+    encoding: "utf-8",
+    env: childEnv,
+  }).trimEnd();
+  assert.ok(
+    relative(realpathSync(project), treeRoot).startsWith(".."),
+    "the worktree is outside the metadata's parent",
+  );
+
+  const relativeSkill = join(treeRoot, "skills", "review");
+  const anchoredSkill = join(area, "anchored", "skill");
+  const { env, store } = createEnvironment({
+    files: {
+      "/agent/repo-skills.json": JSON.stringify({
+        "github.com:team/external": { enabled: ["./skills/review", anchoredSkill] },
+      }),
+      // A directory entry makes the first probe strict.
+      "/agent/directory-skills.json": JSON.stringify({ [join(area, "elsewhere")]: { enabled: [anchoredSkill] } }),
+    },
+  });
+  env.path = { dirname, isAbsolute, join, relative, resolve, sep };
+  env.fs.existsSync = (path) => path === relativeSkill || path === anchoredSkill || store.has(path);
+  let probes = 0;
+  env.execFileSync = (file, args, { env: overrides, ...options }) => {
+    if (args.includes("--absolute-git-dir") && (probes += 1) === 1) {
+      throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+    }
+    return execFileSync(file, args, { ...options, env: { ...childEnv, ...overrides } });
+  };
+
+  const active = await resolveActiveSkillPaths(env, {
+    cwd: project,
+    agentDir: "/agent",
+    settingsManager: { isProjectTrusted: () => true },
+    resolveResourcePath: (path) => path,
+  });
+  assert.equal(probes, 2);
+  assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
+  assert.match(active.diagnostics[0]?.message ?? "", /^Ignoring directory skills:/u);
+  assert.deepEqual(active.paths, [relativeSkill, anchoredSkill]);
+});
+
 for (const name of [
   "app\ntrue\ncopy",
   "app\ntrue",
@@ -7002,42 +7067,66 @@ test("exact catalog pin removal includes catalogName and rejects ambiguous path-
   }
 });
 
-test("strict directory discovery failure preserves repository-relative skill resolution", async () => {
-  const root = "/work";
-  const repoSkill = `${root}/.pi/skills/repo-skill/SKILL.md`;
-  const otherSkill = "/other/skill/SKILL.md";
-  const { env } = createEnvironment({
-    files: {
-      [root]: "",
-      [`${root}/.pi/skills/repo-skill`]: "",
-      [repoSkill]: "---\nname: repo-skill\n---\n",
-      [otherSkill]: "---\nname: other-skill\n---\n",
-      "/agent/repo-skills.json": JSON.stringify({ "github.com:team/app": { enabled: [".pi/skills/repo-skill"] } }),
-      "/agent/directory-skills.json": JSON.stringify({ "/other": { enabled: [otherSkill] } }),
-    },
-  });
-  withCheckouts(env, { [root]: root, "/other": "/other" });
+for (const persistent of [false, true]) {
+  test(`strict directory discovery failure retries one checkout probe for repository scope: ${persistent ? "persistent" : "transient"}`, async () => {
+    const root = "/work";
+    const repoSkill = `${root}/.pi/skills/repo-skill/SKILL.md`;
+    const anchoredSkill = "/shared/anchored-skill";
+    const otherSkill = "/other/skill/SKILL.md";
+    const { env } = createEnvironment({
+      files: {
+        [root]: "",
+        [`${root}/.pi/skills/repo-skill`]: "",
+        [repoSkill]: "---\nname: repo-skill\n---\n",
+        [anchoredSkill]: "",
+        [otherSkill]: "---\nname: other-skill\n---\n",
+        "/agent/repo-skills.json": JSON.stringify({
+          "github.com:team/app": { enabled: [".pi/skills/repo-skill", anchoredSkill] },
+        }),
+        "/agent/directory-skills.json": JSON.stringify({ "/other": { enabled: [otherSkill] } }),
+      },
+    });
+    withCheckouts(env, { [root]: root, "/other": "/other" });
 
-  const originalExec = env.execFileSync;
-  env.execFileSync = (file, args, options) => {
-    if (args.includes("--absolute-git-dir")) {
-      throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+    const originalExec = env.execFileSync;
+    /** @type {string[][]} */
+    const calls = [];
+    let probes = 0;
+    env.execFileSync = (file, args, options) => {
+      calls.push(args);
+      if (args.includes("--absolute-git-dir")) {
+        probes += 1;
+        if (persistent || probes === 1) throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+      }
+      return originalExec(file, args, options);
+    };
+
+    const active = await resolveActiveSkillPaths(env, {
+      cwd: root,
+      agentDir: "/agent",
+      settingsManager: { isProjectTrusted: () => true },
+      additionalSkillPaths: [],
+      resolveResourcePath: (path) => path,
+    });
+
+    assert.equal(probes, 2, "one strict probe and one best-effort retry");
+    // The root must come from the probe that also reports its Git directory, never from a root-only lookup.
+    assert.ok(
+      calls.every((args) => args.slice(2).join(" ") !== "rev-parse --show-toplevel"),
+      "no root-only fallback probe",
+    );
+    assert.match(active.diagnostics[0]?.message ?? "", /^Ignoring directory skills:/u);
+    if (persistent) {
+      // Without a root, remotes come from cwd: anchored entries stay active, checkout-relative ones cannot resolve.
+      assert.equal(active.diagnostics.length, 2, JSON.stringify(active.diagnostics));
+      assert.equal(active.diagnostics[1]?.path, ".pi/skills/repo-skill");
+      assert.deepEqual(active.paths, [anchoredSkill]);
+    } else {
+      assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
+      assert.deepEqual(active.paths, [`${root}/.pi/skills/repo-skill`, anchoredSkill]);
     }
-    return originalExec(file, args, options);
-  };
-
-  const active = await resolveActiveSkillPaths(env, {
-    cwd: root,
-    agentDir: "/agent",
-    settingsManager: { isProjectTrusted: () => true },
-    additionalSkillPaths: [],
-    resolveResourcePath: (path) => path,
   });
-
-  assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
-  assert.match(active.diagnostics[0]?.message ?? "", /^Ignoring directory skills:/u);
-  assert.deepEqual(active.paths, [`${root}/.pi/skills/repo-skill`]);
-});
+}
 
 test("active prints protected removal commands for flag-shaped global paths and exact selectors for flag-shaped user pins", async () => {
   const root = "/work";
