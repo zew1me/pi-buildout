@@ -1718,18 +1718,22 @@ function updatePersistedSkillByIdentity(
       // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- the key is a path, so a Map-shaped object is the stored format
       delete config[location.key];
     } else if (location.key !== undefined) config[location.key] = target;
-    // The captured directory may disappear or redirect while a command waits for the lock. Do not switch buckets.
-    if (
-      action === "add" &&
-      scope === "directory" &&
-      location.key !== undefined &&
-      !directoryBaseAvailable(env, { key: location.key, resolved: true })
-    ) {
-      throw new Error(
-        `Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`,
-      );
-    }
+    // The captured directory may disappear or redirect while a command waits for the lock or runs its Git probe.
+    const ensureDirectoryBaseAvailable = (): void => {
+      if (
+        action === "add" &&
+        scope === "directory" &&
+        location.key !== undefined &&
+        !directoryBaseAvailable(env, { key: location.key, resolved: true })
+      ) {
+        throw new Error(
+          `Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`,
+        );
+      }
+    };
+    ensureDirectoryBaseAvailable();
     recheckDirectoryAdd?.(addedEntry);
+    ensureDirectoryBaseAvailable();
     writeJson(env, path, config);
     return true;
   });

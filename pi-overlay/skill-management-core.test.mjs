@@ -7090,3 +7090,30 @@ test("active prints protected removal commands for flag-shaped global paths and 
   assert.equal(replayRemove.exitCode, 1);
   assert.deepEqual(readStored(store, dirConfig)[root].enabled, ["./--review"]);
 });
+
+test("directory add rejects without writing if its non-Git base disappears during the locked Git probe", async () => {
+  const cwd = "/work";
+  const externalSkill = "/opt/review.md";
+  const dirConfig = "/agent/directory-skills.json";
+  const { env, store, writes } = createEnvironment({
+    files: {
+      [cwd]: "",
+      [externalSkill]: "---\nname: review\n---\n",
+    },
+  });
+  let probeCalls = 0;
+  const originalExec = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (gitCommand(args) === "rev-parse --show-toplevel") {
+      probeCalls += 1;
+      if (probeCalls === 2) store.delete(cwd);
+    }
+    return originalExec(file, args, options);
+  };
+
+  const result = await runSkillsCommand(env, ["add", externalSkill, "--directory"], { cwd, agentDir: "/agent" });
+  assert.equal(result.exitCode, 1);
+  assert.match(firstLine(result), /Directory scope base is unavailable/u);
+  assert.equal(store.has(dirConfig), false);
+  assert.equal(writes.length, 0);
+});
