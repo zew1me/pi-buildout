@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { deriveArchetype, probabilityAtLeast } from "./archetype.ts";
 import { DEFAULT_CONFIG, loadConfig, mergeConfigLayer, quotaGroupFor } from "./config.ts";
-import { classifyFailure, failureSignature } from "./fallback.ts";
+import { classifyFailure, failureSignature, parseGoQuotaResetMs } from "./fallback.ts";
 import { rulesFeatures } from "./features.ts";
 import { boundaryGate, normalizeRouterState } from "./lease.ts";
 import { evaluateSwitch } from "./switch-cost.ts";
@@ -97,6 +97,23 @@ describe("config", () => {
     }
   });
 
+  it("captures bridge usage by default and validates each opt-out", () => {
+    assert.equal(DEFAULT_CONFIG.claudeBridgeUsage, true);
+    assert.equal(DEFAULT_CONFIG.antigravityUsagePollMs, 60_000);
+    const disabled = mergeConfigLayer(DEFAULT_CONFIG, { claudeBridgeUsage: false, antigravityUsagePollMs: 0 }, "valid");
+    assert.equal(disabled.config.claudeBridgeUsage, false);
+    assert.equal(disabled.config.antigravityUsagePollMs, 0);
+    assert.deepEqual(disabled.warnings, []);
+    const invalid = mergeConfigLayer(
+      disabled.config,
+      { claudeBridgeUsage: "true", antigravityUsagePollMs: 9_999 },
+      "invalid",
+    );
+    assert.equal(invalid.config.claudeBridgeUsage, false);
+    assert.equal(invalid.config.antigravityUsagePollMs, 0);
+    assert.equal(invalid.warnings.length, 2);
+  });
+
   it("lets a configured quota group claim providers and keeps budgets on invalid values", () => {
     const first = mergeConfigLayer(
       DEFAULT_CONFIG,
@@ -159,6 +176,14 @@ describe("failures", () => {
     assert.equal(classifyFailure("404 model not found").kind, "client");
     assert.equal(classifyFailure("something odd").kind, "model_error");
     assert.equal(classifyFailure(undefined, 402).groupWide, true);
+  });
+
+  it("reads a positive compact Go reset without guessing ambiguous formats", () => {
+    assert.equal(parseGoQuotaResetMs("OpenCode Go usage limit reached (weekly, resets in 21h 3m)"), 75_780_000);
+    assert.equal(parseGoQuotaResetMs("GoUsageLimitError: resets in 2d 3h"), 183_600_000);
+    for (const message of [undefined, "resets in 0m", "resets in 2.5h", "resets in 3 hours", "resets in 5m 2h"]) {
+      assert.equal(parseGoQuotaResetMs(message), undefined);
+    }
   });
 
   it("normalises failure signatures", () => {

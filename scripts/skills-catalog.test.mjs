@@ -257,9 +257,12 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     }
     await createPatchedPackage(patchedPackage);
 
-    for (const state of ["pre-expansion", "pre-checkout-trust"]) {
+    // Every recognized earlier patch state for this version must migrate to the current patch.
+    const upgradeStates = (await readdir(patchDirectory))
+      .filter((name) => name.endsWith("-upgrade.patch"))
+      .map((name) => name.slice(0, -"-upgrade.patch".length));
+    for (const state of upgradeStates) {
       const upgradePatch = join(patchDirectory, `${state}-upgrade.patch`);
-      if (state === "pre-expansion" && !(await exists(upgradePatch))) continue;
       const previousPackage = join(temporaryRoot, `${state}-package`);
       await createPatchedPackage(previousPackage);
       await applyPatch(previousPackage, upgradePatch, true);
@@ -524,7 +527,7 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     });
     assert.equal(cloneAdd.code, 0, cloneAdd.stderr);
     const cloneConfig = JSON.parse(await readFile(join(cloneAgentDir, "repo-skills.json"), "utf8"));
-    assert.deepEqual(cloneConfig["example.com:org/cloned"].enabled, [".agents/skills/cloned"]);
+    assert.deepEqual(cloneConfig["example.com:org/cloned"].enabled, ["./.agents/skills/cloned"]);
     const cloneLoader = new DefaultResourceLoader({
       cwd: secondClone,
       agentDir: cloneAgentDir,
@@ -595,6 +598,92 @@ test(`pi ${version}: the patched catalog resolves fixed, package, and settings s
     } else {
       process.env.HOME = previousHome;
     }
+    for (const [key, value] of previousGitEnvironment) {
+      if (value !== undefined) process.env[key] = value;
+    }
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+// Repository-relative activations are project resources, so they follow Pi's own trust rules: they prompt at startup,
+// load whenever the project is trusted, and count when a reload saves a session's implicit trust.
+test(`pi ${version}: repository-relative skills follow Pi's normal project trust`, async () => {
+  await assertCleanPackage(packageRoot, patchDirectory, version);
+
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "pi-skills-project-trust-"));
+  const previousHome = process.env.HOME;
+  const previousGitEnvironment = repositoryGitEnvironment.map((key) => [key, process.env[key]]);
+  try {
+    const patchedPackage = join(temporaryRoot, "package");
+    await createPatchedPackage(patchedPackage);
+    const mainSource = await readFile(join(patchedPackage, "dist/main.js"), "utf8");
+    assert.match(
+      mainSource,
+      /!hasRepositorySkillResources\(sessionCwd\)/u,
+      "a session that starts with repository skills resolved trust then, so a reload does not save it implicitly",
+    );
+
+    process.env.HOME = join(temporaryRoot, "home");
+    for (const key of repositoryGitEnvironment) delete process.env[key];
+    const agentDir = join(temporaryRoot, "agent");
+    const cwd = join(temporaryRoot, "project");
+    await mkdir(cwd, { recursive: true });
+    await runGit(cwd, ["init", "--quiet"]);
+    await runGit(cwd, ["remote", "add", "origin", "https://example.com/pi-skills/fixture.git"]);
+    await writeSkill(join(cwd, "tools", "repo"), "repo", "repository-relative activation");
+    await mkdir(agentDir, { recursive: true });
+    await writeJson(join(agentDir, "repo-skills.json"), {
+      "example.com:pi-skills/fixture": { enabled: ["./tools/repo"] },
+    });
+
+    const { DefaultResourceLoader } = await import(
+      pathToFileURL(join(patchedPackage, "dist/core/resource-loader.js")).href
+    );
+    const { SettingsManager } = await import(pathToFileURL(join(patchedPackage, "dist/core/settings-manager.js")).href);
+    const load = async (/** @type {boolean} */ projectTrusted) => {
+      const loader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
+      });
+      await loader.reload();
+      return loader.getSkills();
+    };
+    // However the host reached its decision, including implicit trust, a trusted project loads the entry.
+    assert.deepEqual(
+      (await load(true)).skills.map(({ name }) => name),
+      ["repo"],
+    );
+    const untrusted = await load(false);
+    assert.deepEqual(untrusted.skills, []);
+    assert.ok(untrusted.diagnostics.some(({ message }) => message.includes("use /trust and restart Pi")));
+
+    // A session that started without project resources saves its implicit trust on reload once a repository
+    // skill appears, as upstream does when other project resources appear.
+    const { InteractiveMode } = await import(
+      pathToFileURL(join(patchedPackage, "dist/modes/interactive/interactive-mode.js")).href
+    );
+    const host = {
+      session: { resourceLoader: { noSkills: true } },
+      sessionManager: { getCwd: () => cwd },
+      autoTrustOnReloadCwd: cwd,
+      settingsManager: { isProjectTrusted: () => true },
+      runtimeHost: { services: { agentDir } },
+      showWarning: (/** @type {string} */ message) => assert.fail(message),
+    };
+    const maybeSave = () => InteractiveMode.prototype.maybeSaveImplicitProjectTrustAfterReload.call(host);
+    // With --no-skills the activation never loads, so it cannot be the reason to save trust.
+    assert.equal(maybeSave(), false);
+    assert.equal(await exists(join(agentDir, "trust.json")), false);
+    host.session.resourceLoader.noSkills = false;
+    assert.equal(maybeSave(), true);
+    assert.equal(host.autoTrustOnReloadCwd, undefined);
+    const { ProjectTrustStore } = await import(pathToFileURL(join(patchedPackage, "dist/core/trust-manager.js")).href);
+    assert.equal(new ProjectTrustStore(agentDir).get(cwd), true);
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
     for (const [key, value] of previousGitEnvironment) {
       if (value !== undefined) process.env[key] = value;
     }

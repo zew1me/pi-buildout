@@ -47,7 +47,10 @@ for (const version of overlayVersions()) {
 
   test(`pi ${version}: interactive mode delegates /skills to the shared module`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    assert.match(added, /import \{ handleSkillsInteractive \} from "\.\.\/\.\.\/core\/skill-management\.js"/u);
+    assert.match(
+      added,
+      /import \{ handleSkillsInteractive, hasRepositoryRelativeSkills \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
+    );
     assert.match(added, /async handleSkillsCommand\(text\)/u);
     assert.match(added, /await handleSkillsInteractive\(text, \{/u);
     // Defining the handler is not enough: pi dispatches slash commands through an explicit `if (text === ...)`
@@ -60,15 +63,23 @@ for (const version of overlayVersions()) {
 
   test(`pi ${version}: interactive mode forwards the session skill list so session scope can mutate it`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
-    assert.match(added, /additionalSkillPaths: this\.session\.resourceLoader\.additionalSkillPaths/u);
+    // Pi 1.9 captures the issuing session so a result that settles after `/new` cannot mutate its successor.
+    assert.match(added, /additionalSkillPaths: (?:this\.)?session\.resourceLoader\.additionalSkillPaths/u);
     assert.match(added, /reload: \(\) => this\.handleReloadCommand\(\)/u);
+    // Each runtime copies the CLI skill list, so a result that settles after `/new` must not be shown there.
+    assert.match(added, /isCurrentSession: \(\) => this\.session === session/u);
   });
 
   test(`pi ${version}: the one-shot CLI delegates pi skills to the shared module`, () => {
     const added = addedLinesFor(patchText, "dist/main.js");
-    assert.match(added, /import \{ handleSkillsCli \} from "\.\/core\/skill-management\.js"/u);
+    assert.match(
+      added,
+      /import \{ handleSkillsCli(?:, hasRepositoryRelativeSkills)? \} from "\.\/core\/skill-management\.js"/u,
+    );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
+    // Session-scope removals mutate the loader's list in place, so each runtime needs its own copy of `--skill`.
+    assert.match(added, /additionalSkillPaths: resolvedSkillPaths\?\.slice\(\),/u);
   });
 
   test(`pi ${version}: the resource loader asks the shared module for active skills and keeps no skill API of its own`, () => {

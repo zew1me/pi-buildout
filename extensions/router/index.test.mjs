@@ -114,7 +114,7 @@ function codexReply(timestamp) {
 }
 
 /**
- * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
+ * @param {{ answers?: Record<string, any>, authed?: string[], catalog?: any[], usageFetch?: typeof fetch, antigravityRun?: import("./antigravity-usage.ts").AntigravityCommandRunner, config?: Record<string, any>, goAuthSource?: string, codexAuthSource?: string, goBaseUrl?: string, env?: Record<string, string>, now?: () => number, agentDir?: string }} [options]
  * @returns {any}
  */
 function harness(options = {}) {
@@ -205,6 +205,7 @@ function harness(options = {}) {
     env: options.env ?? {},
     now: options.now ?? (() => 1_000_000_000),
     ...(options.usageFetch && { usageFetch: options.usageFetch }),
+    ...(options.antigravityRun && { antigravityRun: options.antigravityRun }),
   });
   const fire = async (/** @type {string} */ event, /** @type {any} */ payload = {}) => {
     for (const handler of handlers[event] ?? []) await handler(payload, ctx);
@@ -247,6 +248,55 @@ function roomyUsage() {
 function exhaustedUsage() {
   const meter = { status: "rate-limited", percent: 100, resetsAt: new Date(1_000_120_000).toISOString() };
   return Response.json({ usage: { rolling: meter, weekly: meter, monthly: meter } });
+}
+
+const BRIDGE_RESET_SECONDS = String(1_000_000 + 3_600); // Unix seconds, an hour after the harness clock.
+
+/** @param {string} id */
+function claudeBridgeModel(id) {
+  return model("claude-bridge", id, { api: "claude-bridge", baseUrl: "claude-bridge" });
+}
+
+/** @param {string} id */
+function antigravityModel(id) {
+  return model("antigravity", id, { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
+}
+
+/** The response pi-claude-bridge synthesizes from a Claude Code rate-limit event. @param {number} utilization */
+function claudeRateLimit(utilization) {
+  return {
+    status: 200,
+    headers: {
+      "anthropic-ratelimit-unified-5h-utilization": String(utilization),
+      "anthropic-ratelimit-unified-5h-reset": BRIDGE_RESET_SECONDS,
+    },
+  };
+}
+
+/** One `agy usage` bucket, resetting an hour after the harness clock. @param {string} id @param {number} used */
+function agyBucket(id, used) {
+  return {
+    id,
+    window: "5h",
+    remaining_fraction: 1 - used,
+    reset_time: new Date(1_000_000_000 + 3_600_000).toISOString(),
+  };
+}
+
+/** `agy usage --output-format json` with each pool's used fraction. @param {number} gemini @param {number} thirdParty */
+function agyUsage(gemini, thirdParty) {
+  return JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          { name: "Gemini Models", buckets: [agyBucket("gemini-5h", gemini)] },
+          { name: "Claude and GPT models", buckets: [agyBucket("3p-5h", thirdParty)] },
+        ],
+      },
+    },
+  });
 }
 
 function usageHarness(stored = false) {
@@ -842,6 +892,52 @@ describe("router extension", () => {
     assert.equal(h.credentialCalls, 0);
   });
 
+  it("uses the stated Go reset instead of guessing a quota cooldown", async () => {
+    const { h } = usageHarness();
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(first.model.provider, "opencode-go");
+    const retry = await h.route({
+      reason: "retry",
+      state: first.state,
+      failed: {
+        model: first.model,
+        thinkingLevel: first.thinkingLevel,
+        message: { errorMessage: "OpenCode Go usage limit reached (weekly, resets in 3m)", timestamp: 1 },
+      },
+    });
+    assert.equal(retry.model.provider, "openai-codex");
+    await h.fire("session_shutdown");
+    const holds = journaled(h.agentDir).filter((e) => e.t === "cooldown" && e.key === "group:opencode-go");
+    assert.equal(holds.at(-1)?.value?.until, 1_000_180_000);
+  });
+
+  it("journals a shorter stated Go reset when a probe reports it", async () => {
+    let now = 1_000_000_000;
+    const h = harness({ answers: IMPLEMENT, config: { mode: "active", costExponent: 0 }, now: () => now });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await holdGoGroup(h, first);
+    now += 30 * 60_000;
+    const probe = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    assert.equal(probe.model.provider, "opencode-go");
+    await h.route({
+      reason: "retry",
+      state: probe.state,
+      failed: {
+        model: probe.model,
+        thinkingLevel: probe.thinkingLevel,
+        message: { errorMessage: "OpenCode Go usage limit reached (weekly, resets in 21h 3m)", timestamp: 2 },
+      },
+    });
+    await h.fire("session_shutdown");
+    const holds = journaled(h.agentDir).filter((e) => e.t === "cooldown" && e.key === "group:opencode-go");
+    assert.deepEqual(
+      holds.slice(-2).map((e) => e.value?.until ?? null),
+      [null, now + 75_780_000],
+    );
+  });
+
   it("moves a held quota group's end to the reset the meter reports when it is exhausted", async () => {
     const u = usageHarness();
     const { h, requests } = u;
@@ -1089,12 +1185,78 @@ describe("router extension", () => {
     assert.match(h.notes.at(-1) ?? "", /opencode\/jev-1\.13-free=skipped\(no credentials\)/);
   });
 
+  for (const [text, retained, vision] of /** @type {const} */ ([
+    ["What color was the label in that image?", true, true],
+    ["What color was the label in the image?", true, true],
+    ["What color was the label in that image?", false, false],
+    ["What color was the label in the image?", false, false],
+    ["new task: add a retry flag", true, false],
+  ])) {
+    it(`routes and retries ${JSON.stringify(text)} ${retained ? "with" : "without"} image history`, async () => {
+      const h = harness({
+        answers: IMPLEMENT,
+        config: { mode: "active", costExponent: 0 },
+        catalog: CATALOG.map((entry) => (entry.provider === "opencode-go" ? { ...entry, input: ["text"] } : entry)),
+      });
+      await h.fire("session_start", { reason: "startup" });
+      const history = [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "AA==" }] }];
+      const messages = [...(retained ? history : []), ...h.user(text)];
+      const initial = await h.route({ reason: "user", messages });
+      // Use the same failed vision route in every case so retry filtering is tested independently.
+      const visual = await h.route({ reason: "user", messages: history });
+      const retry = await h.route({
+        reason: "retry",
+        state: visual.state,
+        messages,
+        failed: {
+          model: visual.model,
+          thinkingLevel: visual.thinkingLevel,
+          message: { errorMessage: "gateway timeout", timestamp: 1 },
+        },
+      });
+      assert.notEqual(retry.model.id, visual.model.id);
+      assert.deepEqual(
+        { initial: initial.model.input.includes("image"), retry: retry.model.input.includes("image") },
+        { initial: vision, retry: vision },
+      );
+    });
+  }
+
   it("reuses the classification started by the input hook", async () => {
     const h = harness({ answers: IMPLEMENT });
     await h.fire("session_start", { reason: "startup" });
     await h.fire("input", { text: "add a retry flag across the client", source: "interactive" });
     await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
     assert.equal(h.classifyCalls, 1);
+  });
+
+  it("keeps a queued follow-up in the task if Pi delivers it before settling", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    const calls = h.classifyCalls;
+    const text = "new task: document the build process";
+    await h.fire("input", { text, source: "interactive", streamingBehavior: "followUp" });
+    // Pi can start another agent run for queued input after an early agent_end.
+    await h.fire("agent_end", { messages: [] });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user(text) });
+    assert.equal(next.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(h.classifyCalls, calls);
+  });
+
+  it("routes a new task normally after earlier steering was discarded", async () => {
+    const h = harness({ answers: IMPLEMENT });
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("input", { text: "also add logging", source: "interactive", streamingBehavior: "steer" });
+    await h.fire("agent_end", { messages: [] });
+    await h.fire("agent_settled", { aborted: true });
+    const calls = h.classifyCalls;
+    const text = "new task: document the build process";
+    await h.fire("input", { text, source: "interactive" });
+    const next = await h.route({ reason: "user", state: first.state, messages: h.user(text) });
+    assert.notEqual(next.state.lease.taskId, first.state.lease.taskId);
+    assert.equal(h.classifyCalls, calls + 1);
   });
 
   it("skips the classifier when the rules pre-pass settles the turn", async () => {
@@ -1183,6 +1345,511 @@ describe("router extension", () => {
     });
     await h.fire("session_shutdown");
     assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("captures Claude usage from the actual routed continuation, not the original selection", async () => {
+    const claude = model("claude-bridge", "claude-opus-5-5", { api: "claude-bridge", baseUrl: "claude-bridge" });
+    const h = harness({ catalog: [...CATALOG, claude] });
+    const response = {
+      status: 200,
+      headers: {
+        "anthropic-ratelimit-unified-5h-utilization": "0.43",
+        "anthropic-ratelimit-unified-5h-reset": "4600000",
+      },
+    };
+    await h.fire("session_start", { reason: "startup" });
+    const first = await h.route({ reason: "user", messages: h.user("Fix the next bug") });
+    await h.fire("after_provider_response", response);
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Claude Code subscription/);
+    await h.route({ reason: "continuation", state: first.state, previous: { model: claude } });
+    await h.fire("after_provider_response", response);
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1), /Claude Code subscription \(bridge\): 43% used/);
+    await h.fire("session_start", { reason: "new" });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Claude Code subscription/);
+    await h.fire("session_shutdown");
+    assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("captures a directly selected Claude bridge by default and honors the opt-out", async () => {
+    for (const enabled of [true, false]) {
+      const h = harness({ config: enabled ? {} : { claudeBridgeUsage: false } });
+      h.ctx.model = model("claude-bridge", "claude-opus-5-5", { api: "claude-bridge", baseUrl: "claude-bridge" });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("after_provider_response", {
+        status: 200,
+        headers: {
+          "anthropic-ratelimit-unified-7d-utilization": "0.72",
+          "anthropic-ratelimit-unified-7d-reset": "4600000",
+        },
+      });
+      await h.command().handler("status", h.ctx);
+      assert.equal(/Claude Code subscription \(bridge\): 72% used/.test(h.notes.at(-1)), enabled);
+      await h.fire("session_shutdown");
+    }
+  });
+
+  it("stops routing to Claude while its plan window is used up, and resumes when the meter shows room", async () => {
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({ answers: IMPLEMENT, authed: ["claude-bridge", "openai-codex"], catalog: [...CATALOG, sonnet] });
+    const dropped = async () => {
+      await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+      await h.command().handler("status", h.ctx);
+      return h.notes.at(-1) ?? "";
+    };
+    /** Reports a rate-limit event to the Claude route currently serving the turn. @param {number} utilization */
+    const report = async (utilization) => {
+      await h.route({ reason: "continuation", previous: { model: sonnet, thinkingLevel: "medium" } });
+      await h.fire("after_provider_response", claudeRateLimit(utilization));
+    };
+    await h.fire("session_start", { reason: "startup" });
+    assert.doesNotMatch(await dropped(), /claude-sonnet-5-5@medium \(quota exhausted\)/);
+    await report(0.99);
+    assert.match(await dropped(), /claude-bridge\/claude-sonnet-5-5@medium \(quota exhausted\)/);
+    await report(0.2);
+    assert.doesNotMatch(await dropped(), /claude-sonnet-5-5@medium \(quota exhausted\)/);
+    await h.fire("session_shutdown");
+  });
+
+  it("ignores Claude rate-limit headers for routing when capture is turned off", async () => {
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      config: { claudeBridgeUsage: false },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "continuation", previous: { model: sonnet, thinkingLevel: "medium" } });
+    await h.fire("after_provider_response", claudeRateLimit(0.99));
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /claude-sonnet-5-5@medium \(quota exhausted\)/);
+    assert.doesNotMatch(h.notes.at(-1), /Claude Code subscription/);
+    await h.fire("session_shutdown");
+  });
+
+  it("lifts a Claude quota hold only for a meter reading taken after the failure that set it", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+    });
+    const holds = async () => {
+      await h.command().handler("status", h.ctx);
+      return /cooldowns: .*group:claude-bridge/.test(h.notes.at(-1) ?? "");
+    };
+    const report = async (/** @type {number} */ utilization) => {
+      await h.route({ reason: "continuation", previous: { model: sonnet, thinkingLevel: "medium" } });
+      await h.fire("after_provider_response", claudeRateLimit(utilization));
+    };
+    await h.fire("session_start", { reason: "startup" });
+    // The bridge words an exhausted plan window like this; it holds the whole group.
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded — rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 1,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    assert.equal(await holds(), true);
+    // A reading from the same instant cannot say whether it predates the failure.
+    await report(0.3);
+    assert.equal(await holds(), true);
+    clock += 1_000;
+    await report(0.3);
+    assert.equal(await holds(), false);
+    await h.fire("session_shutdown");
+  });
+
+  it("keeps a Claude quota hold through the HTTP 200 the bridge reports for an exhausted plan", async () => {
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const prompt = "add a retry flag across the client";
+    const rejected = {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      "anthropic-ratelimit-unified-reset": BRIDGE_RESET_SECONDS,
+    };
+    // The bridge answers 200 whatever the plan says, so a 200 only clears the hold when the plan has room.
+    for (const { name, headers, config, held } of [
+      { name: "rejected plan", headers: rejected, config: {}, held: true },
+      { name: "allowed but at its limit", headers: claudeRateLimit(0.99).headers, config: {}, held: true },
+      {
+        name: "rejected plan, capture turned off",
+        headers: rejected,
+        config: { claudeBridgeUsage: false },
+        held: true,
+      },
+      { name: "plan with room", headers: claudeRateLimit(0.2).headers, config: {}, held: false },
+    ]) {
+      let clock = 1_000_000_000;
+      const h = harness({
+        answers: IMPLEMENT,
+        authed: ["claude-bridge", "openai-codex"],
+        catalog: [...CATALOG, sonnet],
+        now: () => clock,
+        // Shadow mode sends every request to the baseline, so the router has dispatched to Claude.
+        config: {
+          mode: "shadow",
+          baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+          ...config,
+        },
+      });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("agent_end", {
+        messages: [
+          {
+            role: "assistant",
+            provider: "claude-bridge",
+            model: "claude-sonnet-5-5",
+            stopReason: "error",
+            errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+            content: [],
+            timestamp: 1,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          },
+        ],
+      });
+      clock += 1_000;
+      const routed = await h.route({ reason: "user", messages: h.user(prompt) });
+      assert.equal(routed.model.provider, "claude-bridge", name);
+      await h.fire("after_provider_response", { status: 200, headers });
+      await h.command().handler("status", h.ctx);
+      assert.equal(/cooldowns: .*group:claude-bridge/.test(h.notes.at(-1) ?? ""), held, name);
+      await h.fire("session_shutdown");
+    }
+  });
+
+  it("does not carry an earlier Retry-After into a later failure through a 200 for an exhausted plan", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    // A 429 with a long Retry-After, then (a new request) a 200 reporting an exhausted plan, then a plain failure.
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": "3600" } });
+    clock += 1_000;
+    await h.fire("after_provider_response", {
+      status: 200,
+      headers: {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "anthropic-ratelimit-unified-reset": BRIDGE_RESET_SECONDS,
+      },
+    });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "temporary upstream error",
+          content: [],
+          timestamp: 2,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    await h.command().handler("status", h.ctx);
+    const until = /cooldowns: .*?claude-bridge\/claude-sonnet-5-5 until (\S+)/.exec(h.notes.at(-1) ?? "")?.[1];
+    assert.ok(until, "the failure should cool the route down");
+    // The 200 was a new request: the earlier request's hour-long Retry-After is not this failure's.
+    assert.ok(Date.parse(until) - clock < 10 * 60_000, `cooled until ${until}`);
+    await h.fire("session_shutdown");
+  });
+
+  it("keeps a Claude hold through a header-less 200 while a fresh reading says the plan is exhausted", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 1,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    clock += 1_000;
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", claudeRateLimit(0.99));
+    clock += 10_000;
+    // A 200 with no rate-limit headers says nothing about the plan, so it cannot contradict the fresh reading.
+    await h.fire("after_provider_response", { status: 200, headers: {} });
+    await h.command().handler("status", h.ctx);
+    assert.match(h.notes.at(-1) ?? "", /cooldowns: .*group:claude-bridge/);
+    await h.fire("session_shutdown");
+  });
+
+  it("keeps a Claude probe's history when its stream fails after a healthy 200", async () => {
+    let clock = 1_000_000_000;
+    const sonnet = claudeBridgeModel("claude-sonnet-5-5");
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["claude-bridge", "openai-codex"],
+      catalog: [...CATALOG, sonnet],
+      now: () => clock,
+      config: {
+        mode: "shadow",
+        baseline: { provider: "claude-bridge", modelId: "claude-sonnet-5-5", effort: "medium" },
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    await h.fire("after_provider_response", { status: 429, headers: { "retry-after": String(3 * 86_400) } });
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 1,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    // Probe once the first 30-minute probe interval elapses.
+    clock += 30 * 60_000;
+    await h.route({ reason: "user", messages: h.user("add a retry flag across the client") });
+    // A 200 reporting 20% usage synchronously clears the hold via onSample, then the same request's stream fails.
+    await h.fire("after_provider_response", claudeRateLimit(0.2));
+    await h.fire("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          provider: "claude-bridge",
+          model: "claude-sonnet-5-5",
+          stopReason: "error",
+          errorMessage: "Claude quota exceeded \u2014 rate limit (five_hour): You're out of extra usage",
+          content: [],
+          timestamp: 2,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        },
+      ],
+    });
+    await h.command().handler("status", h.ctx);
+    // The streak, start and probe count carry on: the next probe waits the doubled 60-minute interval.
+    assert.ok(
+      (h.notes.at(-1) ?? "").includes(
+        "(quota, streak 3, set 1970-01-12T13:46:40.000Z, next probe 1970-01-12T15:16:40.000Z)",
+      ),
+      h.notes.at(-1),
+    );
+    await h.fire("session_shutdown");
+  });
+
+  it("routes around an exhausted Gemini pool but not around an exhausted Claude/GPT pool", async () => {
+    const neon = antigravityModel("gemini-4-neon");
+    const prompt = "add a retry flag across the client";
+    for (const { gemini, thirdParty, excluded } of [
+      { gemini: 0.99, thirdParty: 0, excluded: true },
+      { gemini: 0.2, thirdParty: 1, excluded: false },
+    ]) {
+      const h = harness({
+        answers: IMPLEMENT,
+        authed: ["antigravity", "openai-codex"],
+        catalog: [...CATALOG, neon],
+        antigravityRun: async ({ args }) => ({
+          code: 0,
+          stdout: args[0] === "--version" ? "1.5.22" : agyUsage(gemini, thirdParty),
+          stderr: "",
+          timedOut: false,
+        }),
+      });
+      await h.fire("session_start", { reason: "startup" });
+      // The prompt starts the poll; routing never waits for it, so the reading lands before the next prompt.
+      await h.fire("input", { text: prompt });
+      await eventuallyStatus(h, (text) => {
+        assert.match(text, /Antigravity CLI quota/);
+      });
+      await h.route({ reason: "user", messages: h.user(prompt) });
+      await h.command().handler("status", h.ctx);
+      assert.equal(/antigravity\/gemini-4-neon@medium \(quota exhausted\)/.test(h.notes.at(-1) ?? ""), excluded);
+      await h.fire("session_shutdown");
+    }
+  });
+
+  it("scopes an Antigravity group hold to the pools the router routes", async () => {
+    const neon = antigravityModel("gemini-4-neon");
+    const sonnet = antigravityModel("claude-sonnet-5-5");
+    const prompt = "add a retry flag across the client";
+    const bothPools = {
+      tiers: {
+        medium: [
+          { provider: "antigravity", modelId: "gemini-4-neon", effort: "medium" },
+          { provider: "antigravity", modelId: "claude-sonnet-5-5", effort: "medium" },
+        ],
+      },
+    };
+    // Gemini is used up (99 %) and Claude/GPT has room (20 %), with a hold already on the group.
+    for (const { config, catalog, lifted } of [
+      // A Claude/GPT route shares the group's hold, and its pool has room: the hold lifts. Gemini routes stay out on
+      // their own fraction.
+      { config: bothPools, catalog: [...CATALOG, neon, sonnet], lifted: true },
+      // Only Gemini routes exist (the default): the Claude/GPT pool's room is irrelevant and the hold stays.
+      { config: {}, catalog: [...CATALOG, neon, sonnet], lifted: false },
+      // The Claude/GPT route is configured but the router cannot use it (it is not in the catalog), so its pool's room
+      // is irrelevant too.
+      { config: bothPools, catalog: [...CATALOG, neon], lifted: false },
+    ]) {
+      let clock = 1_000_000_000;
+      const h = harness({
+        config,
+        authed: ["antigravity", "openai-codex"],
+        catalog,
+        now: () => clock,
+        antigravityRun: async ({ args }) => ({
+          code: 0,
+          stdout: args[0] === "--version" ? "1.5.22" : agyUsage(0.99, 0.2),
+          stderr: "",
+          timedOut: false,
+        }),
+      });
+      await h.fire("session_start", { reason: "startup" });
+      await h.fire("agent_end", {
+        messages: [
+          {
+            role: "assistant",
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            stopReason: "error",
+            errorMessage: "agy rate limit (ResourceExhausted): Antigravity quota exhausted; resets in 2h",
+            content: [],
+            timestamp: 1,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          },
+        ],
+      });
+      await h.command().handler("status", h.ctx);
+      assert.match(h.notes.at(-1), /cooldowns: .*group:antigravity/, "the failure should hold the group");
+      // The poll starts after the failure, so its reading can say something about it.
+      clock += 1_000;
+      await h.fire("input", { text: prompt });
+      await eventuallyStatus(h, (text) => {
+        assert.match(text, /Antigravity CLI quota/);
+      });
+      assert.equal(/cooldowns: .*group:antigravity/.test(h.notes.at(-1) ?? ""), !lifted);
+      await h.fire("session_shutdown");
+    }
+  });
+
+  it("refreshes Antigravity CLI quota in the background for native bridge routes only", async () => {
+    const gemini = model("antigravity", "gemini-4-neon", { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
+    /** @type {string[][]} */
+    const calls = [];
+    const sample = JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [{ name: "Gemini", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.69 }] }],
+        },
+      },
+    });
+    const h = harness({
+      authed: ["antigravity"],
+      catalog: [...CATALOG, gemini],
+      antigravityRun: async ({ args }) => {
+        calls.push([...args]);
+        return { code: 0, stdout: args[0] === "--version" ? "1.5.22" : sample, stderr: "", timedOut: false };
+      },
+    });
+    await h.fire("session_start", { reason: "startup" });
+    await h.command().handler("status", h.ctx);
+    assert.deepEqual(calls, []);
+    // A steering input must not go through classifier preparation but can refresh the usage meter.
+    await h.fire("input", { text: "continue", streamingBehavior: "steer" });
+    await eventuallyStatus(h, (text) => {
+      assert.match(text, /Antigravity CLI quota \(host account\): Gemini 31% used/);
+    });
+    await h.fire("input", { text: "continue", streamingBehavior: "steer" });
+    assert.deepEqual(calls, [["--version"], ["usage", "--output-format", "json"]]);
+    h.ctx.model = CATALOG[0];
+    await h.fire("model_select");
+    await h.command().handler("status", h.ctx);
+    assert.doesNotMatch(h.notes.at(-1), /Antigravity CLI quota/);
+    await h.fire("session_shutdown");
+    assert.deepEqual(journaled(h.agentDir), []);
+  });
+
+  it("refreshes the Antigravity meter on a turn that never fires the input hook", async () => {
+    const neon = antigravityModel("gemini-4-neon");
+    const prompt = "add a retry flag across the client";
+    const h = harness({
+      answers: IMPLEMENT,
+      authed: ["antigravity", "openai-codex"],
+      catalog: [...CATALOG, neon],
+      antigravityRun: async ({ args }) => ({
+        code: 0,
+        stdout: args[0] === "--version" ? "1.5.22" : agyUsage(0.3, 0),
+        stderr: "",
+        timedOut: false,
+      }),
+    });
+    await h.fire("session_start", { reason: "startup" });
+    // Programmatic turns (sendUserMessage, queued subagent deliveries) reach the router without an `input` event, as
+    // they do for the Go and Codex meters, which `routeUser` refreshes itself.
+    await h.route({ reason: "user", messages: h.user(prompt) });
+    await eventuallyStatus(h, (text) => {
+      assert.match(text, /Antigravity CLI quota/);
+    });
+    await h.fire("session_shutdown");
+  });
+
+  it("does not poll Antigravity when disabled even with the native model selected", async () => {
+    let calls = 0;
+    const h = harness({
+      config: { antigravityUsagePollMs: 0 },
+      antigravityRun: async () => {
+        calls++;
+        throw new Error("polling is disabled");
+      },
+    });
+    h.ctx.model = model("antigravity", "gemini-4-neon", { api: "agy-bridge", baseUrl: "agy-bridge://antigravity" });
+    await h.fire("session_start", { reason: "startup" });
+    await h.fire("input", { text: "continue" });
+    await h.fire("session_shutdown");
+    assert.equal(calls, 0);
   });
 
   it("records usage while another model is selected, without routing side effects", async () => {
@@ -1779,6 +2446,7 @@ describe("Pi contract canary", () => {
     const types = readFileSync(join(root, "dist/core/extensions/types.d.ts"), "utf8");
     assert.match(types, /registerVirtualModel<TState/);
     assert.match(types, /on\(event: "after_provider_response"/);
+    assert.match(types, /on\(event: "agent_settled"/);
     assert.match(types, /streamingBehavior\?: "steer" \| "followUp"/);
   });
 });

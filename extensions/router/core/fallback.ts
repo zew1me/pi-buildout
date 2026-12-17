@@ -35,6 +35,18 @@ export function classifyFailure(errorMessage: string | undefined, status?: numbe
   return { kind: "model_error", groupWide: false, initialStep: 0 };
 }
 
+/** Reads the compact relative reset reported in OpenCode Go quota errors, e.g. "resets in 21h 3m)". */
+export function parseGoQuotaResetMs(message: string | undefined): number | undefined {
+  const parts = /\bresets\s+in\s+(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s\s*)?(?=$|[).,])/i.exec(
+    message ?? "",
+  );
+  if (!parts) return undefined;
+  const [, days, hours, minutes, seconds] = parts;
+  const total =
+    (((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes ?? 0)) * 60 + Number(seconds ?? 0)) * 1_000;
+  return Number.isSafeInteger(total) && total > 0 ? total : undefined;
+}
+
 /**
  * Stable signature of a tool failure for repeated-failure escalation (idea from
  * alexei-led/pi-model-router `escalation.ts`): tool name plus error text with digits, paths'

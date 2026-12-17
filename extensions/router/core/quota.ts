@@ -265,30 +265,36 @@ const MAX_STREAK = Math.ceil(Math.log(COOLDOWN_CAP_MS / COOLDOWN_BASE_MS) / Math
 
 /**
  * Starts or extends a cooldown. Each repeat failure multiplies the wait by four, capped at a week;
- * a provider-supplied retry-after wins when it is longer.
+ * failures reported within a minute of the latest report share that step while the hold is active.
+ * A stated reset replaces estimated backoff; a longer retry-after still wins.
  */
 export function applyCooldown(
   state: QuotaState,
   key: string,
-  options: { now: number; reason: string; initialStep?: number; retryAfterMs?: number },
+  options: { now: number; reason: string; initialStep?: number; retryAfterMs?: number; resetAfterMs?: number },
 ): QuotaState {
   const previous = state.cooldowns[key];
-  const streak = previous ? Math.min(MAX_STREAK, previous.streak + 1) : (options.initialStep ?? 0);
-  const wait = Math.min(COOLDOWN_CAP_MS, Math.max(backoffMs(streak), options.retryAfterMs ?? 0));
   // A hold still in force keeps its start and probe count, so a failed probe doubles the next interval.
   const live = previous && previous.until > options.now ? previous : undefined;
+  const lastFailure = live?.failedAt ?? live?.since;
+  const burst = lastFailure !== undefined && options.now - lastFailure < MINUTE_MS;
+  const streak = Math.min(MAX_STREAK, previous ? previous.streak + (burst ? 0 : 1) : (options.initialStep ?? 0));
+  const wait = Math.min(
+    COOLDOWN_CAP_MS,
+    Math.max(options.resetAfterMs ?? (burst ? 0 : backoffMs(streak)), options.retryAfterMs ?? 0),
+  );
   const since = live ? live.since : options.now;
   return {
     ...state,
     cooldowns: {
       ...state.cooldowns,
-      // Never shorten a longer hold already in place (e.g. a retry-after or weekly limit).
+      // Only a stated reset can replace a longer existing hold.
       [key]: {
-        until: Math.max(previous?.until ?? 0, options.now + wait),
+        until: Math.max(options.resetAfterMs === undefined ? (previous?.until ?? 0) : 0, options.now + wait),
         streak,
         reason: options.reason,
         ...(since === undefined ? {} : { since }),
-        failedAt: options.now,
+        failedAt: Math.max(lastFailure ?? options.now, options.now),
         ...(live?.probeAt === undefined ? {} : { probeAt: live.probeAt }),
         ...(live?.probes === undefined ? {} : { probes: live.probes }),
       },

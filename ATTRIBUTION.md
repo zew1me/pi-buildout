@@ -2,6 +2,35 @@
 
 ## Model router (`extensions/router`)
 
+### Claude Code and Antigravity usage
+
+- [`stablyai/orca`](https://github.com/stablyai/orca) at
+  [`934d77b`](https://github.com/stablyai/orca/commit/934d77b350cb8850dc256d001766a5b998db6b7b), MIT (Lovecast Inc.):
+  conceptual reference; no code copied. Read its Antigravity and Claude rate-limit collectors
+  (`src/main/rate-limits/providers/`, `src/main/antigravity/`) and re-implemented these behaviors independently: the
+  `agy usage --output-format json` envelope shape (`command.name`, `command.data.groups[].buckets[]` with
+  `remaining_fraction`, `reset_time` and `disabled`), a missing or epoch `reset_time` meaning no reset, running probes
+  with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, requiring agy 1.5.22 so the usage subcommand authenticates silently, and
+  treating an envelope that shows a model turn (`num_turns`, `conversation_id`, `denied_actions`) as a billed prompt
+  that must not be polled again. Not adopted: Claude OAuth credential access or direct usage requests, Antigravity
+  keychain and credential-file reading, the `-p /usage` fallback for older agy versions, and Orca's account switching,
+  history and dashboard stack.
+- Google's Antigravity CLI documentation ([`agy usage`](https://antigravity.google/docs/cli/commands/usage/),
+  [FAQ](https://antigravity.google/docs/faq) revised 2026-12-01, and the
+  [forum answers](https://discuss.ai.google.dev/t/policy-clarification-using-agy-p-usage-output-format-json-for-a-personal-local-dashboard-google-ai-pro/203369)
+  that predate it): no license declared. Used only to confirm the command contract and the terms-of-use basis recorded
+  in the router README; no text or code copied.
+- [`elidickinson/pi-claude-bridge`](https://github.com/elidickinson/pi-claude-bridge), installed npm version `0.13.3`,
+  MIT: interoperability reference for provider identity (`api` and `baseUrl` both `claude-bridge`) and the
+  `anthropic-ratelimit-unified-*` headers it synthesizes from Claude Agent SDK `rate_limit_event`s: fractional
+  `utilization`, per-window resets in Unix seconds, and a `rejected` status reported with HTTP 200. No bridge code, SDK,
+  or transcript reading was adopted.
+- [`EstebanForge/pi-extensions`](https://github.com/EstebanForge/pi-extensions), installed
+  `@estebanforge/pi-antigravity-bridge` version `1.23.2`, MIT: interoperability reference for identifying a native
+  bridge model and its use of `AGY_BIN`. No bridge code, ACP driver, or estimation logic was adopted.
+
+### Routing policy and mechanics
+
 This section supersedes, for the router only, the "router … intentionally not adopted" notes in the subagent context
 mode and npm packaging sections below: a simplified router is now adopted from the sources listed here.
 
@@ -58,6 +87,11 @@ switching, the two-tier fast/smart model, orchestration mode, acceptance audits,
 
 - Pi virtual models and classifiers: `@earendil-works/pi-coding-agent` 1.6.0 `docs/virtual-models.md` and
   `examples/extensions/jev-router.ts` (MIT) informed the `route()` reason handling; no example code was copied.
+- Pi queue lifecycle:
+  [`earendil-works/pi` v1.9.0](https://github.com/earendil-works/pi/tree/1a6ac0bd5f435e21e35f1f9314ac24765664820d)
+  (MIT), as published in `@earendil-works/pi-coding-agent` and `@earendil-works/pi-agent-core` 1.9.0. The session can
+  deliver queued input in another agent run after `agent_end` but before `agent_settled`; the router uses that final
+  event to clear discarded steering. This was an API reference only; no Pi queue, retry, or session code was adopted.
 - OpenAI Decisions API guide: <https://developers.openai.com/api/docs/guides/decisions> informed the classifier chain.
 
 ## Artificial Analysis credential check and cost weights
@@ -305,16 +339,63 @@ scheduling, event-bus RPC, persistent memory, worktree isolation, skill preloadi
 Code-compatible surface. The signaling and completion-delivery backports above later adopted a limited event-bus RPC
 subset and proactive notifications.
 
-## Pi 1.6.0 `/skills` runtime patch
+## Pi 1.6.0 `/skills` runtime patch (retired)
 
 - Source: `@earendil-works/pi-coding-agent@1.6.0` (MIT)
 - Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
 - Upstream revision reviewed: `faac585884ae2c013a6b1400f3e9e77f10b34bac` (`v1.6.0`)
 
-The [1.6.0 integration patch](pi-overlay/versions/1.6.0/integration.patch) adapts the existing seam to Pi's 1.6.0
-TypeScript sources and skill documentation, including the changed model-resolver import context in `main.ts`. It reuses
-this repository's shared skill management and CLI/RPC wrappers. The generated patch contains edits to upstream runtime
-files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading policy, or rebuild its bundled chunks.
+The 1.6.0 integration patch, retired when the supported floor moved to Pi 1.9.0, adapted the existing seam to Pi's 1.6.0
+TypeScript sources and skill documentation, including the changed model-resolver import context in `main.ts`. It reused
+this repository's shared skill management and CLI/RPC wrappers. The generated patch contained edits to upstream runtime
+files and docs; it did not vendor the upstream tree, adopt Pi's auto-loading policy, or rebuild its bundled chunks.
+
+## Pi 1.9.0 and 1.9.1 `/skills` runtime patches
+
+- Sources: `@earendil-works/pi-coding-agent@1.9.0` and `@earendil-works/pi-coding-agent@1.9.1` (MIT)
+- Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
+- Upstream revisions reviewed: `1a6ac0bd5f435e21e35f1f9314ac24765664820d` (`v1.9.0`) and
+  `85d8aa1104042064da11f68c1f77cbd931dbb769` (`v1.9.1`)
+- Inputs: each release's source archive verified against its published `SHA256SUMS`; npm tarballs pinned by SHA-256 and
+  registry integrity
+- Ported from: `nigel-upstart/pi-buildout`, <https://github.com/nigel-upstart/pi-buildout>, at
+  `2a2b37bfef84bf83a1d4db63cfcd435ded58598d` (PR #198, which builds on that fork's Pi 1.7.0 and 1.8.0 ports in #176 and
+  #192); MIT (Copyright 2026 Nigel Stuke)
+
+The 1.9.0 and 1.9.1 integration patches are modified code from the fork: their edits to Pi's loader, project trust
+resolver, command registration, CLI and TUI dispatch, and skills guide are copied unchanged, and those edits are in turn
+modified Pi 1.9.x source. They count checkout-relative repository activations as trust-requiring resources, keep
+implicitly granted trust from activating them, refuse to save implicit trust on reload when a repository activation is
+or could later become checkout-relative, and bind interactive `/skills` results to the issuing session. This repository
+later dropped the fork's implicit-trust restrictions so repository-relative skills follow Pi's normal project trust: a
+trusted project activates them however its trust was reached, and a reload saves a session's implicit trust when they
+appear, as upstream does for other project resources. The shared overlay also dropped the fork's `includePotential`
+option. The CLI/RPC wrappers are the existing replacements from this repository.
+
+The fork applies its 1.7.0+ skill-management changes as a version-local diff to the copied overlay inside each
+integration patch. This port instead moves that logic into the shared `pi-overlay/skill-management-core.ts` and
+`skill-management.ts`, with the same behavior (literal saved paths, empty- and invalid-path diagnostics, exact-spelling
+removal of unresolvable entries, `hasRepositoryRelativeSkills`, and `isCurrentSession`), refactored to pass this
+repository's lint and complexity gates and covered by new unit tests. The fork's `projectTrustIsImplicit` input was
+ported and later removed with the implicit-trust restrictions. Not adopted from the fork: its Pi 1.7.0 and 1.8.0
+patches, its narrower project-trust resolution for `pi skills add` (`commandNeedsProjectTrust`), its retry of a relative
+repository removal against the checkout root (this repository resolves relative operands against the working directory),
+its multi-version test harness and release packaging changes, and its other extensions. The repository's MIT `LICENSE`
+now also carries Pi's copyright notices for the Pi-derived patches.
+
+## Pi 1.10.0 `/skills` runtime patch
+
+- Source: `@earendil-works/pi-coding-agent@1.10.0` (MIT)
+- Canonical repository: <https://github.com/earendil-works/pi> (`packages/coding-agent`)
+- Upstream revision reviewed: `23b38e60d3506a7fefc2b31db65e680f4d7a8350` (`v1.10.0`)
+- Inputs: the release source archive verified against its published `SHA256SUMS`; the npm tarball pinned by SHA-256 and
+  registry integrity
+
+The 1.10.0 integration patch is the 1.9.1 integration patch rebased onto Pi 1.10.0 source. Its added and removed lines
+are unchanged, so it is likewise modified fork code (see the 1.9.x section above) and modified Pi source; only hunk
+offsets moved, around upstream's context-file deduplication change in `resource-loader.ts` and its disabled Radius intro
+in `interactive-mode.ts`. The fork has no Pi 1.10.0 patch. The CLI/RPC wrappers are the existing replacements from this
+repository.
 
 ## Pi `/skills` TypeScript overlay
 
@@ -332,7 +413,7 @@ files and docs; it does not vendor the upstream tree, adopt Pi's auto-loading po
 - License declared by the package: MIT
 
 [`pi-overlay`](pi-overlay) is the authored form of the `/skills` runtime patch; the artifacts under
-`patches/pi-<version>/` are generated from it. Patches for Pi releases before 1.6.0, the minimum supported release, are
+`patches/pi-<version>/` are generated from it. Patches for Pi releases before 1.9.0, the minimum supported release, are
 retired and no longer retained; their sections above record the upstream sources they were derived from.
 
 `pi-overlay/skill-management-core.ts` and `pi-overlay/skill-management.ts` are original code for this repository. They
@@ -350,7 +431,8 @@ Pi's existing `proper-lockfile` dependency; no new upstream dependency is introd
 
 `pi-overlay/versions/<version>/integration.patch` is a modified-code patch against Pi's MIT-licensed TypeScript sources:
 `src/core/resource-loader.ts`, `src/core/slash-commands.ts`, `src/main.ts`, `src/modes/interactive/interactive-mode.ts`,
-and `docs/skills.md`. Its unchanged context and modified lines derive from the MIT-licensed Pi package.
+`docs/skills.md`, and, from Pi 1.9.0, `src/core/project-trust.ts`. Its unchanged context and modified lines derive from
+the MIT-licensed Pi package.
 
 `pi-overlay/versions/<version>/replacements/dist/bundle/cli-runtime.js` and `rpc-entry.js` are original hand-written
 wrappers, not derived from upstream's generated bundle output. They replace Pi's esbuild-produced bundled entrypoints so

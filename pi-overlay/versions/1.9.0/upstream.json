@@ -1,19 +1,19 @@
 {
   "package": "@earendil-works/pi-coding-agent",
-  "version": "1.6.0",
+  "version": "1.9.0",
   "repository": "https://github.com/earendil-works/pi",
   "packageSubpath": "packages/coding-agent",
-  "gitHead": "faac585884ae2c013a6b1400f3e9e77f10b34bac",
+  "gitHead": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
   "sourceArchive": {
-    "url": "https://github.com/earendil-works/pi/releases/download/v1.6.0/pi-1.6.0-source.tar.gz",
-    "sha256": "14519e288e84e713629b220bb6ade6818e32d4ff23f205fd80a7cc49dedc413e",
-    "rootDirectory": "pi-1.6.0",
-    "checksumsUrl": "https://github.com/earendil-works/pi/releases/download/v1.6.0/SHA256SUMS"
+    "url": "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-1.9.0-source.tar.gz",
+    "sha256": "bf8deda5d3c5cf51246f863190dcc5e934dbaa342adc57ba647dcef3aeb2d821",
+    "rootDirectory": "pi-1.9.0",
+    "checksumsUrl": "https://github.com/earendil-works/pi/releases/download/v1.9.0/SHA256SUMS"
   },
   "npmTarball": {
-    "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.6.0.tgz",
-    "sha256": "85d5de404e019e850c90ee9ac6dc6c16240da122fdce0314895608164030336b",
-    "integrity": "sha512-zX1BVEsshx7A2MRuQ6jfr3RJGWw4Wn+vLq5ZfmlvS1RskhRmByaSZVXH/zcwRrWHO7qPgs98pNCbPOEti/t0fQ==",
+    "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.9.0.tgz",
+    "sha256": "1e73d83e8bf69887893a3beafc0e5facf2f254772f971cd34ea8767b192f6bdd",
+    "integrity": "sha512-ktE3RzkYPjKoxJAOU6cthRjE9BtRmEvhEB9LCPCyQBjZfQgflcBLCHV6bf+d+Ng2Rxm5rg+bkYuRkmDcgBH4oA==",
     "rootDirectory": "package"
   },
   "toolchain": {
@@ -33,6 +33,10 @@
     "packages/agent"
   ],
   "trackedFiles": [
+    {
+      "path": "dist/core/project-trust.js",
+      "source": "built"
+    },
     {
       "path": "dist/core/resource-loader.js",
       "source": "built"
@@ -76,5 +80,5 @@
       "source": "unchanged"
     }
   ],
-  "maxUpstreamEditedLines": 48
+  "maxUpstreamEditedLines": 73
 }

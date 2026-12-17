@@ -1,24 +1,47 @@
 #!/usr/bin/env node
 // Assign ephemeral, monotonically numbered alpha versions to packages whose inputs changed.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { STAGED_KINDS, isPackageInput } from "./release-inputs.mjs";
 import { PACKAGE_KINDS, parseVersion } from "./release-packages.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
-export function affectedPackages(paths) {
-  const shared = new Set(["LICENSE", "ATTRIBUTION.md", "scripts/stage-release-package.mjs"]);
-  if (paths.some((path) => shared.has(path))) return [...PACKAGE_KINDS];
-  return PACKAGE_KINDS.filter((kind) =>
-    paths.some(
-      (path) =>
-        path.startsWith(`packages/pi-${kind}/`) ||
-        (kind === "skills-patch"
-          ? path.startsWith("patches/") || path === "scripts/install-extensions.sh"
-          : path.startsWith(`extensions/${kind}/`) && path.endsWith(".ts") && !path.includes(".test.")),
-    ),
+const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
+
+export function affectedPackages(paths, manifests = new Map()) {
+  const affected = new Set(STAGED_KINDS.filter((kind) => paths.some((path) => isPackageInput(kind, path))));
+  // Walk reverse runtime edges to a fixed point. Check both sides of the diff
+  // so a removed dependency can still invalidate its former consumers.
+  for (;;) {
+    const count = affected.size;
+    for (const [kind, versions] of manifests) {
+      if (
+        versions.some((manifest) =>
+          RUNTIME_FIELDS.some((field) =>
+            [...affected].some((dependency) => Object.hasOwn(manifest[field] ?? {}, `@zew1me/pi-${dependency}`)),
+          ),
+        )
+      )
+        affected.add(kind);
+    }
+    if (affected.size === count) return PACKAGE_KINDS.filter((kind) => affected.has(kind));
+  }
+}
+
+function releaseManifests(commit, root, git) {
+  return new Map(
+    STAGED_KINDS.map((kind) => {
+      const path = `packages/pi-${kind}/package.json`;
+      const versions = [];
+      if (git(["ls-tree", "--name-only", commit, "--", path])) {
+        versions.push(JSON.parse(git(["show", `${commit}:${path}`])));
+      }
+      if (existsSync(join(root, path))) versions.push(JSON.parse(readFileSync(join(root, path), "utf8")));
+      return [kind, versions];
+    }),
   );
 }
 
@@ -36,7 +59,7 @@ export function prepare(base, runNumber, root = ROOT) {
   })
     .split("\0")
     .filter(Boolean);
-  const kinds = affectedPackages(paths);
+  const kinds = affectedPackages(paths, releaseManifests(commit, root, git));
   const updates = kinds.map((kind) => {
     const path = join(root, "packages", `pi-${kind}`, "package.json");
     const manifest = JSON.parse(readFileSync(path, "utf8"));

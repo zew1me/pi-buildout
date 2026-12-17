@@ -18,13 +18,17 @@ function scored(
  *   *-contributor models (muse-spark-*): free tiers and data-sharing terms are unsuitable for unattended routing.
  * - nemotron-3.5-*, minimax-m3, deepseek-v4-pro: weak, and beaten by routed models at the same score.
  * - qwen3.8-flash: Artificial Analysis only lists "qwen3-8-flash-next", an unclear match.
+ * - github-copilot models other than mai-code-2-flash: excluded for now; only mai-code-2-flash is routed, placed at
+ *   gpt-6-luna intelligence with a slight (~2 %) cost edge over Luna.
  * Antigravity and claude-bridge efforts mirror what each bridge exposes; Artificial Analysis' bare slug is the model's
  * top effort. Scores are integer Intelligence Index values.
  */
 // Relative intelligence belongs to the exact model + effort pair. Order breaks ties and feeds quota tipping.
 const MODEL_SET = [
+  scored("github-copilot", "mai-code-2-flash", "low", 10),
   scored("openai-codex", "gpt-6-luna", "low", 10),
   scored("opencode-go", "gpt-6-luna", "low", 10),
+  scored("github-copilot", "mai-code-2-flash", "medium", 18),
   scored("openai-codex", "gpt-6-luna", "medium", 18),
   scored("opencode-go", "gpt-6-luna", "medium", 18),
   scored("opencode-go", "claude-haiku-5-5", "low", 19),
