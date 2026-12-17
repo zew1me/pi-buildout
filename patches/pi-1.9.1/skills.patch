@@ -98,10 +98,10 @@ index 379db9e..333c394 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..6bb4fe9
+index 0000000..07f092a
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2384 @@
+@@ -0,0 +1,2390 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -1361,14 +1361,18 @@ index 0000000..6bb4fe9
 +        }
 +        else if (location.key !== undefined)
 +            config[location.key] = target;
-+        // The captured directory may disappear or redirect while a command waits for the lock. Do not switch buckets.
-+        if (action === "add" &&
-+            scope === "directory" &&
-+            location.key !== undefined &&
-+            !directoryBaseAvailable(env, { key: location.key, resolved: true })) {
-+            throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
-+        }
++        // The captured directory may disappear or redirect while a command waits for the lock or runs its Git probe.
++        const ensureDirectoryBaseAvailable = () => {
++            if (action === "add" &&
++                scope === "directory" &&
++                location.key !== undefined &&
++                !directoryBaseAvailable(env, { key: location.key, resolved: true })) {
++                throw new Error(`Directory scope base is unavailable: ${location.key} (missing or no longer canonical; retry the command).`);
++            }
++        };
++        ensureDirectoryBaseAvailable();
 +        recheckDirectoryAdd?.(addedEntry);
++        ensureDirectoryBaseAvailable();
 +        writeJson(env, path, config);
 +        return true;
 +    });
@@ -1450,7 +1454,7 @@ index 0000000..6bb4fe9
 +    catch (error) {
 +        discovery = { error };
 +    }
-+    const checkout = "value" in discovery ? discovery : { value: undefined };
++    const checkout = "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
 +    const identity = resolveRepoIdentity(env, cwd, checkout);
 +    const repoConfig = identity ? safeRead(env.path.join(agentDir, "repo-skills.json")) : {};
 +    const selected = identity && configuredRepoIdentity(identity, repoConfig);
@@ -1879,8 +1883,10 @@ index 0000000..6bb4fe9
 +        literalSpellings.set(scope, spellings);
 +    }
 +    const stored = (entry) => {
-+        if (entry.source.startsWith("--") && !looksLikePath(entry.source)) {
-+            return separatedRemovalCommand(entry, surface, options.allowSession);
++        if (entry.source.startsWith("--")) {
++            return entry.userCatalogPath !== undefined || literalSpellings.get(entry.scope)?.has(entry.source)
++                ? storedRemovalCommand(entry, surface, options.allowSession)
++                : separatedRemovalCommand(entry, surface, options.allowSession);
 +        }
 +        if (literalSpellings.get(entry.scope)?.has(entry.source)) {
 +            if (expandsVariables(entry.source, entry.literal === true)) {
