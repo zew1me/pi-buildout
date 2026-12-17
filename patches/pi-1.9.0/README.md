@@ -32,3 +32,5 @@ never modify it:
 ```bash
 node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs
 ```
+
+The `pre-directory-scope` migration upgrades the preceding patch for this version in place.

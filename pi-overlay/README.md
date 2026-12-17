@@ -7,6 +7,28 @@ Pi releases before 1.9.0 are unsupported. The latest patched release and up to f
 floor keep a `versions/<version>/` directory here (see the root README). Retiring a version removes that directory and
 its `patches/pi-<version>/` artifacts in the same change.
 
+Repository and directory scopes require Git 2.20 or newer; older Git is unsupported. Checkout discovery uses
+`git rev-parse --absolute-git-dir` (added in Git 2.13) and relies on Git 2.20's bare-repository and missing-remote
+output.
+
+Adding an eligible catalog skill by name with `--directory` inside a checkout saves the selected file rather than
+looking up the name again at reload. Checkout-root catalog pins still require project trust. User catalog pins save a
+literal absolute file path and keep the name as the removal operand. Reload skips a pin if its saved path is no longer a
+Markdown file, without falling back to a same-named skill. Existing bare-name entries are unchanged, and
+`/skills active` lists them only by their stored name. Before removing one, note the file it selects: start
+`pi --verbose` from the same working directory, and the expanded `[Skills]` startup section lists each loaded skill's
+file path. Then re-add the name from the checkout root—or re-add that explicit path if the skill lives under a checkout
+subdirectory—to pin the intended file. The two differ in trust: an explicit directory path loads without project trust,
+while a checkout-root name pin still requires it, so prefer the name pin for a skill at the checkout root.
+
+Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
+selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
+removal command. For example, `/skills remove --repo --stored-literal -- ./$TAG/review` selects only the literal record.
+Use `--stored-expanding` to select the same saved spelling as an expanding record, or `--stored-catalog` (or
+`--stored-catalog=<name>` when a catalog name is recorded) in directory scope to select a pinned checkout catalog
+record. These selectors are only for persisted scopes and do not resolve or expand the operand. The CLI lists separate
+POSIX shell and PowerShell forms to keep the saved spelling intact.
+
 ## Layout
 
 | Path                                   | What it is                                                                                                                                                                       |
@@ -39,7 +61,8 @@ the shell should only bind and forward.
 
 ## Minimal seam policy
 
-New logic goes in `skill-management*.ts`. Upstream files get imports and a call site, nothing more.
+Keep behavior in `skill-management*.ts` where possible. The resource loader keeps activation warnings separate from its
+own diagnostics so extending its skill paths cannot clear them before the next reload.
 
 Measured against each clean package, edits to pre-existing upstream files:
 
@@ -49,8 +72,8 @@ Measured against each clean package, edits to pre-existing upstream files:
 | `dist/core/resource-loader.js`               | 19                   |
 | `dist/core/slash-commands.js`                | 1                    |
 | `dist/main.js`                               | 16                   |
-| `dist/modes/interactive/interactive-mode.js` | 35                   |
-| **Total**                                    | **73**               |
+| `dist/modes/interactive/interactive-mode.js` | 37                   |
+| **Total**                                    | **75**               |
 
 Every retained version builds the same shared `skill-management*.ts`, so `dist/core/skill-management*.js` are
 byte-identical across them; integration patches touch only upstream files.
@@ -59,12 +82,13 @@ Repository-relative skills follow Pi's normal project trust, and the patch chang
 checkout-relative activation loads files from the checkout, the seams count it wherever upstream counts trust-requiring
 project resources: `main.ts` and `project-trust.ts` include it when deciding whether to ask for trust at startup and
 whether a session started without project resources, and `interactive-mode.ts` includes it when a reload saves such a
-session's implicit trust. Under `--no-skills` the activation never loads, so it counts in none of these. The loader then
-activates the entry whenever the project is trusted, however that trust was reached, so SDK hosts keep upstream's trust
-semantics. `main.ts` also gives each runtime its own copy of the CLI `--skill` list, so a session-scope change never
-alters the list a later `/new` starts from, and the interactive `/skills` handler is bound to the session that issued
-it. The logic behind those calls lives in the shared core. Pi 1.9.1's integration patch differs from 1.9.0's only in
-`interactive-mode.ts` hunk offsets, and Pi 1.10.0's differs from 1.9.1's only in `resource-loader.ts` and
+session's implicit trust. Under `--no-skills` the activation does not count at startup and never loads, and its presence
+blocks an implicit trust write on reload because that decision would also authorize the suppressed activation. The
+loader activates the entry whenever the project is trusted, however that trust was reached, so SDK hosts keep upstream's
+trust semantics. `main.ts` also gives each runtime its own copy of the CLI `--skill` list, so a session-scope change
+never alters the list a later `/new` starts from, and the interactive `/skills` handler is bound to the session that
+issued it. The logic behind those calls lives in the shared core. Pi 1.9.1's integration patch differs from 1.9.0's only
+in `interactive-mode.ts` hunk offsets, and Pi 1.10.0's differs from 1.9.1's only in `resource-loader.ts` and
 `interactive-mode.ts` hunk offsets. "Pi 1.9 seams" below covers all three.
 
 The budget counts only files where upstream code is edited in place. Files the patch _adds_ are ours; `docs/skills.md`
@@ -94,7 +118,8 @@ Repository-relative activations follow a repository's remote identity across clo
 requires trust in the current checkout. Trust is not inherited from the checkout that enabled the skill. An untrusted
 checkout leaves the entry in place and reports why it was skipped. Pi 1.9.0 and 1.9.1 upgrade migrations recognize
 `pre-anchored-paths`, the patch shipped before repository paths were stored with a leading `./`, explicit paths had to
-contain a skill, and session removal by name learned to split a directory activation. Pi 1.10.0 has no earlier states.
+contain a skill, and session removal by name learned to split a directory activation. Each retained version also
+recognizes the `pre-directory-scope` state it shipped immediately before this change.
 
 Registering `/skills` from a Pi **extension** was evaluated and rejected. The extension API does offer
 `registerCommand()` and `ctx.reload()`, but `ExtensionContext` exposes no resource loader, no `getSkills`, and no

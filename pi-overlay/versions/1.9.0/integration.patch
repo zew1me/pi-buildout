@@ -16,7 +16,7 @@ index ab6f37e..ff7b29a 100644
  
  Arguments after `/skill:name` are appended to the loaded instructions as a user request:
  
-@@ -56,14 +58,84 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
+@@ -56,14 +58,89 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
  
  ## Add it to Pi
  
@@ -43,8 +43,9 @@ index ab6f37e..ff7b29a 100644
 +- Session/CLI: `--skill <path>` (repeatable, additive even with `--no-skills`) or `/skills add <name> --session`
 +- Global: `~/.pi/agent/skills.json`
 +- Repository: `~/.pi/agent/repo-skills.json`, keyed by git repository identity
++- Directory: `~/.pi/agent/directory-skills.json`, keyed by the current checkout or worktree root, or the working directory outside Git
 +
-+Package- and settings-provided skills that previously loaded automatically must now be enabled in `~/.pi/agent/skills.json` or the applicable entry in `~/.pi/agent/repo-skills.json`. Use `pi skills list` to find catalog skill names.
++Package- and settings-provided skills that previously loaded automatically must now be enabled in a persisted scope. Use `pi skills list` to find catalog skill names. Persisted scopes load in global, repository, then directory order; the first skill with a given name wins.
 +
 +Enable global skills with `~/.pi/agent/skills.json`:
 +
@@ -80,6 +81,7 @@ index ab6f37e..ff7b29a 100644
 +/skills search browser
 +/skills add browser-testing-with-devtools --session
 +/skills add browser-testing-with-devtools --repo
++/skills add browser-testing-with-devtools --directory
 +/skills remove browser-testing-with-devtools --global
 +/skills reload
 +
@@ -88,21 +90,24 @@ index ab6f37e..ff7b29a 100644
 +pi skills search browser
 +pi skills add browser-testing-with-devtools --global
 +pi skills add browser-testing-with-devtools --repo
++pi skills add browser-testing-with-devtools --directory
 +pi skills remove browser-testing-with-devtools --repo
 +```
 +
-+`--session` is interactive-only and lasts until the session ends. `--global` and `--repo` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global and repository entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
++`--session` is interactive-only and lasts until the session ends. `--global`, `--repo`, and `--directory` persist to their respective JSON configuration. `list` and `search` show catalog skills. `pi skills active` shows the configured global, repository, and directory entries; `/skills active` also shows session entries. Removing one skill by name from a directory enabled with `--session` keeps the directory's other skills enabled.
 +
-+Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json` and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++Path arguments may use `~`, `$NAME`, or `${NAME}`; `/skills` expands them itself because its arguments never pass through a shell. With `--directory`, a path inside the directory base is stored relative to that base. With `--repo`, a path inside the current checkout is stored relative to the repository root with a leading `./`, so the entry works in trusted clones and worktrees with the same repository key. Otherwise `add` keeps a `~` or `$NAME` spelling as typed when it currently expands to an absolute path and does not use `$PWD` or `$OLDPWD`, and stores any other path as the absolute path it resolves to, under `~` when it is in your home directory. A path must contain at least one loadable skill to be added. Stored paths are expanded whenever Pi loads skills: at startup, after `/skills add` or `/skills remove`, and on `/reload` or `/skills reload`. Other relative entries resolve against the repository root in `repo-skills.json`, against the directory base in `directory-skills.json`, and against the working directory in `skills.json`, so prefer absolute, `~`, or `$NAME` paths in `skills.json`.
++
++Generated paths that contain literal `$NAME` or `${NAME}` syntax can be saved as `{ "source": "...", "literal": true }`. This preserves the dollar text instead of expanding it on reload; an initial `~` still expands.
 +
 +A repository-relative entry is a project resource and follows Pi's project trust like the others: Pi asks for trust at startup when a checkout has one, and the entry loads only while the checkout is trusted. In an untrusted checkout the entry is saved but stays inactive; use `/trust` and restart Pi. Adding the first one to a session that started without project resources keeps that session's implicit trust, and Pi saves the trust after the reload, as it does for other project resources. Each checkout needs its own trust decision.
 +
-+Use `--no-skills` to suppress global and repository active skills; explicit `--skill` paths still load.
++Use `--no-skills` to suppress global, repository, and directory active skills; explicit `--skill` paths still load.
 +
  ## Write portable frontmatter
  
  The Agent Skills specification defines these fields:
-@@ -86,7 +158,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
+@@ -86,7 +163,7 @@ Malformed `SKILL.md` files and declared skills without descriptions are not load
  
  ## Validate and share a skill
  
@@ -161,27 +166,24 @@ index 632ceee..051906c 100644
  	}
  
  	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
-@@ -636,12 +638,24 @@ export class DefaultResourceLoader implements ResourceLoader {
+@@ -636,12 +638,21 @@ export class DefaultResourceLoader implements ResourceLoader {
  		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
  		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
  
 -		const skillPaths = this.noSkills
 -			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths)
 -			: this.mergePaths([...cliEnabledSkills, ...enabledSkills], this.additionalSkillPaths);
-+		// Discovered skills are catalog entries, not active until explicitly enabled.
-+		const activeSkills = this.noSkills
-+			? { paths: [], diagnostics: [] }
-+			: await resolveActiveSkillPaths({
-+					cwd: this.cwd,
-+					agentDir: this.agentDir,
-+					settingsManager: this.settingsManager,
-+					resolvedSkillResources: resolvedPaths.skills,
-+					resolveResourcePath: (p) => this.resolveResourcePath(p),
-+				});
-+		const skillPaths = this.mergePaths(
-+			[...cliEnabledSkills, ...activeSkills.paths],
-+			this.additionalSkillPaths,
-+		);
++		const activeSkills = await resolveActiveSkillPaths({
++			cwd: this.cwd,
++			agentDir: this.agentDir,
++			settingsManager: this.settingsManager,
++			cliEnabledSkills,
++			additionalSkillPaths: this.additionalSkillPaths,
++			noSkills: this.noSkills,
++			resolvedSkillResources: resolvedPaths.skills,
++			resolveResourcePath: (p) => this.resolveResourcePath(p),
++		});
++		const skillPaths = this.mergePaths(activeSkills.paths, []);
  
  		this.lastSkillPaths = skillPaths;
  		this.updateSkillsFromPaths(skillPaths, metadataByPath);
@@ -208,7 +210,7 @@ index dbd72f5..68df590 100644
  import type { InlineExtension } from "./core/extensions/types.ts";
  import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
  import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
-+import { handleSkillsCli, hasRepositoryRelativeSkills } from "./core/skill-management.ts";
++import { handleSkillsCli, repositoryRelativeSkillStatus } from "./core/skill-management.ts";
  import { ModelRuntime } from "./core/model-runtime.ts";
  import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
  import type { ProgressEvent } from "./core/package-manager.ts";
@@ -228,7 +230,7 @@ index dbd72f5..68df590 100644
  	time("createSessionManager");
  
  	const trustStore = new ProjectTrustStore(agentDir);
-+	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && hasRepositoryRelativeSkills(cwd, agentDir);
++	const hasRepositorySkillResources = (cwd: string) => !parsed.noSkills && repositoryRelativeSkillStatus(cwd, agentDir) !== "absent";
  	const sessionCwd = sessionManager.getCwd();
  	const autoTrustOnReloadCwd =
 -		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
@@ -273,7 +275,7 @@ index 56962f8..e21f540 100644
  	type UsageEntry,
  } from "../../core/session-manager.ts";
  import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
-+import { handleSkillsInteractive, hasRepositoryRelativeSkills } from "../../core/skill-management.ts";
++import { handleSkillsInteractive, repositoryRelativeSkillStatus } from "../../core/skill-management.ts";
  import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
  import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
  import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -289,16 +291,18 @@ index 56962f8..e21f540 100644
  			if (text === "/debug") {
  				this.handleDebugCommand();
  				this.editor.setText("");
-@@ -5621,11 +5627,16 @@ export class InteractiveMode {
+@@ -5621,11 +5627,18 @@ export class InteractiveMode {
  		if (this.autoTrustOnReloadCwd !== cwd) {
  			return false;
  		}
 -		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
 +		const agentDir = this.runtimeHost.services.agentDir;
 +		const skillsEnabled = !(this.session.resourceLoader as { noSkills?: boolean }).noSkills;
++		const repoSkills = repositoryRelativeSkillStatus(cwd, agentDir, skillsEnabled ? "current" : "potential");
 +		if (
 +			!this.settingsManager.isProjectTrusted() ||
-+			!((skillsEnabled && hasRepositoryRelativeSkills(cwd, agentDir)) || hasTrustRequiringProjectResources(cwd))
++			(repoSkills === "unknown" || (!skillsEnabled && repoSkills === "present")) ||
++			!(repoSkills === "present" || hasTrustRequiringProjectResources(cwd))
 +		) {
  			return false;
  		}
@@ -308,7 +312,7 @@ index 56962f8..e21f540 100644
  		try {
  			if (trustStore.get(cwd) !== null) {
  				this.autoTrustOnReloadCwd = undefined;
-@@ -6776,6 +6787,29 @@ export class InteractiveMode {
+@@ -6776,6 +6789,29 @@ export class InteractiveMode {
  	// Command handlers
  	// =========================================================================
  
@@ -318,7 +322,7 @@ index 56962f8..e21f540 100644
 +		const cwd = session.sessionManager.getCwd();
 +		await handleSkillsInteractive(text, {
 +			cwd,
-+			agentDir: getAgentDir(),
++			agentDir: this.runtimeHost.services.agentDir,
 +			settingsManager: this.settingsManager,
 +			additionalSkillPaths: (session.resourceLoader as { additionalSkillPaths?: string[] }).additionalSkillPaths,
 +			resolveResourcePath: (p) => resolvePath(p, cwd),

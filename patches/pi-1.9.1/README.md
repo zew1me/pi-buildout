@@ -19,3 +19,5 @@ To test against a clean Pi 1.9.1 installation without modifying it:
 PI_SKILLS_TEST_VERSION=1.9.1 PI_SKILLS_TEST_PACKAGE_DIR=/path/to/clean/pi-package \
   node --test scripts/skills-catalog.test.mjs scripts/skills-patch-dispatch.test.mjs
 ```
+
+The `pre-directory-scope` migration upgrades the preceding patch for this version in place.

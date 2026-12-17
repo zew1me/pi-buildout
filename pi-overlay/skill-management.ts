@@ -11,9 +11,19 @@
 
 import { execFileSync } from "node:child_process";
 import chalk from "chalk";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import lockfile from "proper-lockfile";
 import { createProjectTrustContext } from "../cli/project-trust.ts";
 import { CONFIG_DIR_NAME } from "../config.ts";
@@ -50,17 +60,70 @@ export type {
 
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
 
+const sleepSync = (milliseconds: number): void => {
+  Atomics.wait(lockWait, 0, 0, milliseconds);
+};
+
 const env: SkillEnvironment = {
-  fs: { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync },
+  fs: {
+    directoryIdentity: (path) => {
+      try {
+        const stat = statSync(path, { bigint: true });
+        return stat.isDirectory() && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    existsSync,
+    isDirectory: (path) => {
+      try {
+        return statSync(path).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+    isFile: (path) => {
+      try {
+        return statSync(path).isFile();
+      } catch {
+        return false;
+      }
+    },
+    mkdirSync,
+    readFileSync,
+    // The native call returns the filesystem's own spelling on macOS and Windows, so casing aliases on a
+    // case-insensitive volume share one directory key. Some Windows volumes reject it; the JS fallback may preserve input casing.
+    realpathSync: (path) => {
+      try {
+        return realpathSync.native(path);
+      } catch {
+        return realpathSync(path);
+      }
+    },
+    renameSync,
+    rmSync,
+    writeFileSync,
+  },
   path: { dirname, isAbsolute, join, relative, resolve, sep },
   homedir,
+  fromFileUrl: fileURLToPath,
+  toFileUrl: (path) => pathToFileURL(path).href,
   environmentVariable: (name) => process.env[name],
-  execFileSync,
+  execFileSync: (file, args, { env: overrides, ...options }) => {
+    const windows = process.platform === "win32";
+    const inherited = core.withoutRepositoryGitEnvironment(process.env, windows);
+    // Node only passes one of two differently cased names to a Windows child process.
+    const filtered =
+      windows && overrides
+        ? Object.fromEntries(
+            Object.entries(inherited).filter(([name]) => !Object.hasOwn(overrides, name.toUpperCase())),
+          )
+        : inherited;
+    return execFileSync(file, args, { ...options, env: { ...filtered, ...overrides } });
+  },
   processId: () => process.pid,
   lockSync: (directory, options) => lockfile.lockSync(directory, options),
-  sleepSync: (milliseconds) => {
-    Atomics.wait(lockWait, 0, 0, milliseconds);
-  },
+  sleepSync,
   reportError: (message) => {
     console.error(message);
   },
@@ -89,8 +152,12 @@ export function getActiveSkillEntries(options: ActiveSkillEntriesOptions): Activ
   return core.getActiveSkillEntries(env, options);
 }
 
-export function hasRepositoryRelativeSkills(cwd: string, agentDir: string): boolean {
-  return core.hasRepositoryRelativeSkills(env, cwd, agentDir);
+export function repositoryRelativeSkillStatus(
+  cwd: string,
+  agentDir: string,
+  mode: "current" | "potential" = "current",
+) {
+  return core.repositoryRelativeSkillStatus(env, cwd, agentDir, mode);
 }
 
 export async function getSkillCatalog(options: {

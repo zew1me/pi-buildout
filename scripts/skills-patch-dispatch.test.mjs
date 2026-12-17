@@ -49,7 +49,7 @@ for (const version of overlayVersions()) {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
     assert.match(
       added,
-      /import \{ handleSkillsInteractive, hasRepositoryRelativeSkills \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
+      /import \{ handleSkillsInteractive, repositoryRelativeSkillStatus \} from "\.\.\/\.\.\/core\/skill-management\.js"/u,
     );
     assert.match(added, /async handleSkillsCommand\(text\)/u);
     assert.match(added, /await handleSkillsInteractive\(text, \{/u);
@@ -64,6 +64,8 @@ for (const version of overlayVersions()) {
   test(`pi ${version}: interactive mode forwards the session skill list so session scope can mutate it`, () => {
     const added = addedLinesFor(patchText, "dist/modes/interactive/interactive-mode.js");
     // Pi 1.9 captures the issuing session so a result that settles after `/new` cannot mutate its successor.
+    assert.match(added, /agentDir: this\.runtimeHost\.services\.agentDir,/u);
+    assert.doesNotMatch(added, /agentDir: getAgentDir\(\)/u);
     assert.match(added, /additionalSkillPaths: (?:this\.)?session\.resourceLoader\.additionalSkillPaths/u);
     assert.match(added, /reload: \(\) => this\.handleReloadCommand\(\)/u);
     // Each runtime copies the CLI skill list, so a result that settles after `/new` must not be shown there.
@@ -74,7 +76,7 @@ for (const version of overlayVersions()) {
     const added = addedLinesFor(patchText, "dist/main.js");
     assert.match(
       added,
-      /import \{ handleSkillsCli(?:, hasRepositoryRelativeSkills)? \} from "\.\/core\/skill-management\.js"/u,
+      /import \{ handleSkillsCli(?:, repositoryRelativeSkillStatus)? \} from "\.\/core\/skill-management\.js"/u,
     );
     assert.match(added, /if \(args\[0\] === "skills"\)/u);
     assert.match(added, /await handleSkillsCli\(\{/u);
