@@ -2354,8 +2354,10 @@ function runActiveCommand(
     literalSpellings.set(scope, spellings);
   }
   const stored = (entry: ActiveSkillEntry): string => {
-    if (entry.source.startsWith("--") && !looksLikePath(entry.source)) {
-      return separatedRemovalCommand(entry, surface, options.allowSession);
+    if (entry.source.startsWith("--")) {
+      return entry.userCatalogPath !== undefined || literalSpellings.get(entry.scope)?.has(entry.source)
+        ? storedRemovalCommand(entry, surface, options.allowSession)
+        : separatedRemovalCommand(entry, surface, options.allowSession);
     }
     if (literalSpellings.get(entry.scope)?.has(entry.source)) {
       if (expandsVariables(entry.source, entry.literal === true)) {

@@ -6125,11 +6125,18 @@ test("active prints a usable protected removal command for a flag-shaped directo
 
   assert.equal((await addFlagged()).exitCode, 0);
   assert.equal((await runSkillsCommand(env, ["add", "review", "--directory"], options)).exitCode, 0);
-  const removal = "remove --directory -- --review";
+  const removal = "remove --directory --stored-expanding -- --review";
   const active = await runSkillsCommand(env, ["active"], options);
-  assert.ok(active.lines.includes(`  directory: --review (remove with: pi skills ${removal})`));
+  assert.ok(
+    active.lines.includes(
+      "  directory: --review (POSIX shell: pi skills remove --directory --stored-expanding -- '--review'; PowerShell: pi skills remove --directory --stored-expanding -- '--review')",
+    ),
+  );
   assert.ok(active.lines.includes("  directory: review"));
-  assert.equal((await runSkillsCommand(env, removal.split(" "), options)).exitCode, 0);
+  assert.equal(
+    (await runSkillsCommand(env, ["remove", "--directory", "--stored-expanding", "--", "--review"], options)).exitCode,
+    0,
+  );
   assert.deepEqual(readStored(store, config)[cwd].enabled, [
     { source: "review", userCatalogPath: skills[1]?.filePath },
   ]);
@@ -7030,4 +7037,56 @@ test("strict directory discovery failure preserves repository-relative skill res
   assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
   assert.match(active.diagnostics[0].message, /^Ignoring directory skills:/u);
   assert.deepEqual(active.paths, [`${root}/.pi/skills/repo-skill`]);
+});
+
+test("active prints protected removal commands for flag-shaped global paths and exact selectors for flag-shaped user pins", async () => {
+  const root = "/work";
+  const dirConfig = "/agent/directory-skills.json";
+  const globalConfig = "/agent/skills.json";
+  const userPinSkill = "/agent/skills/--review/SKILL.md";
+  const localFlagSkill = `${root}/--review`;
+  const globalFlagPath = "--local/review.md";
+  const { env, store } = createEnvironment({
+    files: {
+      [root]: "",
+      [userPinSkill]: "---\nname: --review\n---\n",
+      [localFlagSkill]: "",
+      [`${localFlagSkill}/SKILL.md`]: "---\nname: --review\n---\n",
+      [globalConfig]: JSON.stringify({ enabled: [globalFlagPath] }),
+      [dirConfig]: JSON.stringify({
+        [root]: {
+          enabled: [{ source: "--review", userCatalogPath: userPinSkill }, "./--review"],
+        },
+      }),
+    },
+  });
+  const options = { cwd: root, agentDir: "/agent" };
+
+  const active = await runSkillsCommand(env, ["active"], options);
+  assert.equal(active.exitCode, 0, active.lines.join("\n"));
+  assert.ok(
+    active.lines.some((line) => line.includes("pi skills remove --global -- '--local/review.md'")),
+    active.lines.join("\n"),
+  );
+  assert.ok(
+    active.lines.some((line) => line.includes("pi skills remove --directory --stored-expanding -- '--review'")),
+    active.lines.join("\n"),
+  );
+
+  // Replaying the printed exact command removes only the user catalog pin and preserves ./--review.
+  const firstRemove = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-expanding", "--", "--review"],
+    options,
+  );
+  assert.equal(firstRemove.exitCode, 0, firstRemove.lines.join("\n"));
+  assert.deepEqual(readStored(store, dirConfig)[root].enabled, ["./--review"]);
+
+  const replayRemove = await runSkillsCommand(
+    env,
+    ["remove", "--directory", "--stored-expanding", "--", "--review"],
+    options,
+  );
+  assert.equal(replayRemove.exitCode, 1);
+  assert.deepEqual(readStored(store, dirConfig)[root].enabled, ["./--review"]);
 });
