@@ -1823,7 +1823,7 @@ function readActiveSkillEntries(
   } catch (error) {
     discovery = { error };
   }
-  const checkout = "value" in discovery ? discovery : { value: undefined };
+  const checkout: Checkout = "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
   const identity = resolveRepoIdentity(env, cwd, checkout);
   const repoConfig = identity ? safeRead(env.path.join(agentDir, "repo-skills.json")) : {};
   const selected = identity && configuredRepoIdentity(identity, repoConfig);

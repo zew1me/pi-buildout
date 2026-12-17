@@ -6994,3 +6994,40 @@ test("exact catalog pin removal includes catalogName and rejects ambiguous path-
     }
   }
 });
+
+test("strict directory discovery failure preserves repository-relative skill resolution", async () => {
+  const root = "/work";
+  const repoSkill = `${root}/.pi/skills/repo-skill/SKILL.md`;
+  const otherSkill = "/other/skill/SKILL.md";
+  const { env } = createEnvironment({
+    files: {
+      [root]: "",
+      [`${root}/.pi/skills/repo-skill`]: "",
+      [repoSkill]: "---\nname: repo-skill\n---\n",
+      [otherSkill]: "---\nname: other-skill\n---\n",
+      "/agent/repo-skills.json": JSON.stringify({ "github.com:team/app": { enabled: [".pi/skills/repo-skill"] } }),
+      "/agent/directory-skills.json": JSON.stringify({ "/other": { enabled: [otherSkill] } }),
+    },
+  });
+  withCheckouts(env, { [root]: root, "/other": "/other" });
+
+  const originalExec = env.execFileSync;
+  env.execFileSync = (file, args, options) => {
+    if (args.includes("--absolute-git-dir")) {
+      throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+    }
+    return originalExec(file, args, options);
+  };
+
+  const active = await resolveActiveSkillPaths(env, {
+    cwd: root,
+    agentDir: "/agent",
+    settingsManager: { isProjectTrusted: () => true },
+    additionalSkillPaths: [],
+    resolveResourcePath: (path) => path,
+  });
+
+  assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
+  assert.match(active.diagnostics[0].message, /^Ignoring directory skills:/u);
+  assert.deepEqual(active.paths, [`${root}/.pi/skills/repo-skill`]);
+});
