@@ -399,7 +399,7 @@ export function resolveRepoKey(
 function resolveRepoIdentity(
   env: SkillEnvironment,
   cwd: string,
-  checkout: Checkout = findCheckout(env, cwd),
+  checkout: { value: string | undefined; gitDir?: string } = findCheckout(env, cwd),
   strictRemote = false,
 ): RepoIdentity | undefined {
   // Pin remote probes to the captured metadata, never falling back to ancestor discovery if it disappears.
@@ -1827,7 +1827,8 @@ function readActiveSkillEntries(
   } catch (error) {
     discovery = { error };
   }
-  const checkout: Checkout = "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
+  const checkout: { value: string | undefined; gitDir?: string } =
+    "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
   const identity = resolveRepoIdentity(env, cwd, checkout);
   const repoConfig = identity ? safeRead(env.path.join(agentDir, "repo-skills.json")) : {};
   const selected = identity && configuredRepoIdentity(identity, repoConfig);

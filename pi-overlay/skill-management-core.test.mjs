@@ -7035,7 +7035,7 @@ test("strict directory discovery failure preserves repository-relative skill res
   });
 
   assert.equal(active.diagnostics.length, 1, JSON.stringify(active.diagnostics));
-  assert.match(active.diagnostics[0].message, /^Ignoring directory skills:/u);
+  assert.match(active.diagnostics[0]?.message ?? "", /^Ignoring directory skills:/u);
   assert.deepEqual(active.paths, [`${root}/.pi/skills/repo-skill`]);
 });
 
