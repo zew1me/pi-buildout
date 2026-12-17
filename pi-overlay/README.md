@@ -14,9 +14,11 @@ output.
 Adding an eligible catalog skill by name with `--directory` inside a checkout saves the selected file rather than
 looking up the name again at reload. Checkout-root catalog pins still require project trust. User catalog pins save a
 literal absolute file path and keep the name as the removal operand. Reload skips a pin if its saved path is no longer a
-Markdown file, without falling back to a same-named skill. Existing bare-name entries are unchanged; check and preserve
-the selected skill path (for example with `/skills active`) before removing an entry, then re-add the name from the
-checkout root—or re-add that explicit path if the skill lives under a checkout subdirectory—to pin the intended file.
+Markdown file, without falling back to a same-named skill. Existing bare-name entries are unchanged, and
+`/skills active` lists them only by their stored name. Before removing one, note the file it selects: start
+`pi --verbose` from the same working directory, and the expanded `[Skills]` startup section lists each loaded skill's
+file path. Then re-add the name from the checkout root—or re-add that explicit path if the skill lives under a checkout
+subdirectory—to pin the intended file.
 
 Ordinary `remove` operands still resolve relative to the current working directory. If two activations cannot be
 selected safely by path, or a directory entry contains expanding variables, `active` prints an exact stored-entry
