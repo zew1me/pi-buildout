@@ -98,10 +98,10 @@ index 4764559..dccb1ad 100644
                  const resolved = this.resolveResourcePath(p);
 diff --git a/dist/core/skill-management-core.js b/dist/core/skill-management-core.js
 new file mode 100644
-index 0000000..07f092a
+index 0000000..eea1ca9
 --- /dev/null
 +++ b/dist/core/skill-management-core.js
-@@ -0,0 +1,2390 @@
+@@ -0,0 +1,2404 @@
 +/**
 + * Opt-in skill management for the patched Pi runtime.
 + *
@@ -1454,7 +1454,7 @@ index 0000000..07f092a
 +    catch (error) {
 +        discovery = { error };
 +    }
-+    const checkout = "value" in discovery ? discovery : { value: findRepoRoot(env, cwd) };
++    const checkout = "value" in discovery ? discovery : repositoryFallbackCheckout(env, cwd);
 +    const identity = resolveRepoIdentity(env, cwd, checkout);
 +    const repoConfig = identity ? safeRead(env.path.join(agentDir, "repo-skills.json")) : {};
 +    const selected = identity && configuredRepoIdentity(identity, repoConfig);
@@ -1470,6 +1470,20 @@ index 0000000..07f092a
 +    if (directory !== undefined && directoryBaseAvailable(env, directory))
 +        append("directory", directoryConfig[directory.key]);
 +    return { entries, directory, directoryKey, repoRoot };
++}
++/**
++ * After strict discovery fails, retry the same probe best-effort for repository scope only; directory entries stay
++ * skipped. One Git process reports the root with its Git directory, so remote lookups stay pinned to the metadata
++ * that names the root even when `core.worktree` places the worktree outside it. If the retry fails too, look up
++ * remotes from cwd without a root, which keeps anchored entries but not checkout-relative ones.
++ */
++function repositoryFallbackCheckout(env, cwd) {
++    try {
++        return findCheckout(env, cwd);
++    }
++    catch {
++        return { value: undefined };
++    }
 +}
 +function readDirectoryKey(env, cwd, discovery, strict, onWarn) {
 +    // Outside Git, key by cwd. Captured metadata without a worktree is not a plain directory.
